@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, before, beforeEach, test } from "node:test";
-import { derrubar, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { depois, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
 
 const modelo = process.env.A2A_MODELO;
 const prazo = Number(process.env.A2A_PRAZO || 300) * 1000;
@@ -27,7 +27,7 @@ const opcoes = {
 if (modelo) {
 	before(requisitos);
 	beforeEach(subir);
-	afterEach(derrubar);
+	afterEach(depois);
 }
 
 const ler = (...p) => readFile(join(mnt, ...p));

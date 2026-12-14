@@ -152,6 +152,17 @@ O modelo recebe um `bash` na máquina que roda os testes, então rode este modo 
 
 Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o Pi repete a chamada até três vezes. O teste só falha se a última resposta também falhar, e as falhas repetidas aparecem no relatório. Numa fila gratuita congestionada, os testes podem falhar assim, com 429 Too Many Requests, sem que o a2afs tenha errado nada.
 
+### Traces
+
+Cada execução do `pi` nos testes, com o roteiro ou com um modelo, fica guardada para virar dados de SFT. A pasta `testes/pi/traces/<início>-<origem>/`, em que a origem é `roteiro` ou o modelo, recebe dois arquivos por teste:
+
+- `<cenário>.jsonl`: a sessão que o próprio Pi grava, no formato descrito em `node_modules/@earendil-works/pi-coding-agent/docs/session-format.md`. Ela traz a mensagem de sistema com o prompt e as ferramentas, cada mensagem da conversa, o modelo e o uso de tokens.
+- `<cenário>.json`: só o que a sessão não tem. São o nome do teste, se ele passou e a falha, quando falhou, além da versão do Pi, do commit do a2afs e de como o `pi` saiu.
+
+`A2A_TRACES` muda a pasta; vazia, nada é gravado. Os traces não estão no `.gitignore`: os que forem para o dataset entram num commit.
+
+O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e senhas, só passa a do provedor: `<PROVEDOR>_API_KEY`, ou a que `A2A_CHAVE` indicar. O próprio prompt do Pi sugere ao modelo olhar as variáveis de ambiente, e um `env` não deve entregar um token a um provedor de terceiros. Se ainda assim o valor de uma dessas variáveis aparecer numa sessão, ele vira `«NOME»` antes de ir para o trace, e o `.json` conta quantas vezes isso aconteceu.
+
 ## Achados no caminho
 
 - **O lib9p do plan9port recusa todo Twstat vindo da rede em 64 bits.**
@@ -202,8 +213,9 @@ Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
 | `cliente/skills/a2afs/SKILL.md` | 71 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
-| `testes/pi/a2afs.test.mjs` | 208 | os sete testes de ponta a ponta no Pi |
-| `testes/pi/modelo.test.mjs` | 148 | os testes com um modelo de verdade |
-| `testes/pi/cenarios.mjs` | 183 | os roteiros que fazem o papel do modelo |
+| `testes/pi/a2afs.test.mjs` | 231 | os sete testes de ponta a ponta no Pi |
+| `testes/pi/modelo.test.mjs` | 150 | os testes com um modelo de verdade |
+| `testes/pi/cenarios.mjs` | 191 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
-| `testes/pi/apoio.mjs` | 219 | sobe e derruba o protótipo, roda o `pi` e lê os eventos |
+| `testes/pi/apoio.mjs` | 340 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces |
+| `testes/pi/traces/` | | as sessões do Pi de cada teste, para SFT |

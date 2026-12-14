@@ -12,11 +12,11 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { afterEach, before, beforeEach, test } from "node:test";
-import { derrubar, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { depois, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
 
 before(requisitos);
 beforeEach(subir);
-afterEach(derrubar);
+afterEach(depois);
 
 const limite = { timeout: 120_000 };
 

@@ -1,9 +1,10 @@
 // apoio.mjs — o que os testes usam: subir e derrubar as duas pontas do
-// a2afs com ./rodar e ./parar, e rodar o pi com um cenário.
+// a2afs com ./rodar e ./parar, rodar o pi com um cenário e guardar o
+// trace de cada execução do pi.
 
-import { spawn } from "node:child_process";
-import { closeSync, openSync, readFileSync } from "node:fs";
-import { access, mkdtemp, rm, stat } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,6 +85,97 @@ export async function derrubar() {
 		throw new Error(`./parar saiu com ${r.codigo}:\n${r.saida}`);
 }
 
+// o afterEach dos testes: o resultado do teste vai para os traces que
+// ele gravou, e o protótipo cai mesmo que isso falhe
+export async function depois(t) {
+	try {
+		await anotar(t);
+	} finally {
+		await derrubar();
+	}
+}
+
+// Os traces, para virar dados de SFT: cada execução do pi fica em
+// traces/<início>-<origem>/. <cenário>.jsonl é a sessão do Pi, no formato
+// dele (docs/session-format.md do Pi): o prompt de sistema, as
+// ferramentas, o modelo, o uso e a conversa inteira. <cenário>.json traz
+// só o que a sessão não tem: o teste e o resultado, as versões e como o
+// pi saiu. A2A_TRACES muda a pasta; vazio, não grava.
+const traces = process.env.A2A_TRACES ?? join(aqui, "traces");
+
+// variáveis de chaves de API, tokens e senhas
+const pareceSegredo = (nome) => /(^|_)(api_?key|access_key|token|secret|password|passwd|senha|credentials?)(_|$)/i.test(nome);
+
+// o valor de um segredo nunca vai para um trace, nem se o modelo rodar
+// env: vira «NOME»
+const segredos = Object.entries(process.env)
+	.filter(([nome, valor]) => pareceSegredo(nome) && valor?.length >= 8)
+	.flatMap(([nome, valor]) => [valor, JSON.stringify(valor).slice(1, -1)].map((v) => [v, `«${nome}»`]));
+
+function ocultar(texto) {
+	let n = 0;
+	for (const [valor, nome] of segredos) {
+		const partes = texto.split(valor);
+		n += partes.length - 1;
+		texto = partes.join(nome);
+	}
+	return [texto, n];
+}
+
+// a versão do Pi e o commit do a2afs: cada trace diz de onde veio
+let _versoes;
+function versoes() {
+	if (_versoes)
+		return _versoes;
+	const pi = JSON.parse(readFileSync(join(aqui, "node_modules/@earendil-works/pi-coding-agent/package.json"), "utf8")).version;
+	const a2afs = { commit: null, alterado: null };
+	try {
+		const git = (...args) => execFileSync("git", ["-C", raiz, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		a2afs.commit = git("rev-parse", "HEAD").trim();
+		a2afs.alterado = git("status", "--porcelain", "--untracked-files=no") !== "";
+	} catch {
+		// fora de um repositório git
+	}
+	_versoes = { pi, a2afs };
+	return _versoes;
+}
+
+let pasta;		// a pasta desta execução dos testes, criada no primeiro trace
+let pendentes = [];	// os .json do teste corrente, que o depois anota
+
+// 20261214T193000Z: ordena bem e serve de nome de arquivo
+const carimbo = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+
+async function gravar(nome, origem, meta, sessao) {
+	if (!traces)
+		return;
+	if (pasta === undefined) {
+		pasta = join(traces, `${carimbo(new Date())}-${origem.replace(/[^A-Za-z0-9._-]+/g, "-")}`);
+		await mkdir(pasta, { recursive: true });
+	}
+	let base = nome;
+	for (let i = 2; existsSync(join(pasta, `${base}.json`)); i++)
+		base = `${nome}-${i}`;
+	const [jsonl, n] = ocultar(sessao ?? "");
+	meta.segredos_ocultos = n + ocultar(JSON.stringify(meta))[1];
+	if (sessao !== null)
+		await writeFile(join(pasta, `${base}.jsonl`), jsonl);
+	await writeFile(join(pasta, `${base}.json`), `${ocultar(JSON.stringify(meta, null, "\t"))[0]}\n`);
+	pendentes.push(join(pasta, `${base}.json`));
+}
+
+async function anotar(t) {
+	const lista = pendentes;
+	pendentes = [];
+	for (const arquivo of lista) {
+		const meta = JSON.parse(await readFile(arquivo, "utf8"));
+		meta.teste = t.name;
+		meta.resultado = t.passed ? "passou" : "falhou";
+		meta.falha = t.passed ? null : ocultar(String(t.error?.message ?? t.error))[0].slice(0, 4000);
+		await writeFile(arquivo, `${JSON.stringify(meta, null, "\t")}\n`);
+	}
+}
+
 // o $PATH do pi: o do sistema primeiro, para o cat, o ls e o timeout
 // serem os do Linux, e o plan9port no fim, para o 9p
 function caminho() {
@@ -115,20 +207,24 @@ function passos(eventos) {
 	return lista;
 }
 
-// roda o pi de verdade com o cenário: modo json, sem sessão, sem a
-// configuração do usuário e só com as ferramentas read, write, ls e
-// bash. aoEvento recebe cada evento assim que ele chega.
+// roda o pi de verdade com o cenário: modo json, sem a configuração do
+// usuário e só com as ferramentas read, write, ls e bash. A sessão fica
+// numa pasta temporária e vira o trace. aoEvento recebe cada evento
+// assim que ele chega.
 //
 // Com modelo ("<provedor>/<modelo>"), um modelo de verdade faz o pedido
 // no lugar do roteiro e aprende o a2afs só pela skill de cliente/skills.
 // A chave dele vem da variável do provedor, como NVIDIA_API_KEY.
 export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido } = {}) {
 	let qual;
+	let chave;
 	if (modelo) {
 		const i = modelo.indexOf("/");
 		if (i <= 0 || i === modelo.length - 1)
 			throw new Error(`o modelo deve ser <provedor>/<modelo>: ${modelo}`);
-		qual = ["--skill", join(raiz, "cliente/skills/a2afs"), "--provider", modelo.slice(0, i), "--model", modelo.slice(i + 1)];
+		const provedor = modelo.slice(0, i);
+		qual = ["--skill", join(raiz, "cliente/skills/a2afs"), "--provider", provedor, "--model", modelo.slice(i + 1)];
+		chave = process.env.A2A_CHAVE || `${provedor.toUpperCase().replace(/-/g, "_")}_API_KEY`;
 	} else {
 		if (!Object.hasOwn(cenarios, nome))
 			throw new Error(`cenário desconhecido: ${nome}`);
@@ -136,16 +232,20 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 		qual = ["--extension", join(aqui, "roteiro.mjs"), "--provider", "roteiro", "--model", "a2a"];
 	}
 	const casa = await mkdtemp(join(tmpdir(), "a2afs-pi-"));
+	// a sessão do Pi vira o trace
+	const sessoes = join(casa, "sessao");
 	const args = [
-		"--mode", "json", "--offline", "--no-session",
+		"--mode", "json", "--offline", "--session-dir", sessoes,
 		"--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
 		"--agent-dir", join(casa, "agente"),
 		...qual,
 		"--tools", "read,write,ls,bash",
 		"--", pedido,
 	];
+	// o pi, e com ele o bash do modelo, não leva segredo nenhum além da
+	// chave do provedor: <PROVEDOR>_API_KEY, ou a variável em A2A_CHAVE
 	const env = {
-		...process.env,
+		...Object.fromEntries(Object.entries(process.env).filter(([nome]) => !pareceSegredo(nome) || nome === chave)),
 		PATH: caminho(),
 		PLAN9,
 		HOME: casa,
@@ -193,6 +293,10 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 		filho.on("close", (c, s) => ok([c, s]));
 	});
 	clearTimeout(relogio);
+	const arquivos = (await readdir(sessoes, { recursive: true }).catch(() => [])).filter((f) => f.endsWith(".jsonl"));
+	if (arquivos.length > 1)
+		erros.push(`sessões: ${arquivos.join(" ")}`);
+	const sessao = arquivos.length === 1 ? await readFile(join(sessoes, arquivos[0]), "utf8") : null;
 	await rm(casa, { recursive: true, force: true });
 	const assistente = eventos.filter((e) => e.type === "message_end" && e.message?.role === "assistant").map((e) => e.message);
 	// quando o provedor falha (um 503 de fila cheia, por exemplo), o Pi
@@ -206,7 +310,7 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 		uso.entrada += (m.usage?.input ?? 0) + (m.usage?.cacheRead ?? 0) + (m.usage?.cacheWrite ?? 0);
 		uso.saida += m.usage?.output ?? 0;
 	}
-	return {
+	const r = {
 		codigo,
 		sinal,
 		estourou,
@@ -219,4 +323,18 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 		uso,
 		repetidas,
 	};
+	await gravar(nome, modelo ?? "roteiro", {
+		formato: 1,
+		teste: null,
+		resultado: null,
+		falha: null,
+		...versoes(),
+		codigo,
+		sinal,
+		estourou,
+		erros,
+		stderr,
+		segredos_ocultos: 0,
+	}, sessao);
+	return r;
 }
