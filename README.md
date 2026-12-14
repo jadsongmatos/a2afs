@@ -181,4 +181,4 @@ npm test                        # cerca de um minuto
 | `testes/pi/a2afs.test.mjs` | 208 | os sete testes de ponta a ponta no Pi |
 | `testes/pi/cenarios.mjs` | 183 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
-| `testes/pi/apoio.mjs` | 190 | sobe e derruba o protótipo, roda o `pi` e lê os eventos |
+| `testes/pi/apoio.mjs` | 200 | sobe e derruba o protótipo, roda o `pi` e lê os eventos |
