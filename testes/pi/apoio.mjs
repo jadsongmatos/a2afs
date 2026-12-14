@@ -118,18 +118,31 @@ function passos(eventos) {
 // roda o pi de verdade com o cenário: modo json, sem sessão, sem a
 // configuração do usuário e só com as ferramentas read, write, ls e
 // bash. aoEvento recebe cada evento assim que ele chega.
-export async function rodarPi(nome, { prazo = 90_000, aoEvento } = {}) {
-	if (!Object.hasOwn(cenarios, nome))
-		throw new Error(`cenário desconhecido: ${nome}`);
+//
+// Com modelo ("<provedor>/<modelo>"), um modelo de verdade faz o pedido
+// no lugar do roteiro e aprende o a2afs só pela skill de cliente/skills.
+// A chave dele vem da variável do provedor, como NVIDIA_API_KEY.
+export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido } = {}) {
+	let qual;
+	if (modelo) {
+		const i = modelo.indexOf("/");
+		if (i <= 0 || i === modelo.length - 1)
+			throw new Error(`o modelo deve ser <provedor>/<modelo>: ${modelo}`);
+		qual = ["--skill", join(raiz, "cliente/skills/a2afs"), "--provider", modelo.slice(0, i), "--model", modelo.slice(i + 1)];
+	} else {
+		if (!Object.hasOwn(cenarios, nome))
+			throw new Error(`cenário desconhecido: ${nome}`);
+		pedido = cenarios[nome].pedido;
+		qual = ["--extension", join(aqui, "roteiro.mjs"), "--provider", "roteiro", "--model", "a2a"];
+	}
 	const casa = await mkdtemp(join(tmpdir(), "a2afs-pi-"));
 	const args = [
 		"--mode", "json", "--offline", "--no-session",
 		"--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
 		"--agent-dir", join(casa, "agente"),
-		"--extension", join(aqui, "roteiro.mjs"),
-		"--provider", "roteiro", "--model", "a2a",
+		...qual,
 		"--tools", "read,write,ls,bash",
-		"--", cenarios[nome].pedido,
+		"--", pedido,
 	];
 	const env = {
 		...process.env,
@@ -186,6 +199,11 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento } = {}) {
 		if (m.stopReason === "error")
 			erros.push(`modelo: ${m.errorMessage}`);
 	const falas = assistente.map((m) => m.content.filter((c) => c.type === "text").map((c) => c.text).join("")).filter(Boolean);
+	const uso = { entrada: 0, saida: 0 };
+	for (const m of assistente) {
+		uso.entrada += (m.usage?.input ?? 0) + (m.usage?.cacheRead ?? 0) + (m.usage?.cacheWrite ?? 0);
+		uso.saida += m.usage?.output ?? 0;
+	}
 	return {
 		codigo,
 		sinal,
@@ -196,5 +214,6 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento } = {}) {
 		eventos,
 		passos: passos(eventos),
 		fala: falas.at(-1),
+		uso,
 	};
 }

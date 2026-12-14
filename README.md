@@ -131,6 +131,25 @@ npm test                        # cerca de um minuto
 6. **marshal**: `a2a/marshal`, `a2a/show` e a linha `cp` pelo `bash` do Pi, como no Mail;
 7. **limitação do 9pfuse**: o timeout do `bash` do Pi não solta um `cat` preso no mount, e um `timeout 2 9p read` sai em 2 s.
 
+### Com um modelo de verdade
+
+`modelo.test.mjs` troca o roteiro por um modelo de verdade, de qualquer provedor que o Pi conheça (`pi --list-models`). O pedido não explica o a2afs: o modelo aprende o protocolo pela skill `cliente/skills/a2afs/SKILL.md`, que também serve para usar o a2afs com o Pi, ou com outro agente, fora dos testes. Os pedidos são os de uma pessoa, como "peça uma análise de cat.c e, se ele perguntar, responda que sim".
+
+```sh
+cd testes/pi
+export NVIDIA_API_KEY=nvapi-...                 # a variável do provedor escolhido
+A2A_MODELO=nvidia/<modelo> npm run test:modelo  # alguns minutos
+```
+
+Sem `A2A_MODELO`, os testes são pulados. Um modelo não repete os mesmos passos, então os testes conferem o resultado no a2afs, e os passos que o modelo deu aparecem no relatório do teste:
+
+1. **descoberta**: a resposta cita o agente e a habilidade `analise_codigo`, e nenhuma tarefa foi criada;
+2. **tarefa**: uma tarefa `completed`, com o pedido, o "sim" à pergunta, os três artefatos e o número de funções na resposta;
+3. **anexo**: o anexo tem os bytes de `echo.c`, e o "não" deixa a listagem de fora do relatório;
+4. **continuação**: depois de uma tarefa `rejected`, a análise termina numa tarefa nova, no mesmo `context`.
+
+O modelo recebe um `bash` na máquina que roda os testes, então rode este modo num contêiner ou numa VM. `A2A_PRAZO` muda o prazo de cada pedido, em segundos (o padrão é 300).
+
 ## Achados no caminho
 
 - **O lib9p do plan9port recusa todo Twstat vindo da rede em 64 bits.**
@@ -177,8 +196,10 @@ npm test                        # cerca de um minuto
 | `cliente/a2a/seetask` | 29 | `events` → plumber (porta `seetask`) |
 | `cliente/a2a/faces` | 25 | os avisos da porta `seetask` no terminal |
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
+| `cliente/skills/a2afs/SKILL.md` | 71 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
 | `testes/pi/a2afs.test.mjs` | 208 | os sete testes de ponta a ponta no Pi |
+| `testes/pi/modelo.test.mjs` | 148 | os testes com um modelo de verdade |
 | `testes/pi/cenarios.mjs` | 183 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
-| `testes/pi/apoio.mjs` | 200 | sobe e derruba o protótipo, roda o `pi` e lê os eventos |
+| `testes/pi/apoio.mjs` | 219 | sobe e derruba o protótipo, roda o `pi` e lê os eventos |
