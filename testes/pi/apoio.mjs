@@ -195,9 +195,11 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 	clearTimeout(relogio);
 	await rm(casa, { recursive: true, force: true });
 	const assistente = eventos.filter((e) => e.type === "message_end" && e.message?.role === "assistant").map((e) => e.message);
-	for (const m of assistente)
-		if (m.stopReason === "error")
-			erros.push(`modelo: ${m.errorMessage}`);
+	// quando o provedor falha (um 503 de fila cheia, por exemplo), o Pi
+	// tenta de novo; só é erro a falha que ficou na última resposta
+	const repetidas = assistente.filter((m) => m.stopReason === "error").map((m) => m.errorMessage);
+	if (assistente.at(-1)?.stopReason === "error")
+		erros.push(`modelo: ${repetidas.pop()}`);
 	const falas = assistente.map((m) => m.content.filter((c) => c.type === "text").map((c) => c.text).join("")).filter(Boolean);
 	const uso = { entrada: 0, saida: 0 };
 	for (const m of assistente) {
@@ -215,5 +217,6 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 		passos: passos(eventos),
 		fala: falas.at(-1),
 		uso,
+		repetidas,
 	};
 }

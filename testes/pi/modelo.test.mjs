@@ -85,6 +85,8 @@ function resumo(p) {
 async function rodar(t, nome, pedido) {
 	const r = await rodarPi(nome, { modelo, pedido, prazo });
 	t.diagnostic(`${modelo}: ${r.passos.length} passos em ${Math.round(r.ms / 1000)} s, ${r.uso.entrada} tokens de entrada e ${r.uso.saida} de saída`);
+	if (r.repetidas.length > 0)
+		t.diagnostic(`o provedor falhou ${r.repetidas.length} vezes e o Pi repetiu a chamada; a primeira: ${r.repetidas[0].slice(0, 120)}`);
 	for (const [i, p] of r.passos.entries())
 		t.diagnostic(`${i + 1}. ${resumo(p)}`);
 	t.diagnostic(`resposta: ${(r.fala ?? "").replace(/\s+/g, " ").slice(0, 400)}`);
