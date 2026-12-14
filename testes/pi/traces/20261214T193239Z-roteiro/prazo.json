@@ -1,0 +1,17 @@
+{
+	"formato": 1,
+	"teste": "prazo: uma leitura presa em events sai no prazo pelo 9p; pelo mount, só se o 9pfuse transformar FUSE_INTERRUPT em Tflush",
+	"resultado": "passou",
+	"falha": null,
+	"pi": "1.10.0",
+	"a2afs": {
+		"commit": "39850ad53d27600656f1a170b6edb9ac56b14c8c",
+		"alterado": false
+	},
+	"codigo": 0,
+	"sinal": null,
+	"estourou": false,
+	"erros": [],
+	"stderr": "",
+	"segredos_ocultos": 0
+}
