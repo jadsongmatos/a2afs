@@ -166,8 +166,11 @@ test("a2a/marshal e a2a/show pelo bash do Pi, como o upas/marshal e o Mail", lim
 	assert.equal(passo(r, "bash", /echo copiado$/).texto, "copiado\n");
 });
 
-test("limitação do 9pfuse: o timeout do bash do Pi não solta uma leitura presa no mount; o do 9p solta", limite, async () => {
-	// o bash do Pi desiste do cat em 2 s; aos 5 s o teste vê se ele ainda está preso e cancela a tarefa
+test("prazo: uma leitura presa em events sai no prazo pelo 9p; pelo mount, só se o 9pfuse transformar FUSE_INTERRUPT em Tflush", limite, async (t) => {
+	// o bash do Pi desiste do cat do mount em 2 s. O 9pfuse do plan9port
+	// ignora FUSE_INTERRUPT e o cat fica preso: aos 5 s o teste cancela a
+	// tarefa para soltá-lo. Um 9pfuse que mande Tflush (veja o README) solta
+	// o cat no prazo, e o roteiro acompanha a tarefa pelo mount até o fim.
 	let n;
 	let idCat;
 	let fimCat;
@@ -177,32 +180,52 @@ test("limitação do 9pfuse: o timeout do bash do Pi não solta uma leitura pres
 			if (e.type === "tool_execution_end" && e.toolCallId === idCat)
 				fimCat = Date.now();
 			const m = e.type === "tool_execution_start" && /^cat .*\/tasks\/(\d+)\/events$/.exec(e.args?.command ?? "");
-			if (!m)
+			if (!m || idCat !== undefined)
 				return;
 			n = m[1];
 			idCat = e.toolCallId;
-			// resolve com true se o cat ainda estava preso quando o teste cancelou
+			// resolve com true se o cat ainda estava preso aos 5 s; aí cancela a tarefa para soltá-lo
 			cancel = new Promise((ok) => setTimeout(ok, 5000)).then(async () => {
-				const preso = fimCat === undefined;
+				if (fimCat !== undefined)
+					return false;
 				await writeFile(`${mnt}/tasks/${n}/ctl`, "cancel");
-				return preso;
+				return true;
 			});
 			cancel.catch(() => {});
 		},
 	});
 	terminou(r);
 	assert.ok(cancel !== undefined, "o roteiro não chegou ao cat do events");
-	assert.equal(await cancel, true, "aos 5 s o cat do mount devia estar preso");
+	const preso = await cancel;
 	// pelo 9p: o timeout mata o 9p aos 2 s, ele manda Tflush e devolve o log até ali
 	const nove = passo(r, "bash", /timeout 2 9p /);
 	assert.equal(nove.erro, false);
 	assert.match(nove.texto, /\nstate input-required\nsaída 124\n$/);
 	assert.ok(nove.ms >= 1900 && nove.ms < 4000, `o 9p read levou ${nove.ms} ms`);
-	// pelo mount: o 9pfuse ignora FUSE_INTERRUPT, e o cat só sai quando a tarefa muda
-	const mount = passo(r, "bash", /^cat .*\/events$/);
+	// pelo mount: o bash do Pi desiste aos 2 s, e esse cat é a única falha
+	const [mount, ...seguintes] = passos(r, "bash", /^cat .*\/events$/);
 	assert.equal(mount.erro, true);
 	assert.match(mount.texto, /Command timed out after 2 seconds$/);
-	assert.ok(mount.ms >= 4900, `o cat do mount devia sair só com o cancel, aos 5 s; saiu aos ${mount.ms} ms`);
 	assert.deepEqual(falhas(r), [`bash cat ${mnt}/tasks/${n}/events`]);
-	assert.match(await readFile(`${mnt}/tasks/${n}/status`, "utf8"), /^state canceled$/m);
+	const status = await readFile(`${mnt}/tasks/${n}/status`, "utf8");
+	if (preso) {
+		t.diagnostic("este 9pfuse ignora FUSE_INTERRUPT: o cat do mount só saiu com o cancel");
+		assert.ok(mount.ms >= 4900, `o cat do mount devia sair só com o cancel, aos 5 s; saiu aos ${mount.ms} ms`);
+		assert.deepEqual(textos(passos(r, "read", "/wait")), ["input-required\n", "canceled\n"]);
+		assert.deepEqual(seguintes, []);
+		assert.match(status, /^state canceled$/m);
+		assert.equal(r.fala, `A tarefa ${n} terminou canceled.`);
+		return;
+	}
+	t.diagnostic("este 9pfuse transforma FUSE_INTERRUPT em Tflush: o cat do mount saiu no prazo");
+	assert.ok(mount.ms >= 1900 && mount.ms < 4000, `o cat do mount devia sair no prazo de 2 s; saiu aos ${mount.ms} ms`);
+	// a interrupção soltou só a leitura: a tarefa seguiu esperando a resposta
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["input-required\n", "input-required\n"]);
+	// e o events pelo mount foi do começo do log até o EOF no estado terminal
+	assert.equal(seguintes.length, 1);
+	assert.equal(seguintes[0].texto.match(/^artifact 1 append /gm).length, 3);
+	assert.match(seguintes[0].texto, /^state input-required$/m);
+	assert.match(seguintes[0].texto, /\nstate completed\n$/);
+	assert.match(status, /^state completed$/m);
+	assert.equal(r.fala, `Acompanhei a tarefa ${n} até o fim.`);
 });

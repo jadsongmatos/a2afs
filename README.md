@@ -129,7 +129,7 @@ npm test                        # cerca de um minuto
 4. **streaming**: um cancelamento depois do primeiro pedaço do relatório; o agente para no pedaço seguinte;
 5. **continuação**: a tarefa recusada não aceita `send`, e outra abre no mesmo `context`, com `ref`;
 6. **marshal**: `a2a/marshal`, `a2a/show` e a linha `cp` pelo `bash` do Pi, como no Mail;
-7. **limitação do 9pfuse**: o timeout do `bash` do Pi não solta um `cat` preso no mount, e um `timeout 2 9p read` sai em 2 s.
+7. **prazo**: um `timeout 2 9p read` no `events` sai em 2 s. Pelo mount, o `cat` com o timeout do `bash` do Pi só sai no prazo se o 9pfuse transformar `FUSE_INTERRUPT` em Tflush; aí o roteiro responde e acompanha a tarefa pelo mount até o EOF. Com o 9pfuse do plan9port, o `cat` fica preso até o teste cancelar a tarefa, aos 5 s. O relatório do teste diz qual dos dois 9pfuse encontrou.
 
 ### Com um modelo de verdade
 
@@ -164,8 +164,9 @@ Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o
 - **O 9pfuse ignora `FUSE_INTERRUPT`.**
   - Uma leitura bloqueada pelo FUSE (um `cat wait`) não morre nem com SIGKILL até o servidor responder ou a montagem sumir.
   - Por isso o agente e o `seetask` leem com o `9p(1)`, que manda Tflush ao morrer, e o `parar` derruba o 9pfuse antes de tudo.
-  - Num harness de agente isso pesa mais. O timeout do `bash` do Pi não solta o `cat`, e o `pi` fica esperando por ele; nem um SIGTERM o tira dali. No teste 7, o `cat` com prazo de 2 s só sai aos 5 s, quando a tarefa é cancelada. Para um agente, o `wait` serve logo depois de um `send`, quando o outro lado vai responder; uma leitura com prazo vai pelo `9p read`.
+  - Num harness de agente isso pesa mais. O timeout do `bash` do Pi não solta o `cat`, e o `pi` fica esperando por ele; nem um SIGTERM o tira dali. Com esse 9pfuse, o `cat` do teste 7, com prazo de 2 s, só sai aos 5 s, quando a tarefa é cancelada. Para um agente, o `wait` serve logo depois de um `send`, quando o outro lado vai responder; uma leitura com prazo vai pelo `9p read`.
   - Um modelo de verdade nem sempre segue o aviso da skill. Numa das rodadas do modo com modelo de verdade, o modelo leu `events` pelo mount numa tarefa que ainda esperava uma resposta, e o `pi` ficou preso até o prazo do teste. A skill reduz o risco; só um 9pfuse que transforme `FUSE_INTERRUPT` em Tflush resolve.
+  - Essa correção já existe, mas ainda não foi enviada ao plan9port. Ao receber `FUSE_INTERRUPT`, o 9pfuse manda um Tflush da chamada pendente e devolve EINTR ao processo; para isso, o libmux e o lib9pclient ganharam um jeito de cancelar uma chamada em andamento. As leituras que bloqueiam continuam bloqueando: `cat events` acompanha o streaming até o EOF, como antes, e só passa a obedecer a um sinal, como no devmnt do Plan 9. Com ela, o `cat` do teste 7 sai no prazo, e a tarefa segue até o fim pelo mount.
 - **As ferramentas do Pi funcionam no mount sem mudança.** O `read` lê os arquivos sintéticos, que têm tamanho 0, e os que bloqueiam; o `write` escreve no `ctl` e no `draft`; e o PNG de um artefato chega ao modelo como imagem. Os erros chegam como em qualquer programa sobre o FUSE: o `write` do Pi só diz `ERANGE`, e quem quer a mensagem do a2afs usa o `9p write` pelo `bash`.
 - **Erros 9P são strings, e o FUSE os reduz a um errno.** Pelo `9p(1)`, `task not cancelable` chega intacto. Pelo FUSE, vira `ERANGE` ("Numerical result out of range"). O passo 8 do demo mostra os dois.
 - **O rc do plan9port procura no `$path` um script dado por caminho relativo com `/`**, como no Plan 9 (`a2a/show`). Por isso `rc agente/pesquisador` falha e `./agente/pesquisador` funciona.

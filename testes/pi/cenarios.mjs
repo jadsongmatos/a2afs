@@ -168,7 +168,7 @@ export const marshal = {
 };
 
 export const prazo = {
-	pedido: "Mande a análise do cat.c e acompanhe o events da tarefa por dois segundos, primeiro pelo 9p e depois pelo mount.",
+	pedido: "Mande a análise do cat.c e acompanhe o events da tarefa por dois segundos, primeiro pelo 9p e depois pelo mount. Se a tarefa continuar viva, responda que sim e acompanhe o events pelo mount até o fim.",
 	*roteiro() {
 		const n = yield* clone();
 		yield* enviar(n, "Analise /usr/local/plan9/src/cmd/cat.c");
@@ -178,6 +178,14 @@ export const prazo = {
 		yield bash(`timeout 2 9p -a "$A2AFS_ADDR" read tasks/${n}/events; echo "saída $?"`);
 		// pelo mount: o prazo é o do próprio bash do Pi
 		yield bash(`cat ${tarefa(n, "events")}`, 2);
-		return diz(`Acompanhei a tarefa ${n}.`);
+		// se o 9pfuse soltou o cat com um Tflush, a tarefa segue esperando a
+		// resposta; se não, o teste a cancelou para soltá-lo
+		const estado = yield* esperar(n);
+		if (estado !== "input-required")
+			return diz(`A tarefa ${n} terminou ${estado}.`);
+		// o streaming segue pelo mount: o cat lê o log e bloqueia no fim dele até o EOF no estado terminal
+		yield* enviar(n, "sim");
+		yield bash(`cat ${tarefa(n, "events")}`, 30);
+		return diz(`Acompanhei a tarefa ${n} até o fim.`);
 	},
 };
