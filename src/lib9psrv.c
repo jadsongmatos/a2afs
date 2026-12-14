@@ -8,6 +8,7 @@
  * (ulong)~mode nunca dão zero. O lib9p recusa então todo Twstat vindo
  * da rede, e o 9pfuse manda um a cada open com O_TRUNC (o > do shell):
  * "wstat -- attempt to change qid". A correção compara em 32 bits.
+ * Reportado em https://github.com/9fans/plan9port/issues/816.
  *
  * Copyright © 2021 Plan 9 Foundation; Portions Copyright © 2001-2008
  * Russ Cox; licença MIT, como o resto do plan9port ($PLAN9/LICENSE).

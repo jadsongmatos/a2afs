@@ -115,7 +115,7 @@ O gráfico que o agente produz é desenhado pelo `bin/barras` com a libmemdraw e
   - Em `swstat`, os testes `(ulong)~d.qid.vers` e `(ulong)~d.mode` usam `ulong` de 64 bits. Mas `convM2D` lê esses campos com `GBIT32`, que devolve `u32int`, e o "não mude" (~0 em 32 bits) nunca passa.
   - O `9pfuse` manda um wstat a cada `open` com `O_TRUNC` (o `>` do shell), então `echo cancel >ctl` falhava.
   - O `src/lib9psrv.c` é uma cópia do `srv.c` com essas duas linhas corrigidas, ligada só ao a2afs.
-  - No 9front não acontece, porque lá `long` tem 32 bits. Vale reportar ao plan9port.
+  - No 9front não acontece, porque lá `long` tem 32 bits. Reportado ao plan9port na [issue #816](https://github.com/9fans/plan9port/issues/816), junto com o mesmo erro no `ramfs`.
 - **O 9pfuse transforma todo `open(O_CREAT)` em Tcreate, mesmo quando o arquivo existe.** O a2afs trata o Tcreate de um nome existente como Topen, que é a semântica de `create(2)` no Plan 9.
 - **O 9pfuse ignora `FUSE_INTERRUPT`.**
   - Uma leitura bloqueada pelo FUSE (um `cat wait`) não morre nem com SIGKILL até o servidor responder ou a montagem sumir.
@@ -142,7 +142,7 @@ O gráfico que o agente produz é desenhado pelo `bin/barras` com a libmemdraw e
 | arquivo | linhas | o quê |
 |---|---:|---|
 | `src/a2afs.c` | 1305 | o servidor: duas visões, clone, fila, leituras bloqueantes, Tflush |
-| `src/lib9psrv.c` | 916 | `srv.c` do lib9p com o wstat corrigido |
+| `src/lib9psrv.c` | 917 | `srv.c` do lib9p com o wstat corrigido |
 | `src/barras.c` | 189 | gráfico de barras em image(6) com a libmemdraw |
 | `src/plumbcat.c` | 33 | escuta uma porta do plumber, uma linha por mensagem |
 | `agente/pesquisador` | 184 | o agente: fila, `analise_codigo`, `ask`, artefatos em streaming |
