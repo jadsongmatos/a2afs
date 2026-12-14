@@ -1,0 +1,183 @@
+// cenarios.mjs — o que o "modelo" faz em cada teste.
+//
+// Cada cenário tem o pedido do usuário e um roteiro: um gerador que faz
+// o papel do modelo. Cada yield é uma chamada de ferramenta do Pi (read,
+// write, ls ou bash) e devolve o que a ferramenta deu ao modelo, no
+// formato { texto, imagens, erro }. O roteiro decide o passo seguinte
+// com isso, como um modelo faria: o número da tarefa sai do clone, o
+// estado sai do wait. O return é a última fala.
+//
+// Os roteiros só usam o que um cliente tem: o agente montado em
+// /n/agents/pesquisador, o 9p(1) em $A2AFS_ADDR e as ferramentas a2a/*
+// em $A2A/cliente. Não há HTTP, JSON-RPC nem SDK do A2A.
+
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+
+export const mnt = "/n/agents/pesquisador";
+
+const tarefa = (n, arquivo) => `${mnt}/tasks/${n}/${arquivo}`;
+
+// as ferramentas do Pi, chamadas como o modelo as chamaria
+const chama = (ferramenta, args) => fauxAssistantMessage([fauxToolCall(ferramenta, args)], { stopReason: "toolUse" });
+const read = (path) => chama("read", { path });
+const write = (path, content) => chama("write", { path, content });
+const ls = (path) => chama("ls", { path });
+const bash = (command, timeout) => chama("bash", timeout === undefined ? { command } : { command, timeout });
+const diz = (texto) => fauxAssistantMessage(texto);
+
+// os nomes de uma listagem do ls, sem a barra dos diretórios
+const nomes = (r) => r.texto.split("\n").filter(Boolean).map((s) => s.replace(/\/$/, ""));
+
+// ler tasks/clone aloca uma tarefa e devolve o número dela
+function* clone() {
+	return (yield bash(`cat ${mnt}/tasks/clone`)).texto.trim();
+}
+
+// uma mensagem de uma parte só: o draft cria a parte text/plain
+function* enviar(n, texto) {
+	yield write(tarefa(n, "draft"), texto);
+	yield write(tarefa(n, "ctl"), "send");
+}
+
+// o wait bloqueia até a tarefa parar: terminal, input-required ou auth-required
+function* esperar(n) {
+	return (yield read(tarefa(n, "wait"))).texto.trim();
+}
+
+const extensao = { "text/markdown": "md", "text/csv": "csv", "image/png": "png" };
+
+export const descoberta = {
+	pedido: "Que agente está montado em /n/agents/pesquisador e o que ele sabe fazer?",
+	*roteiro() {
+		yield ls(mnt);
+		const card = yield read(`${mnt}/card`);
+		const [skill] = nomes(yield ls(`${mnt}/skills`));
+		yield ls(`${mnt}/skills/${skill}`);
+		const descricao = yield read(`${mnt}/skills/${skill}/description`);
+		const exemplo = yield read(`${mnt}/skills/${skill}/examples`);
+		const nome = card.texto.match(/^name=(\S+)/m)?.[1];
+		return diz(`É o ${nome}. A skill ${skill}: ${descricao.texto.trim()}. Exemplo: ${exemplo.texto.trim()}`);
+	},
+};
+
+export const analise = {
+	pedido: "Peça ao pesquisador uma análise de /usr/local/plan9/src/cmd/cat.c, responda ao que ele perguntar e leia os artefatos.",
+	*roteiro() {
+		const n = yield* clone();
+		yield* enviar(n, "Analise /usr/local/plan9/src/cmd/cat.c");
+		let estado = yield* esperar(n);
+		if (estado === "input-required") {
+			yield read(tarefa(n, "statusmsg"));
+			yield* enviar(n, "sim, inclua a listagem");
+			estado = yield* esperar(n);
+		}
+		const artefatos = nomes(yield ls(tarefa(n, "artifacts")));
+		for (const k of artefatos) {
+			const tipo = (yield read(tarefa(n, `artifacts/${k}/type`))).texto.trim();
+			// o nome com ponto que não existe é truncado no ponto: body.png é o body
+			yield read(tarefa(n, `artifacts/${k}/body.${extensao[tipo]}`));
+		}
+		yield read(tarefa(n, "events"));
+		return diz(`A tarefa ${n} terminou ${estado}, com ${artefatos.length} artefatos.`);
+	},
+};
+
+export const anexo = {
+	pedido: "Mande o echo.c do plan9port como anexo, com o nome meu-echo.c, e peça a análise sem a listagem completa.",
+	*roteiro() {
+		const n = yield* clone();
+		// duas partes: o texto e os bytes do arquivo, como estão
+		yield bash([
+			`cd ${mnt}/tasks/${n}`,
+			"echo 'part text/plain' >ctl",
+			"echo 'Analise o anexo, por favor.' >draft",
+			"echo 'part text/x-csrc meu-echo.c' >ctl",
+			"cat /usr/local/plan9/src/cmd/echo.c >draft",
+			"echo send >ctl",
+		].join(" && "));
+		yield* esperar(n);
+		yield read(tarefa(n, "statusmsg"));
+		yield bash(`cd ${tarefa(n, "history/1")} && cat 2/type 2/filename && cmp 2/body /usr/local/plan9/src/cmd/echo.c && echo mesmos bytes`);
+		yield* enviar(n, "não");
+		const estado = yield* esperar(n);
+		yield read(tarefa(n, "artifacts/1/body.md"));
+		return diz(`A tarefa ${n} terminou ${estado}.`);
+	},
+};
+
+export const cancelamento = {
+	pedido: "Peça a análise do acme/exec.c com a listagem completa e cancele assim que o relatório começar a chegar.",
+	*roteiro() {
+		const n = yield* clone();
+		yield* enviar(n, "Analise /usr/local/plan9/src/cmd/acme/exec.c");
+		yield* esperar(n);
+		yield* enviar(n, "sim");
+		// o relatório chega em pedaços, um por segundo: espera o primeiro
+		yield bash(`until test -s ${tarefa(n, "artifacts/1/body")}; do sleep 0.1; done; cat ${tarefa(n, "artifacts/1/name")}`, 30);
+		yield write(tarefa(n, "ctl"), "cancel");
+		const estado = yield* esperar(n);
+		// cancelar de novo é erro: pelo FUSE só chega um errno, pelo 9P chega a mensagem
+		yield write(tarefa(n, "ctl"), "cancel");
+		yield bash(`echo cancel | 9p -a "$A2AFS_ADDR" write tasks/${n}/ctl`);
+		// o agente ainda tenta mandar o pedaço seguinte, o a2afs recusa e ele para
+		yield bash(`sleep 2; cat ${tarefa(n, "events")}`);
+		return diz(`A tarefa ${n} terminou ${estado}.`);
+	},
+};
+
+export const continuacao = {
+	pedido: "Pergunte ao pesquisador qual o sentido da vida. Se ele recusar, continue a conversa no mesmo contexto pedindo a análise do echo.c.",
+	*roteiro() {
+		const a = yield* clone();
+		yield* enviar(a, "Qual o sentido da vida?");
+		const recusa = yield* esperar(a);
+		const k = nomes(yield ls(tarefa(a, "history"))).at(-1);
+		yield read(tarefa(a, `history/${k}/1/body`));
+		// no A2A, uma tarefa terminal não recebe mais mensagens
+		yield* enviar(a, "Então analise /usr/local/plan9/src/cmd/echo.c");
+		// então outra tarefa, no mesmo contexto e com ref para a recusada
+		const contexto = (yield read(tarefa(a, "context"))).texto.trim();
+		const id = (yield read(tarefa(a, "id"))).texto.trim();
+		const b = yield* clone();
+		yield write(tarefa(b, "ctl"), `context ${contexto}\nref ${id}\n`);
+		yield* enviar(b, "Então analise /usr/local/plan9/src/cmd/echo.c");
+		const estado = yield* esperar(b);
+		yield bash(`cat ${tarefa(b, "context")} ${tarefa(b, "history/1/ref")}`);
+		return diz(`A tarefa ${a} terminou ${recusa}; a ${b} continua no mesmo contexto e está ${estado}.`);
+	},
+};
+
+export const marshal = {
+	pedido: "Use as ferramentas a2a/* do cliente: mande a análise do cat.c pelo a2a/marshal, leia a conversa com o a2a/show, responda que não e copie o gráfico pela linha cp.",
+	*roteiro() {
+		const marshal = '"$A2A"/cliente/a2a/marshal';
+		const show = '"$A2A"/cliente/a2a/show';
+		const d = (yield bash(`printf 'To: pesquisador\\n\\nAnalise /usr/local/plan9/src/cmd/cat.c\\n' | ${marshal}`)).texto.trim();
+		const n = d.split("/").at(-1);
+		yield bash(`cat ${d}/wait`);
+		yield bash(`${show} ${d}`);
+		yield bash(`printf 'To: pesquisador\\nTask: %s\\n\\nnão\\n' ${n} | ${marshal}`);
+		const estado = (yield bash(`cat ${d}/wait`)).texto.trim();
+		const conversa = (yield bash(`${show} ${d}`)).texto;
+		// a linha cp do gráfico, como a do anexo no Mail: é só executar
+		const cp = conversa.split("\n").map((s) => s.trim()).find((s) => s.startsWith("cp ") && s.includes("/body.png "));
+		const [, origem, destino] = cp.split(" ");
+		yield bash(`${cp} && cmp ${origem} ${destino} && echo copiado`);
+		return diz(`A tarefa ${n} terminou ${estado}; o gráfico está em ${destino}.`);
+	},
+};
+
+export const prazo = {
+	pedido: "Mande a análise do cat.c e acompanhe o events da tarefa por dois segundos, primeiro pelo 9p e depois pelo mount.",
+	*roteiro() {
+		const n = yield* clone();
+		yield* enviar(n, "Analise /usr/local/plan9/src/cmd/cat.c");
+		// input-required: daqui em diante o events bloqueia no fim do log
+		yield* esperar(n);
+		// pelo 9p(1): o timeout mata o 9p, que manda Tflush e sai
+		yield bash(`timeout 2 9p -a "$A2AFS_ADDR" read tasks/${n}/events; echo "saída $?"`);
+		// pelo mount: o prazo é o do próprio bash do Pi
+		yield bash(`cat ${tarefa(n, "events")}`, 2);
+		return diz(`Acompanhei a tarefa ${n}.`);
+	},
+};

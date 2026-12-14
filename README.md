@@ -109,6 +109,28 @@ O arquivo `demo.saida` é a transcrição de uma execução completa:
 
 O gráfico que o agente produz é desenhado pelo `bin/barras` com a libmemdraw e uma subfonte do plan9port, sem tela; veja `exemplos/tamanhos-exec.png`.
 
+## Testes no Pi
+
+Em `testes/pi/` ficam testes de ponta a ponta em que o cliente A2A é o [Pi](https://pi.dev), um harness de agente de código. O `pi` roda de verdade (`pi --mode json`) e fala com o agente só pelas ferramentas `read`, `write`, `ls` e `bash` sobre `/n/agents/pesquisador`, sem SDK do A2A e sem ferramenta própria.
+
+Só o modelo é trocado. A extensão `roteiro.mjs` registra o provedor faux do `pi-ai`, e quem responde é um roteiro de `cenarios.mjs`. O roteiro é um gerador: cada `yield` é uma chamada de ferramenta, e o passo seguinte depende do que ela devolveu, como faria um modelo (o número da tarefa sai do `clone`, o estado sai do `wait`). Não há chave de API nem rede, e cada execução dá o mesmo resultado.
+
+```sh
+cd src && mk install && cd ..
+cd testes/pi && npm install     # o Pi e o pi-ai, fixos na 1.10.0
+npm test                        # cerca de um minuto
+```
+
+É preciso Node 22.19 ou mais novo. Cada teste sobe as duas pontas com `./rodar` e as derruba com `./parar`; por isso a suíte se recusa a começar se o protótipo já estiver rodando. Os testes conferem o que as ferramentas devolveram ao modelo e o estado que ficou no a2afs:
+
+1. **descoberta**: `ls` e `read` no `card` e em `skills/`;
+2. **tarefa**: `clone`, `write` no `draft` e no `ctl`, `read` no `wait` até `input-required`, a resposta e três artefatos; o PNG chega ao modelo como imagem, com os bytes do artefato;
+3. **anexo**: duas partes compostas pelo `bash`, com os bytes do arquivo como estão (o `cmp` confere);
+4. **streaming**: um cancelamento depois do primeiro pedaço do relatório; o agente para no pedaço seguinte;
+5. **continuação**: a tarefa recusada não aceita `send`, e outra abre no mesmo `context`, com `ref`;
+6. **marshal**: `a2a/marshal`, `a2a/show` e a linha `cp` pelo `bash` do Pi, como no Mail;
+7. **limitação do 9pfuse**: o timeout do `bash` do Pi não solta um `cat` preso no mount, e um `timeout 2 9p read` sai em 2 s.
+
 ## Achados no caminho
 
 - **O lib9p do plan9port recusa todo Twstat vindo da rede em 64 bits.**
@@ -121,6 +143,8 @@ O gráfico que o agente produz é desenhado pelo `bin/barras` com a libmemdraw e
 - **O 9pfuse ignora `FUSE_INTERRUPT`.**
   - Uma leitura bloqueada pelo FUSE (um `cat wait`) não morre nem com SIGKILL até o servidor responder ou a montagem sumir.
   - Por isso o agente e o `seetask` leem com o `9p(1)`, que manda Tflush ao morrer, e o `parar` derruba o 9pfuse antes de tudo.
+  - Num harness de agente isso pesa mais. O timeout do `bash` do Pi não solta o `cat`, e o `pi` fica esperando por ele; nem um SIGTERM o tira dali. No teste 7, o `cat` com prazo de 2 s só sai aos 5 s, quando a tarefa é cancelada. Para um agente, o `wait` serve logo depois de um `send`, quando o outro lado vai responder; uma leitura com prazo vai pelo `9p read`.
+- **As ferramentas do Pi funcionam no mount sem mudança.** O `read` lê os arquivos sintéticos, que têm tamanho 0, e os que bloqueiam; o `write` escreve no `ctl` e no `draft`; e o PNG de um artefato chega ao modelo como imagem. Os erros chegam como em qualquer programa sobre o FUSE: o `write` do Pi só diz `ERANGE`, e quem quer a mensagem do a2afs usa o `9p write` pelo `bash`.
 - **Erros 9P são strings, e o FUSE os reduz a um errno.** Pelo `9p(1)`, `task not cancelable` chega intacto. Pelo FUSE, vira `ERANGE` ("Numerical result out of range"). O passo 8 do demo mostra os dois.
 - **O rc do plan9port procura no `$path` um script dado por caminho relativo com `/`**, como no Plan 9 (`a2a/show`). Por isso `rc agente/pesquisador` falha e `./agente/pesquisador` funciona.
 
@@ -154,3 +178,7 @@ O gráfico que o agente produz é desenhado pelo `bin/barras` com a libmemdraw e
 | `cliente/a2a/faces` | 25 | os avisos da porta `seetask` no terminal |
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
+| `testes/pi/a2afs.test.mjs` | 208 | os sete testes de ponta a ponta no Pi |
+| `testes/pi/cenarios.mjs` | 183 | os roteiros que fazem o papel do modelo |
+| `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
+| `testes/pi/apoio.mjs` | 190 | sobe e derruba o protótipo, roda o `pi` e lê os eventos |

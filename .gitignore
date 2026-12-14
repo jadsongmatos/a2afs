@@ -3,3 +3,6 @@
 o.*
 bin/*
 !bin/.gitkeep
+
+# dependências dos testes no Pi (cd testes/pi && npm install)
+node_modules/
