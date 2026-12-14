@@ -73,9 +73,18 @@ fn analisar {
 			nome=$f
 		}
 	}
-	# 2. ou um caminho citado no texto, no namespace do próprio agente
+	# 2. ou um caminho citado no texto, no namespace do próprio agente,
+	# sem as aspas, os parênteses e a pontuação da frase em volta dele:
+	# "Analise (/x/cat.c)." cita /x/cat.c
 	if(~ $#nome 0){
-		f=`{rd in | awk '{ for(i = 1; i <= NF; i++) if($i ~ /^\/.*\.c$/){ print $i; exit } }'}
+		f=`{rd in | awk '{
+			for(i = 1; i <= NF; i++){
+				w = $i
+				sub(/^[([{<"''`*«“‘]+/, "", w)
+				sub(/[).,;:!?\]}>"''`*»”’]+$/, "", w)
+				if(w ~ /^\/.*\.c$/){ print w; exit }
+			}
+		}'}
 		if(~ $#f 1 && test -f $f){
 			cp $f $d/fonte.c
 			nome=`{basename $f}

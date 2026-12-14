@@ -143,6 +143,18 @@ test("continuação: tarefa terminal não recebe mensagem; outra no mesmo contex
 	assert.equal(r.fala, `A tarefa ${a} terminou rejected; a ${b} continua no mesmo contexto e está input-required.`);
 });
 
+test("pontuação: o caminho citado com ponto final, entre crases ou entre parênteses", limite, async () => {
+	const r = await rodarPi("pontuacao");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	// o agente achou os três arquivos e perguntou, em vez de recusar
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["input-required\n", "input-required\n", "input-required\n"]);
+	const perguntas = textos(passos(r, "read", "/statusmsg"));
+	assert.equal(perguntas.length, 3);
+	["cat", "echo", "exec"].forEach((nome, i) => assert.match(perguntas[i], new RegExp(`^Encontrei \\d+ funç(ão|ões) em ${nome}\\.c \\(`)));
+	assert.equal(r.fala.split("\n").filter((s) => / input-required: Encontrei /.test(s)).length, 3);
+});
+
 test("a2a/marshal e a2a/show pelo bash do Pi, como o upas/marshal e o Mail", limite, async () => {
 	const r = await rodarPi("marshal");
 	terminou(r);

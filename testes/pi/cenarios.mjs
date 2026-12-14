@@ -147,6 +147,28 @@ export const continuacao = {
 	},
 };
 
+// o caminho no meio de uma frase, com a pontuação que um modelo põe em
+// volta dele: o ponto final, as crases do Markdown, os parênteses
+export const pontuacao = {
+	pedido: "Peça ao pesquisador a análise do cat.c, do echo.c e do acme/exec.c, citando cada caminho no meio de uma frase, e diga o que ele respondeu a cada pedido.",
+	*roteiro() {
+		const pedidos = [
+			"Analise /usr/local/plan9/src/cmd/cat.c.",
+			"Analise o arquivo `/usr/local/plan9/src/cmd/echo.c`, por favor.",
+			"Pode analisar (/usr/local/plan9/src/cmd/acme/exec.c)?",
+		];
+		const respostas = [];
+		for (const texto of pedidos) {
+			const n = yield* clone();
+			yield* enviar(n, texto);
+			const estado = yield* esperar(n);
+			const pergunta = (yield read(tarefa(n, "statusmsg"))).texto.trim();
+			respostas.push(`${n} ${estado}: ${pergunta}`);
+		}
+		return diz(respostas.join("\n"));
+	},
+};
+
 export const marshal = {
 	pedido: "Use as ferramentas a2a/* do cliente: mande a análise do cat.c pelo a2a/marshal, leia a conversa com o a2a/show, responda que não e copie o gráfico pela linha cp.",
 	*roteiro() {

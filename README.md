@@ -128,8 +128,9 @@ npm test                        # cerca de um minuto
 3. **anexo**: duas partes compostas pelo `bash`, com os bytes do arquivo como estão (o `cmp` confere);
 4. **streaming**: um cancelamento depois do primeiro pedaço do relatório; o agente para no pedaço seguinte;
 5. **continuação**: a tarefa recusada não aceita `send`, e outra abre no mesmo `context`, com `ref`;
-6. **marshal**: `a2a/marshal`, `a2a/show` e a linha `cp` pelo `bash` do Pi, como no Mail;
-7. **prazo**: um `timeout 2 9p read` no `events` sai em 2 s. Pelo mount, o `cat` com o timeout do `bash` do Pi só sai no prazo se o 9pfuse transformar `FUSE_INTERRUPT` em Tflush; aí o roteiro responde e acompanha a tarefa pelo mount até o EOF. Com o 9pfuse do plan9port, o `cat` fica preso até o teste cancelar a tarefa, aos 5 s. O relatório do teste diz qual dos dois 9pfuse encontrou.
+6. **pontuação**: o agente acha o caminho citado com ponto final, entre crases ou entre parênteses, como um modelo escreve;
+7. **marshal**: `a2a/marshal`, `a2a/show` e a linha `cp` pelo `bash` do Pi, como no Mail;
+8. **prazo**: um `timeout 2 9p read` no `events` sai em 2 s. Pelo mount, o `cat` com o timeout do `bash` do Pi só sai no prazo se o 9pfuse transformar `FUSE_INTERRUPT` em Tflush; aí o roteiro responde e acompanha a tarefa pelo mount até o EOF. Com o 9pfuse do plan9port, o `cat` fica preso até o teste cancelar a tarefa, aos 5 s. O relatório do teste diz qual dos dois 9pfuse encontrou.
 
 ### Com um modelo de verdade
 
@@ -204,7 +205,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `src/lib9psrv.c` | 917 | `srv.c` do lib9p com o wstat corrigido |
 | `src/barras.c` | 189 | gráfico de barras em image(6) com a libmemdraw |
 | `src/plumbcat.c` | 33 | escuta uma porta do plumber, uma linha por mensagem |
-| `agente/pesquisador` | 184 | o agente: fila, `analise_codigo`, `ask`, artefatos em streaming |
+| `agente/pesquisador` | 193 | o agente: fila, `analise_codigo`, `ask`, artefatos em streaming |
 | `agente/pesquisador.ndb` | | o AgentCard |
 | `cliente/a2a/marshal` | 149 | compõe e envia; `Task:` responde ou continua |
 | `cliente/a2a/show` | 98 | a conversa no formato do Mail |
@@ -213,9 +214,9 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
 | `cliente/skills/a2afs/SKILL.md` | 71 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
-| `testes/pi/a2afs.test.mjs` | 231 | os sete testes de ponta a ponta no Pi |
+| `testes/pi/a2afs.test.mjs` | 243 | os oito testes de ponta a ponta no Pi |
 | `testes/pi/modelo.test.mjs` | 150 | os testes com um modelo de verdade |
-| `testes/pi/cenarios.mjs` | 191 | os roteiros que fazem o papel do modelo |
+| `testes/pi/cenarios.mjs` | 213 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
 | `testes/pi/apoio.mjs` | 340 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces |
 | `testes/pi/traces/` | | as sessões do Pi de cada teste, para SFT |
