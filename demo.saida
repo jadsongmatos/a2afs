@@ -1,0 +1,316 @@
+
+━━━ 0. Duas pontas, dois namespaces, só 9P entre eles
+% ls /tmp/ns.agente /tmp/ns.cliente
+/tmp/ns.agente/a2afs.agent
+/tmp/ns.cliente/acme
+/tmp/ns.cliente/plumb
+% ls /n/agents/pesquisador
+/n/agents/pesquisador/card
+/n/agents/pesquisador/events
+/n/agents/pesquisador/skills
+/n/agents/pesquisador/tasks
+% 9p ls plumb | grep task
+seetask
+showtask
+# a visão do agente, no namespace dele, tem queue, in e out:
+% NAMESPACE=/tmp/ns.agente 9p ls a2afs.agent
+card
+events
+queue
+skills
+tasks
+
+━━━ 1. Descoberta: o AgentCard são arquivos
+% cat /n/agents/pesquisador/card
+name=pesquisador
+	description="Agente de pesquisa em código-fonte do Plan 9"
+	version=0.1
+	defaultinput=text/plain
+	defaultoutput=text/markdown
+	streaming=yes
+% ls /n/agents/pesquisador/skills/analise_codigo
+/n/agents/pesquisador/skills/analise_codigo/description
+/n/agents/pesquisador/skills/analise_codigo/examples
+/n/agents/pesquisador/skills/analise_codigo/name
+/n/agents/pesquisador/skills/analise_codigo/tags
+% cat /n/agents/pesquisador/skills/analise_codigo/description
+Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções
+
+━━━ 2. Tarefa nova: a2a/marshal abre tasks/clone, compõe no draft e manda send
+% echo 'To: pesquisador
+
+Analise /usr/local/plan9/src/cmd/cat.c' | a2a/marshal
+/n/agents/pesquisador/tasks/1
+% cat /n/agents/pesquisador/tasks/1/wait
+input-required
+% cat /n/agents/pesquisador/tasks/1/status
+state input-required
+timestamp 1797260794
+message 2
+% a2a/show /n/agents/pesquisador/tasks/1
+Agent: pesquisador
+Task: 1	918e58cd-845a-4c2d-8dde-98513c177e37
+Context: 8e7608fa-e239-42bd-ac6c-e13009f8c2f9
+State: input-required	Mon Dec 14 15:06:34 GMT 2026
+
+1/ user
+Analise /usr/local/plan9/src/cmd/cat.c
+
+2/ agent
+Encontrei 2 funções em cat.c (35 linhas). Incluo a listagem completa no relatório? (sim/não)
+
+(o agente espera uma resposta: a2a/marshal com Task: 1)
+  [faces]
+  pesquisador/1    submitted
+  pesquisador/1    working
+  pesquisador/1    input-required   <- espera você
+
+━━━ 3. Resposta na mesma tarefa: input-required aceita outra mensagem
+% echo 'To: pesquisador
+Task: 1
+
+sim, inclua a listagem' | a2a/marshal
+/n/agents/pesquisador/tasks/1
+% cat /n/agents/pesquisador/tasks/1/wait
+completed
+% a2a/show /n/agents/pesquisador/tasks/1
+Agent: pesquisador
+Task: 1	918e58cd-845a-4c2d-8dde-98513c177e37
+Context: 8e7608fa-e239-42bd-ac6c-e13009f8c2f9
+State: completed	Mon Dec 14 15:06:37 GMT 2026
+
+1/ user
+Analise /usr/local/plan9/src/cmd/cat.c
+
+2/ agent
+Encontrei 2 funções em cat.c (35 linhas). Incluo a listagem completa no relatório? (sim/não)
+
+3/ user
+sim, inclua a listagem
+
+4/ agent
+Pronto: o relatório, as funções em CSV e o gráfico de tamanhos estão em artifacts/.
+
+===> 1/ relatorio (text/markdown) [artifact]
+	cp /n/agents/pesquisador/tasks/1/artifacts/1/body.md /root/relatorio.md
+===> 2/ funcoes (text/csv) [artifact]
+	cp /n/agents/pesquisador/tasks/1/artifacts/2/body.csv /root/funcoes.csv
+===> 3/ tamanhos (image/png) [artifact]
+	cp /n/agents/pesquisador/tasks/1/artifacts/3/body.png /root/tamanhos.png
+  [faces]
+  pesquisador/1    submitted
+  pesquisador/1    working
+  pesquisador/1    artifact relatorio (text/markdown)
+  pesquisador/1    artifact funcoes (text/csv)
+  pesquisador/1    artifact tamanhos (image/png)
+  pesquisador/1    completed
+
+━━━ 4. Streaming: o events é um log, e o offset é o cursor
+% cat /n/agents/pesquisador/tasks/1/events
+message 1 user
+state submitted
+state working
+message 2 agent
+state input-required
+message 3 user
+state submitted
+state working
+artifact 1 new relatorio text/markdown
+artifact 1 append 0 63
+artifact 1 append 63 104
+artifact 1 append 167 106
+artifact 1 last
+artifact 2 new funcoes text/csv
+artifact 2 append 0 38
+artifact 2 last
+artifact 3 new tamanhos image/png
+artifact 3 append 0 1334
+artifact 3 last
+message 4 agent
+state completed
+# quem já leu o primeiro turno (5 linhas) continua do byte seguinte:
+% n=`{sed 5q /n/agents/pesquisador/tasks/1/events | wc -c}; dd -if /n/agents/pesquisador/tasks/1/events -ibs $n -iseek 1 -quiet 1
+message 3 user
+state submitted
+state working
+artifact 1 new relatorio text/markdown
+artifact 1 append 0 63
+artifact 1 append 63 104
+artifact 1 append 167 106
+artifact 1 last
+artifact 2 new funcoes text/csv
+artifact 2 append 0 38
+artifact 2 last
+artifact 3 new tamanhos image/png
+artifact 3 append 0 1334
+artifact 3 last
+message 4 agent
+state completed
+
+━━━ 5. Abrir os artefatos: o plumber faz o que faria com anexos de e-mail
+% plumb /n/agents/pesquisador/tasks/1/artifacts/1/body.md
+% plumb /n/agents/pesquisador/tasks/1/artifacts/3/body.png
+% plumb /n/agents/pesquisador/tasks/1
+% cat /tmp/a2afs.run/edit.log /tmp/a2afs.run/image.log /tmp/a2afs.run/showtask.log
+plumb→edit /n/agents/pesquisador/tasks/1/artifacts/1/body.md addr=
+plumb→image /n/agents/pesquisador/tasks/1/artifacts/3/body.png <nil>
+plumb→showtask /n/agents/pesquisador/tasks/1 <nil>
+# a linha cp do a2a/show, executada:
+% cp /n/agents/pesquisador/tasks/1/artifacts/1/body.md /tmp/relatorio.md && cat /tmp/relatorio.md
+# Análise de cat.c
+
+Arquivo `cat.c`: 35 linhas, 2 funções.
+
+## As cinco maiores
+
+| função | linha | linhas |
+|---|---:|---:|
+| main | 18 | 18 |
+| cat | 5 | 11 |
+
+## Todas as funções
+
+| função | linha | linhas |
+|---|---:|---:|
+| cat | 5 | 11 |
+| main | 18 | 18 |
+
+% ls -l /n/agents/pesquisador/tasks/1/artifacts/3/body.png; xd -c /n/agents/pesquisador/tasks/1/artifacts/3/body | sed 1q
+--r--r--r-- M 0 root root 1334 Dec 14 15:06 /n/agents/pesquisador/tasks/1/artifacts/3/body.png
+0000000  89  P  N  G \r \n 1a \n 00 00 00 \r  I  H  D  R
+% cat /n/agents/pesquisador/tasks/1/artifacts/2/body.csv
+nome,linha,linhas
+cat,5,11
+main,18,18
+
+━━━ 6. Anexo: os bytes de um arquivo do cliente vão numa parte, sem Base64
+% cp $PLAN9/src/cmd/echo.c /tmp/meu-echo.c
+% echo 'To: pesquisador
+Attach: /tmp/meu-echo.c
+
+Analise o anexo, por favor.' | a2a/marshal
+/n/agents/pesquisador/tasks/2
+% cat /n/agents/pesquisador/tasks/2/wait
+input-required
+% ls /n/agents/pesquisador/tasks/2/history/1/2; cat /n/agents/pesquisador/tasks/2/history/1/2/type
+/n/agents/pesquisador/tasks/2/history/1/2/body
+/n/agents/pesquisador/tasks/2/history/1/2/filename
+/n/agents/pesquisador/tasks/2/history/1/2/type
+text/x-csrc
+  [faces]
+  pesquisador/2    submitted
+  pesquisador/2    working
+  pesquisador/2    input-required   <- espera você
+
+━━━ 7. Tflush: matar um leitor bloqueado cancela a leitura no servidor
+# o events da tarefa 2 bloqueia no fim do log enquanto ela espera resposta
+% 9p -a 'tcp!127.0.0.1!5640' read tasks/2/events & sleep 1; /bin/kill $apid; sleep 1
+message 1 user
+state submitted
+state working
+message 2 agent
+state input-required
+% tail -1 /tmp/a2afs.run/a2afs.log
+a2afs: Tflush: leitura pendente cancelada (events, tarefa 2)
+% echo 'To: pesquisador
+Task: 2
+
+não' | a2a/marshal
+/n/agents/pesquisador/tasks/2
+% cat /n/agents/pesquisador/tasks/2/wait
+completed
+% cat /n/agents/pesquisador/tasks/2/artifacts/1/body.md
+# Análise de meu-echo.c
+
+Arquivo `meu-echo.c`: 38 linhas, 1 função.
+
+## As cinco maiores
+
+| função | linha | linhas |
+|---|---:|---:|
+| main | 5 | 34 |
+
+  [faces]
+  pesquisador/2    submitted
+  pesquisador/2    working
+  pesquisador/2    artifact relatorio (text/markdown)
+  pesquisador/2    artifact funcoes (text/csv)
+  pesquisador/2    artifact tamanhos (image/png)
+  pesquisador/2    completed
+
+━━━ 8. Cancelamento no meio do streaming
+% echo 'To: pesquisador
+
+Analise /usr/local/plan9/src/cmd/acme/exec.c' | a2a/marshal
+/n/agents/pesquisador/tasks/3
+% cat /n/agents/pesquisador/tasks/3/wait
+input-required
+% echo 'To: pesquisador
+Task: 3
+
+sim' | a2a/marshal
+/n/agents/pesquisador/tasks/3
+# espera o primeiro pedaço do relatório e cancela
+% echo cancel >/n/agents/pesquisador/tasks/3/ctl
+% cat /n/agents/pesquisador/tasks/3/wait
+canceled
+% tail -2 /tmp/a2afs.run/agente.log
+9p: write error: task canceled
+pesquisador: tarefa 3: parei
+% cat /n/agents/pesquisador/tasks/3/events
+message 1 user
+state submitted
+state working
+message 2 agent
+state input-required
+message 3 user
+state submitted
+state working
+artifact 1 new relatorio text/markdown
+artifact 1 append 0 68
+state canceled
+# cancelar de novo é erro; o 9P diz qual, o FUSE só tem um errno:
+% echo cancel | 9p -a 'tcp!127.0.0.1!5640' write tasks/3/ctl
+9p: write error: task not cancelable
+% echo cancel >/n/agents/pesquisador/tasks/3/ctl
+echo: write error: Numerical result out of range
+  [faces]
+  pesquisador/3    submitted
+  pesquisador/3    working
+  pesquisador/3    input-required   <- espera você
+  pesquisador/3    submitted
+  pesquisador/3    working
+  pesquisador/3    artifact relatorio (text/markdown)
+  pesquisador/3    canceled
+
+━━━ 9. Continuação: responder a uma tarefa terminal abre outra no mesmo contexto
+% echo 'To: pesquisador
+Task: 1
+
+Agora analise /usr/local/plan9/src/cmd/echo.c' | a2a/marshal
+/n/agents/pesquisador/tasks/4
+% cat /n/agents/pesquisador/tasks/1/context /n/agents/pesquisador/tasks/4/context
+8e7608fa-e239-42bd-ac6c-e13009f8c2f9
+8e7608fa-e239-42bd-ac6c-e13009f8c2f9
+% cat /n/agents/pesquisador/tasks/1/id /n/agents/pesquisador/tasks/4/history/1/ref
+918e58cd-845a-4c2d-8dde-98513c177e37
+918e58cd-845a-4c2d-8dde-98513c177e37
+% cat /n/agents/pesquisador/tasks/4/wait
+input-required
+  [faces]
+  pesquisador/4    submitted
+  pesquisador/4    working
+  pesquisador/4    input-required   <- espera você
+
+━━━ 10. Rejeição: sem arquivo .c o agente recusa a tarefa
+% echo 'To: pesquisador
+
+Qual o sentido da vida?' | a2a/marshal
+/n/agents/pesquisador/tasks/5
+% cat /n/agents/pesquisador/tasks/5/wait; cat /n/agents/pesquisador/tasks/5/history/2/1/body
+rejected
+Não encontrei nenhum arquivo .c: anexe um ou cite o caminho completo.
+  [faces]
+  pesquisador/5    submitted
+  pesquisador/5    working
+  pesquisador/5    rejected

@@ -1,0 +1,13 @@
+<$PLAN9/src/mkhdr
+
+TARG=\
+	a2afs\
+	plumbcat\
+	barras\
+
+BIN=../bin
+
+<$PLAN9/src/mkmany
+
+# o a2afs leva a cópia corrigida do srv.c do lib9p (veja lib9psrv.c)
+$O.a2afs: lib9psrv.$O

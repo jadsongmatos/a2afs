@@ -1,0 +1,149 @@
+#!/usr/local/plan9/bin/rc
+# a2a/marshal — compõe e envia uma mensagem A2A, como o upas/marshal.
+#
+# Lê na entrada um cabeçalho, uma linha em branco e o texto:
+#
+#	To: pesquisador			o agente montado em /n/agents/pesquisador
+#	Task: 3				(opcional) responde à tarefa 3
+#	Attach: /caminho/do/arquivo	(opcional, repetível) os bytes vão numa parte
+#
+#	texto da mensagem
+#
+# Sem Task:, abre tasks/clone e cria uma tarefa nova. Com Task: de uma
+# tarefa que espera resposta, envia na mesma tarefa. Com Task: de uma
+# tarefa terminal, cria uma tarefa nova no mesmo contexto e com ref
+# para a antiga: no A2A uma tarefa terminal não recebe mais mensagens.
+# Imprime o diretório da tarefa.
+#
+# usage: a2a/marshal [-a agente] [-t tarefa] [-A arquivo]... <mensagem
+
+if(~ $#PLAN9 0)
+	PLAN9=/usr/local/plan9
+path=($PLAN9/bin $path)
+fn usage {
+	echo 'usage: a2a/marshal [-a agente] [-t tarefa] [-A arquivo]... <mensagem' >[1=2]
+	exit usage
+}
+
+to=()
+task=()
+attach=()
+while(~ $1 -*){
+	if(~ $#* 1)
+		usage
+	switch($1){
+	case -a
+		to=$2
+	case -t
+		task=$2
+	case -A
+		attach=($attach $2)
+	case *
+		usage
+	}
+	shift 2
+}
+~ $#* 0 || usage
+
+tmp=/tmp/a2a.marshal.$pid
+fn sigexit {
+	rm -f $tmp $tmp.body
+}
+cat >$tmp
+if(sed 1q $tmp | grep -s '^[A-Za-z]+:'){
+	to=($to `{sed -n '1,/^$/s/^[Tt]o:[ 	]*//p' $tmp})
+	task=($task `{sed -n '1,/^$/s/^[Tt]ask:[ 	]*//p' $tmp})
+	attach=($attach `{sed -n '1,/^$/s/^[Aa]ttach:[ 	]*//p' $tmp})
+	sed '1,/^$/d' $tmp >$tmp.body
+}
+if not
+	cp $tmp $tmp.body
+
+if(~ $#to 0){
+	to=`{ls -p /n/agents}
+	if(! ~ $#to 1){
+		echo 'a2a/marshal: falta To:' >[1=2]
+		exit to
+	}
+}
+mnt=/n/agents/$to(1)
+if(! test -d $mnt/tasks){
+	echo a2a/marshal: $mnt: agente não montado >[1=2]
+	exit mount
+}
+for(f in $attach)
+	if(! test -r $f){
+		echo a2a/marshal: $f: não consigo ler >[1=2]
+		exit attach
+	}
+
+# o tipo da parte: pela extensão, senão pelo file -m
+fn tipo {
+	switch($1){
+	case *.c *.h
+		echo text/x-csrc
+	case *.md
+		echo text/markdown
+	case *.csv
+		echo text/csv
+	case *.png
+		echo image/png
+	case *.jpg *.jpeg
+		echo image/jpeg
+	case *.pdf
+		echo application/pdf
+	case *
+		file -m $1 | sed 's/.*:[ 	]*//; s/;.*//'
+	}
+}
+
+# a mensagem: o texto e os anexos, cada um numa parte do draft;
+# o fd 3 é o ctl da tarefa
+fn compor {
+	if(test -s $tmp.body){
+		echo part text/plain >[1=3]
+		cat $tmp.body >$mnt/tasks/$n/draft
+	}
+	for(f in $attach){
+		echo part `{tipo $f} `{basename $f} >[1=3]
+		cat $f >$mnt/tasks/$n/draft
+	}
+	if(! echo send >[1=3]){
+		echo a2a/marshal: tarefa $n: o send falhou >[1=2]
+		exit send
+	}
+	echo $mnt/tasks/$n
+}
+
+# como /net/tcp/clone: abrir o clone aloca a tarefa e o fd vira o ctl dela
+fn nova {
+	{
+		n=`{read <[0=3]}
+		if(! ~ $#1 0){
+			echo context $1 >[1=3]
+			echo ref $2 >[1=3]
+		}
+		compor
+	} <>[3]$mnt/tasks/clone
+}
+
+if(~ $#task 0){
+	nova
+	exit
+}
+t=$mnt/tasks/$task(1)
+if(! test -d $t){
+	echo a2a/marshal: $t: tarefa não existe >[1=2]
+	exit task
+}
+st=`{sed -n 's/^state //p' $t/status}
+switch($st){
+case input-required auth-required unsent
+	n=$task(1)
+	compor >[3]$t/ctl
+case completed failed canceled rejected
+	nova `{cat $t/context} `{cat $t/id}
+case *
+	echo a2a/marshal: tarefa $task(1) está $st: espere o wait ou cancele >[1=2]
+	exit busy
+}

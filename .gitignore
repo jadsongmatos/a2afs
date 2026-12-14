@@ -1,0 +1,5 @@
+# saídas do mk (cd src && mk install); bin/ fica no repositório vazio
+*.o
+o.*
+bin/*
+!bin/.gitkeep
