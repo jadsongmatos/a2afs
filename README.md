@@ -151,14 +151,16 @@ Sem `A2A_MODELO`, os testes são pulados. Um modelo não repete os mesmos passos
 
 O modelo recebe um `bash` na máquina que roda os testes, então rode este modo num contêiner ou numa VM. `A2A_PRAZO` muda o prazo de cada pedido, em segundos (o padrão é 300). Numa fila lenta, aumente o prazo: na fila gratuita da NVIDIA, cada resposta do GLM 5.3 Flash levou de 85 a 160 s, e dois dos quatro testes passaram de 600 s; com `A2A_PRAZO=1200`, os quatro passaram.
 
-Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o Pi repete a chamada até três vezes. O teste só falha se a última resposta também falhar, e as falhas repetidas aparecem no relatório. Numa fila gratuita congestionada, os testes podem falhar assim, com 429 Too Many Requests, sem que o a2afs tenha errado nada.
+Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o Pi repete a chamada até três vezes. O teste só falha se a última resposta também falhar. As falhas repetidas aparecem no relatório, mas saem do trace (veja abaixo). Numa fila gratuita congestionada, os testes podem falhar assim, com 429 Too Many Requests, sem que o a2afs tenha errado nada.
 
 ### Traces
 
 Cada execução do `pi` nos testes, com o roteiro ou com um modelo, fica guardada para virar dados de SFT. A pasta `testes/pi/traces/<início>-<origem>/`, em que a origem é `roteiro` ou o modelo, recebe dois arquivos por teste:
 
 - `<cenário>.jsonl`: a sessão que o próprio Pi grava, no formato descrito em `testes/pi/node_modules/@earendil-works/pi-coding-agent/docs/session-format.md`. Ela traz a mensagem de sistema com o prompt e as ferramentas, cada mensagem da conversa, o modelo e o uso de tokens.
-- `<cenário>.json`: só o que a sessão não tem. São o nome do teste, se ele passou e a falha, quando falhou, além da versão do Pi, do commit do a2afs e de como o `pi` saiu.
+- `<cenário>.json`: só o que a sessão não tem. São o nome do teste, se ele passou e a falha, quando falhou, além da versão do Pi, do commit do a2afs, de como o `pi` saiu e das falhas do provedor que saíram da sessão.
+
+As respostas que o provedor não deu, como um 502 ou uma conexão que caiu, não entram no trace. Na sessão do Pi, cada uma é uma mensagem do assistente com `stopReason` `"error"`, e o Pi, quando repete a chamada, grava um `context_edit` que a tira do contexto. As duas entradas saem, e a entrada seguinte passa a descender da que vinha antes da falha: o modelo vê a mesma conversa, sem a falha. As mensagens de erro ficam no `.json`, em `falhas_do_provedor`. O `npm test` confere esse filtro e se algum trace guardado ainda tem uma dessas falhas.
 
 `A2A_TRACES` muda a pasta; vazia, nada é gravado. Os traces não estão no `.gitignore`: os que forem para o dataset entram num commit.
 
@@ -218,5 +220,6 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `testes/pi/modelo.test.mjs` | 150 | os testes com um modelo de verdade |
 | `testes/pi/cenarios.mjs` | 213 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
-| `testes/pi/apoio.mjs` | 340 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces |
+| `testes/pi/apoio.mjs` | 388 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor |
+| `testes/pi/traces.test.mjs` | 88 | confere que as falhas do provedor saem da sessão e que nenhum trace guardado as tem |
 | `testes/pi/traces/` | | as sessões do Pi de cada teste, para SFT |

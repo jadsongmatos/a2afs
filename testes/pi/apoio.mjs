@@ -122,6 +122,52 @@ function ocultar(texto) {
 	return [texto, n];
 }
 
+// As respostas que o provedor não deu, como um 502 ou uma conexão que
+// caiu, não vão para o trace. Na sessão, cada uma é uma mensagem do
+// assistente com stopReason "error", e o Pi, quando repete a chamada,
+// grava um context_edit que a tira do contexto. As duas entradas saem,
+// e o que vinha depois delas passa a descender da entrada anterior: o
+// modelo vê a mesma conversa, sem a falha. Devolve a sessão e as
+// mensagens de erro, que vão para o .json.
+export function semFalhas(sessao) {
+	const linhas = sessao.split("\n");
+	const entradas = linhas.map((l) => {
+		try {
+			return l === "" ? null : JSON.parse(l);
+		} catch {
+			return null;
+		}
+	});
+	const pai = new Map();	// a entrada que sai e a entrada de que ela descende
+	const falhas = [];
+	for (const e of entradas)
+		if (e?.type === "message" && e.message?.role === "assistant" && e.message.stopReason === "error") {
+			pai.set(e.id, e.parentId);
+			falhas.push(String(e.message.errorMessage ?? ""));
+		}
+	for (const e of entradas)
+		if (e?.type === "context_edit" && pai.has(e.targetId))
+			pai.set(e.id, e.parentId);
+	if (pai.size === 0)
+		return [sessao, falhas];
+	const fica = (id) => {
+		while (pai.has(id))
+			id = pai.get(id);
+		return id;
+	};
+	const saida = [];
+	for (const [i, e] of entradas.entries()) {
+		if (e !== null && pai.has(e.id))
+			continue;
+		if (e !== null && pai.has(e.parentId)) {
+			e.parentId = fica(e.parentId);
+			saida.push(JSON.stringify(e));
+		} else
+			saida.push(linhas[i]);
+	}
+	return [saida.join("\n"), falhas];
+}
+
 // a versão do Pi e o commit do a2afs: cada trace diz de onde veio
 let _versoes;
 function versoes() {
@@ -296,7 +342,8 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 	const arquivos = (await readdir(sessoes, { recursive: true }).catch(() => [])).filter((f) => f.endsWith(".jsonl"));
 	if (arquivos.length > 1)
 		erros.push(`sessões: ${arquivos.join(" ")}`);
-	const sessao = arquivos.length === 1 ? await readFile(join(sessoes, arquivos[0]), "utf8") : null;
+	const bruta = arquivos.length === 1 ? await readFile(join(sessoes, arquivos[0]), "utf8") : null;
+	const [sessao, falhasDoProvedor] = bruta === null ? [null, []] : semFalhas(bruta);
 	await rm(casa, { recursive: true, force: true });
 	const assistente = eventos.filter((e) => e.type === "message_end" && e.message?.role === "assistant").map((e) => e.message);
 	// quando o provedor falha (um 503 de fila cheia, por exemplo), o Pi
@@ -333,6 +380,7 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 		sinal,
 		estourou,
 		erros,
+		falhas_do_provedor: falhasDoProvedor,
 		stderr,
 		segredos_ocultos: 0,
 	}, sessao);

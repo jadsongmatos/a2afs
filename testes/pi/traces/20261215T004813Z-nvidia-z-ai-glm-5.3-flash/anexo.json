@@ -12,6 +12,9 @@
 	"sinal": null,
 	"estourou": false,
 	"erros": [],
+	"falhas_do_provedor": [
+		"Connection error.: other side closed (UND_ERR_SOCKET)"
+	],
 	"stderr": "",
 	"segredos_ocultos": 0
 }

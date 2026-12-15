@@ -8,7 +8,7 @@
 		"node": ">=22.19.0"
 	},
 	"scripts": {
-		"test": "node --test --test-concurrency=1 a2afs.test.mjs",
+		"test": "node --test --test-concurrency=1 a2afs.test.mjs traces.test.mjs",
 		"test:modelo": "node --test --test-concurrency=1 modelo.test.mjs"
 	},
 	"devDependencies": {
