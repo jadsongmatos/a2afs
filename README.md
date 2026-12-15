@@ -212,7 +212,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `cliente/a2a/seetask` | 29 | `events` → plumber (porta `seetask`) |
 | `cliente/a2a/faces` | 25 | os avisos da porta `seetask` no terminal |
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
-| `cliente/skills/a2afs/SKILL.md` | 96 | a skill que ensina o a2afs a um modelo |
+| `cliente/skills/a2afs/SKILL.md` | 95 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
 | `testes/pi/a2afs.test.mjs` | 243 | os oito testes de ponta a ponta no Pi |
 | `testes/pi/modelo.test.mjs` | 150 | os testes com um modelo de verdade |
