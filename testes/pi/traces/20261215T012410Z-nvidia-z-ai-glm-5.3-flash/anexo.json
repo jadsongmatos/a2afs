@@ -1,0 +1,17 @@
+{
+	"formato": 1,
+	"teste": "anexo: o modelo manda os bytes do arquivo e recusa a listagem",
+	"resultado": "passou",
+	"falha": null,
+	"pi": "1.10.0",
+	"a2afs": {
+		"commit": "f08f231fdc6600b837a45fc797c9a904022ba12e",
+		"alterado": false
+	},
+	"codigo": 0,
+	"sinal": null,
+	"estourou": false,
+	"erros": [],
+	"stderr": "",
+	"segredos_ocultos": 0
+}
