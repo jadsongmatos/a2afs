@@ -7,15 +7,18 @@
 // com isso, como um modelo faria: o número da tarefa sai do clone, o
 // estado sai do wait. O return é a última fala.
 //
-// Os roteiros só usam o que um cliente tem: o agente montado em
-// /n/agents/pesquisador, o 9p(1) em $A2AFS_ADDR e as ferramentas a2a/*
-// em $A2A/cliente. Não há HTTP, JSON-RPC nem SDK do A2A.
+// Os roteiros só usam o que um cliente tem: os agentes montados em
+// /n/agents (o pesquisador e o coordenador, que encaminha ao
+// pesquisador), o 9p(1) em $A2AFS_ADDR e as ferramentas a2a/* em
+// $A2A/cliente. Não há HTTP, JSON-RPC nem SDK do A2A.
 
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
 export const mnt = "/n/agents/pesquisador";
+export const cmnt = "/n/agents/coordenador";
 
-const tarefa = (n, arquivo) => `${mnt}/tasks/${n}/${arquivo}`;
+// m é o agente: o pesquisador, se não for dito outro
+const tarefa = (n, arquivo, m = mnt) => `${m}/tasks/${n}/${arquivo}`;
 
 // as ferramentas do Pi, chamadas como o modelo as chamaria
 const chama = (ferramenta, args) => fauxAssistantMessage([fauxToolCall(ferramenta, args)], { stopReason: "toolUse" });
@@ -29,19 +32,19 @@ const diz = (texto) => fauxAssistantMessage(texto);
 const nomes = (r) => r.texto.split("\n").filter(Boolean).map((s) => s.replace(/\/$/, ""));
 
 // ler tasks/clone aloca uma tarefa e devolve o número dela
-function* clone() {
-	return (yield bash(`cat ${mnt}/tasks/clone`)).texto.trim();
+function* clone(m = mnt) {
+	return (yield bash(`cat ${m}/tasks/clone`)).texto.trim();
 }
 
 // uma mensagem de uma parte só: o draft cria a parte text/plain
-function* enviar(n, texto) {
-	yield write(tarefa(n, "draft"), texto);
-	yield write(tarefa(n, "ctl"), "send");
+function* enviar(n, texto, m = mnt) {
+	yield write(tarefa(n, "draft", m), texto);
+	yield write(tarefa(n, "ctl", m), "send");
 }
 
 // o wait bloqueia até a tarefa parar: terminal, input-required ou auth-required
-function* esperar(n) {
-	return (yield read(tarefa(n, "wait"))).texto.trim();
+function* esperar(n, m = mnt) {
+	return (yield read(tarefa(n, "wait", m))).texto.trim();
 }
 
 const extensao = { "text/markdown": "md", "text/csv": "csv", "image/png": "png" };
@@ -209,5 +212,71 @@ export const prazo = {
 		yield* enviar(n, "sim");
 		yield bash(`cat ${tarefa(n, "events")}`, 30);
 		return diz(`Acompanhei a tarefa ${n} até o fim.`);
+	},
+};
+
+// O coordenador é um agente como outro qualquer, mas quem trabalha é o
+// pesquisador: ele encaminha a tarefa e devolve o que vem de lá. Os
+// roteiros só falam com o coordenador; o que aconteceu no pesquisador,
+// quem confere é o teste.
+
+export const encaminhamento = {
+	pedido: "Mande o echo.c do plan9port ao coordenador, como anexo com o nome meu-echo.c, responda que sim ao que ele perguntar e leia os artefatos.",
+	*roteiro() {
+		yield ls("/n/agents");
+		yield read(`${cmnt}/card`);
+		const n = yield* clone(cmnt);
+		yield bash([
+			`cd ${cmnt}/tasks/${n}`,
+			"echo 'part text/plain' >ctl",
+			"echo 'Analise o anexo, por favor.' >draft",
+			"echo 'part text/x-csrc meu-echo.c' >ctl",
+			"cat /usr/local/plan9/src/cmd/echo.c >draft",
+			"echo send >ctl",
+		].join(" && "));
+		yield* esperar(n, cmnt);
+		yield read(tarefa(n, "statusmsg", cmnt));
+		yield* enviar(n, "sim", cmnt);
+		const estado = yield* esperar(n, cmnt);
+		const artefatos = nomes(yield ls(tarefa(n, "artifacts", cmnt)));
+		for (const k of artefatos) {
+			const tipo = (yield read(tarefa(n, `artifacts/${k}/type`, cmnt))).texto.trim();
+			yield read(tarefa(n, `artifacts/${k}/body.${extensao[tipo]}`, cmnt));
+		}
+		yield read(tarefa(n, "events", cmnt));
+		return diz(`A tarefa ${n} do coordenador terminou ${estado}, com ${artefatos.length} artefatos.`);
+	},
+};
+
+export const cancelamento_encaminhado = {
+	pedido: "Peça ao coordenador a análise do acme/exec.c com a listagem completa e cancele assim que o relatório começar a chegar.",
+	*roteiro() {
+		const n = yield* clone(cmnt);
+		yield* enviar(n, "Analise /usr/local/plan9/src/cmd/acme/exec.c", cmnt);
+		yield* esperar(n, cmnt);
+		yield* enviar(n, "sim", cmnt);
+		// o primeiro pedaço do relatório, repassado pelo coordenador
+		yield bash(`until test -s ${tarefa(n, "artifacts/1/body", cmnt)}; do sleep 0.1; done; cat ${tarefa(n, "artifacts/1/name", cmnt)}`, 30);
+		yield write(tarefa(n, "ctl", cmnt), "cancel");
+		const estado = yield* esperar(n, cmnt);
+		return diz(`A tarefa ${n} do coordenador terminou ${estado}.`);
+	},
+};
+
+export const continuacao_encaminhada = {
+	pedido: "Pergunte ao coordenador qual o sentido da vida. Se ele recusar, continue a conversa no mesmo contexto pedindo a análise do echo.c.",
+	*roteiro() {
+		const a = yield* clone(cmnt);
+		yield* enviar(a, "Qual o sentido da vida?", cmnt);
+		const recusa = yield* esperar(a, cmnt);
+		const k = nomes(yield ls(tarefa(a, "history", cmnt))).at(-1);
+		yield read(tarefa(a, `history/${k}/1/body`, cmnt));
+		const contexto = (yield read(tarefa(a, "context", cmnt))).texto.trim();
+		const id = (yield read(tarefa(a, "id", cmnt))).texto.trim();
+		const b = yield* clone(cmnt);
+		yield write(tarefa(b, "ctl", cmnt), `context ${contexto}\nref ${id}\n`);
+		yield* enviar(b, "Então analise /usr/local/plan9/src/cmd/echo.c", cmnt);
+		const estado = yield* esperar(b, cmnt);
+		return diz(`A tarefa ${a} do coordenador terminou ${recusa}; a ${b} continua no mesmo contexto e está ${estado}.`);
 	},
 };

@@ -1,6 +1,6 @@
 // a2afs.test.mjs — testes de ponta a ponta do a2afs no Pi.
 //
-// Cada teste sobe as duas pontas com ./rodar, roda o pi de verdade
+// Cada teste sobe as pontas com ./rodar, roda o pi de verdade
 // (pi --mode json) com o modelo trocado por um roteiro (roteiro.mjs e
 // cenarios.mjs) e só as ferramentas read, write, ls e bash, e confere o
 // que as ferramentas devolveram ao modelo e o estado que ficou no a2afs.
@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { afterEach, before, beforeEach, test } from "node:test";
-import { depois, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { cmnt, depois, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
 
 before(requisitos);
 beforeEach(subir);
@@ -240,4 +240,99 @@ test("prazo: uma leitura presa em events sai no prazo pelo 9p; pelo mount, só s
 	assert.match(seguintes[0].texto, /\nstate completed\n$/);
 	assert.match(status, /^state completed$/m);
 	assert.equal(r.fala, `Acompanhei a tarefa ${n} até o fim.`);
+});
+
+// O coordenador encaminha ao pesquisador. O protótipo acaba de subir,
+// então a tarefa de lá é a primeira do pesquisador (e a segunda, na
+// continuação); o roteiro só fala com o coordenador, e quem olha lá é o
+// teste.
+const la = (k) => `${mnt}/tasks/${k}`;
+
+// espera o arquivo casar com a expressão, por até 5 s
+async function ate(arquivo, expressao) {
+	for (let i = 0; i < 50 && !expressao.test(await readFile(arquivo, "utf8")); i++)
+		await new Promise((ok) => setTimeout(ok, 100));
+	assert.match(await readFile(arquivo, "utf8"), expressao);
+}
+
+test("encaminhamento: o coordenador repassa o anexo ao pesquisador e devolve a pergunta e os artefatos, pedaço por pedaço", limite, async () => {
+	const r = await rodarPi("encaminhamento");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	assert.equal(passo(r, "ls", "/n/agents").texto, "coordenador/\npesquisador/");
+	assert.match(passo(r, "read", `${cmnt}/card`).texto, /^name=coordenador$/m);
+	const [n] = clones(r);
+	const aqui = `${cmnt}/tasks/${n}`;
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["input-required\n", "completed\n"]);
+	// a pergunta é a do pesquisador, com o mesmo texto: a fala 2 de lá (o
+	// statusmsg de lá ficou vazio quando a resposta chegou)
+	const pergunta = passo(r, "read", "/statusmsg").texto;
+	assert.match(pergunta, /^Encontrei \d+ funç(ão|ões) em meu-echo\.c /);
+	assert.equal(pergunta, await readFile(`${la(1)}/history/2/1/body`, "utf8"));
+	// as partes chegaram lá como saíram daqui: o texto, o anexo com o tipo,
+	// o nome e os mesmos bytes, e depois a resposta
+	assert.equal(await readFile(`${la(1)}/history/1/1/body`, "utf8"), "Analise o anexo, por favor.\n");
+	assert.equal(await readFile(`${la(1)}/history/1/2/type`, "utf8"), "text/x-csrc\n");
+	assert.equal(await readFile(`${la(1)}/history/1/2/filename`, "utf8"), "meu-echo.c\n");
+	assert.deepEqual(await readFile(`${la(1)}/history/1/2/body`), await readFile("/usr/local/plan9/src/cmd/echo.c"));
+	assert.equal(await readFile(`${la(1)}/history/3/1/body`, "utf8"), "sim");
+	// os artefatos daqui são os de lá: o mesmo nome, o mesmo tipo e os mesmos bytes
+	assert.equal(passo(r, "ls", "/artifacts").texto, "1/\n2/\n3/");
+	for (const k of [1, 2, 3])
+		for (const f of ["name", "type", "body"])
+			assert.deepEqual(await readFile(`${aqui}/artifacts/${k}/${f}`), await readFile(`${la(1)}/artifacts/${k}/${f}`), `artifacts/${k}/${f}`);
+	const png = passo(r, "read", "/body.png");
+	assert.deepEqual(png.imagens.map((i) => i.tipo), ["image/png"]);
+	assert.deepEqual(png.imagens[0].bytes, await readFile(`${la(1)}/artifacts/3/body`));
+	// o events daqui repete o de lá, linha por linha: os três pedaços do
+	// relatório chegaram como saíram de lá
+	const events = passo(r, "read", "/events").texto;
+	assert.equal(events, await readFile(`${la(1)}/events`, "utf8"));
+	assert.equal(events.match(/^artifact 1 append /gm).length, 3);
+	assert.equal(r.fala, `A tarefa ${n} do coordenador terminou completed, com 3 artefatos.`);
+});
+
+test("encaminhamento: um cancel no coordenador cancela a tarefa de lá, e o pesquisador para no pedaço seguinte", limite, async () => {
+	const r = await rodarPi("cancelamento_encaminhado");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	const [n] = clones(r);
+	assert.equal(passo(r, "bash", /artifacts\/1\/name$/).texto, "relatorio\n");
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["input-required\n", "canceled\n"]);
+	// o coordenador repassa o cancel, e o pesquisador para quando o a2afs recusa o pedaço seguinte
+	await ate(`${la(1)}/status`, /^state canceled$/m);
+	await ate(`${logs}/agente.log`, /task canceled/);
+	assert.match(await readFile(`${logs}/coordenador.log`, "utf8"), /cancelada aqui, cancelo a 1 de lá/);
+	const events = await readFile(`${la(1)}/events`, "utf8");
+	assert.ok(events.match(/^artifact 1 append /gm).length < 3, events);
+	assert.doesNotMatch(events, /^artifact 2 /m);
+	assert.match(events, /\nstate canceled\n$/);
+	// o que chegou aqui é o começo do relatório de lá
+	const daqui = await readFile(`${cmnt}/tasks/${n}/artifacts/1/body`);
+	const dela = await readFile(`${la(1)}/artifacts/1/body`);
+	assert.ok(daqui.length > 0 && dela.subarray(0, daqui.length).equals(daqui), `${daqui.length} bytes aqui, ${dela.length} lá`);
+	assert.equal(r.fala, `A tarefa ${n} do coordenador terminou canceled.`);
+});
+
+test("encaminhamento: a recusa de lá vira a daqui, e a continuação vai para o mesmo contexto lá, com o ref traduzido", limite, async () => {
+	const r = await rodarPi("continuacao_encaminhada");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	const [a, b] = clones(r);
+	const [ta, tb] = [a, b].map((k) => `${cmnt}/tasks/${k}`);
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["rejected\n", "input-required\n"]);
+	// a fala da recusa é a do pesquisador
+	const recusa = passo(r, "read", "/history/2/1/body").texto;
+	assert.equal(recusa, "Não encontrei nenhum arquivo .c: anexe um ou cite o caminho completo.\n");
+	assert.equal(recusa, await readFile(`${la(1)}/history/2/1/body`, "utf8"));
+	assert.match(await readFile(`${la(1)}/status`, "utf8"), /^state rejected$/m);
+	assert.match(await readFile(`${la(2)}/status`, "utf8"), /^state input-required$/m);
+	// cada a2afs tem os seus ids: o coordenador traduz o context e o ref para os de lá
+	const ler = (arquivo) => readFile(arquivo, "utf8");
+	assert.equal(await ler(`${tb}/context`), await ler(`${ta}/context`));
+	assert.equal(await ler(`${la(2)}/context`), await ler(`${la(1)}/context`));
+	assert.notEqual(await ler(`${la(1)}/context`), await ler(`${ta}/context`));
+	assert.equal(await ler(`${tb}/history/1/ref`), await ler(`${ta}/id`));
+	assert.equal(await ler(`${la(2)}/history/1/ref`), await ler(`${la(1)}/id`));
+	assert.equal(r.fala, `A tarefa ${a} do coordenador terminou rejected; a ${b} continua no mesmo contexto e está input-required.`);
 });

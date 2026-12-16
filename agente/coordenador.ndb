@@ -1,0 +1,12 @@
+name=coordenador
+	description="Encaminha pedidos de análise de código C ao agente pesquisador e devolve o que ele produz"
+	version=0.1
+	defaultinput=text/plain
+	defaultoutput=text/markdown
+	streaming=yes
+
+skill=encaminhar_analise
+	name="Análise de código C, pelo pesquisador"
+	description="Repassa o pedido e os anexos ao pesquisador, devolve a pergunta dele, os artefatos em streaming e o resultado, e repassa o cancelamento"
+	tags="plan9 c codigo encaminhamento"
+	examples="Analise o anexo prog.c"

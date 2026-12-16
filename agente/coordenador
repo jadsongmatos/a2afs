@@ -1,0 +1,203 @@
+#!/usr/local/plan9/bin/rc
+# coordenador — um agente A2A que não analisa nada: encaminha cada
+# tarefa ao pesquisador e devolve o que ele produz.
+#
+# Para os clientes, é um agente como outro qualquer, atrás do seu
+# próprio a2afs. Para o pesquisador, é um cliente: o rodar posta a
+# conexão com o pesquisador no $NAMESPACE do coordenador com o
+# srv(4), como um import do Plan 9, e o coordenador usa os mesmos
+# arquivos que qualquer cliente usa (clone, ctl, draft, events).
+# Quem pediu a tarefa não vê esse serviço.
+#
+# Para cada tarefa daqui, uma tarefa lá:
+#	cada mensagem do usuário	vai parte por parte, com os bytes como estão
+#	a pergunta de lá (ask, auth)	vira a pergunta daqui, com o mesmo texto
+#	os artefatos de lá		viram os daqui, pedaço por pedaço
+#	o estado final de lá		vira o daqui, com a última fala
+#	um cancel aqui			vira um cancel lá
+# O context e o ref também são traduzidos: as tarefas daqui de um
+# mesmo context vão para um mesmo context lá, e o ref aponta para a
+# tarefa de lá que corresponde à daqui.
+#
+# usage: coordenador [-s serviço] [-r agente]
+
+if(~ $#PLAN9 0)
+	PLAN9=/usr/local/plan9
+path=($PLAN9/bin $path)
+srv=a2afs.agent
+remoto=pesquisador
+while(~ $1 -*){
+	switch($1){
+	case -s
+		srv=$2
+		shift 2
+	case -r
+		remoto=$2
+		shift 2
+	case *
+		echo 'usage: coordenador [-s serviço] [-r agente]' >[1=2]
+		exit usage
+	}
+}
+if(! ~ $#* 0){
+	echo 'usage: coordenador [-s serviço] [-r agente]' >[1=2]
+	exit usage
+}
+# a memória: em $trab/<taskId daqui>, o número (n) e o taskId (id) da
+# tarefa de lá; em $trab/contexto/<contextId daqui>, o contextId de lá
+trab=/tmp/coordenador
+mkdir -p $trab/contexto
+
+fn log {
+	echo coordenador: tarefa $n: $* >[1=2]
+}
+
+fn falha {
+	log $*
+	exit $1
+}
+
+# a tarefa daqui, na visão do agente; se o a2afs recusar (task
+# canceled), o trabalho termina aqui
+fn ctl {
+	echo $* | 9p write $srv/tasks/$n/ctl || falha parei
+}
+
+fn rd {
+	9p read $srv/tasks/$n/$1
+}
+
+# a tarefa de lá, na visão do cliente
+fn rctl {
+	echo $* | 9p write $remoto/tasks/$m/ctl
+}
+
+fn rrd {
+	9p read $remoto/tasks/$m/$1
+}
+
+fn falhou {
+	log não consegui encaminhar ao $remoto
+	ctl 'say Não consegui encaminhar a tarefa ao '$remoto'.'
+	ctl state failed
+	exit falhou
+}
+
+# say, ask ou auth daqui com o texto da fala k de lá; o texto passa
+# por um arquivo para chegar ao ctl numa escrita só
+fn falar {
+	{ echo -n $1' '; rrd history/$2/1/body } >$d/fala
+	9p write $srv/tasks/$n/ctl <$d/fala || falha parei
+}
+
+# as partes da última mensagem do usuário, a que pôs a tarefa na fila,
+# vão para o draft de lá com os bytes como estão
+fn encaminhar {
+	k=`{9p ls $srv/tasks/$n/history | sort -n | tail -1}
+	r=`{rd history/$k/ref}
+	if(~ $#r 1 && test -f $trab/$r/id)
+		rctl ref `{cat $trab/$r/id} || falhou
+	for(p in `{9p ls $srv/tasks/$n/history/$k | grep '^[0-9]+$' | sort -n}){
+		rctl part `{rd history/$k/$p/type} `{rd history/$k/$p/filename} || falhou
+		rd history/$k/$p/body | 9p write $remoto/tasks/$m/draft || falhou
+	}
+	rctl send || falhou
+}
+
+# segue o events de lá até o EOF, no estado terminal, e faz aqui o que
+# o agente fez lá. Uma fala só vira say quando o evento seguinte não
+# for a pergunta (ask, auth) feita com ela; os pedaços de um artefato
+# saem do body de lá pelo offset e pelo tamanho que o events anota
+fn repassar {
+	fala=()
+	9p read $remoto/tasks/$m/events | while(l=`{read}){
+		switch($l(1)){
+		case message
+			if(~ $l(3) agent){
+				if(~ $#fala 1)
+					falar say $fala
+				fala=$l(2)
+			}
+		case state
+			switch($l(2)){
+			case input-required auth-required
+				v=ask
+				if(~ $l(2) auth-required)
+					v=auth
+				if(~ $#fala 1)
+					falar $v $fala
+				if not
+					ctl state $l(2)
+				fala=()
+			case completed failed rejected canceled
+				if(~ $#fala 1)
+					falar say $fala
+				fala=()
+				log a $m de lá terminou $l(2)
+				ctl state $l(2)
+			}
+		case artifact
+			if(~ $#fala 1){
+				falar say $fala
+				fala=()
+			}
+			switch($l(3)){
+			case new
+				ctl artifact $l(4) $l(5)
+			case append
+				rrd artifacts/$l(2)/body >$d/corpo
+				dd -if $d/corpo -ibs 1 -obs 8192 -iseek $l(4) -count $l(5) >[2]/dev/null |
+					9p write $srv/tasks/$n/out || falha parei
+			case last
+				ctl done
+			}
+		}
+	}
+}
+
+# um cancel aqui vira um cancel lá: o events daqui termina no estado
+# terminal, e só um deles é canceled
+fn vigiar {
+	if(9p read $srv/tasks/$n/events | grep -s '^state canceled$'){
+		log cancelada aqui, cancelo a $m de lá
+		rctl cancel
+	}
+}
+
+fn trabalhar {
+	d=$trab/`{rd id}
+	mkdir -p $d
+	ctl state working
+	if(test -f $d/n){
+		m=`{cat $d/n}
+		log nova mensagem, para a $m de lá
+		encaminhar
+		exit
+	}
+	# a primeira mensagem abre uma tarefa lá, no context de lá que
+	# corresponde ao daqui, se já houver um
+	m=`{9p read $remoto/tasks/clone}
+	if(! ~ $#m 1)
+		falhou
+	echo $m >$d/n
+	c=`{rd context}
+	if(test -f $trab/contexto/$c)
+		rctl context `{cat $trab/contexto/$c} || falhou
+	encaminhar
+	rrd id >$d/id
+	if(! test -f $trab/contexto/$c)
+		rrd context >$trab/contexto/$c
+	log encaminhada ao $remoto, que a recebeu como $m
+	@{ vigiar } &
+	@{ repassar } &
+}
+
+echo coordenador: esperando tarefas em $srv para o $remoto >[1=2]
+while(){
+	n=`{9p read $srv/queue}
+	if(! ~ $#n 1){
+		echo coordenador: a fila fechou >[1=2]
+		exit fila
+	}
+	@{ trabalhar } &
+}

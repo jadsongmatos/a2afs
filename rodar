@@ -1,20 +1,25 @@
 #!/usr/local/plan9/bin/rc
-# rodar — sobe as duas pontas do protótipo na mesma máquina.
+# rodar — sobe as pontas do protótipo na mesma máquina: dois agentes
+# e um cliente.
 #
 # Cada ponta tem o seu $NAMESPACE (o diretório onde o plan9port posta
 # os serviços), e a única ligação entre elas é 9P por TCP:
 #
-#	agente	/tmp/ns.agente	a2afs (visão do cliente em $addr,
-#				visão do agente em a2afs.agent) e o pesquisador
-#	cliente	/tmp/ns.cliente	9pfuse em /n/agents/pesquisador, plumber
-#				com cliente/plumbing e a2a/seetask
+#	agente		/tmp/ns.agente		a2afs (visão do cliente em $addr,
+#						visão do agente em a2afs.agent) e o pesquisador
+#	coordenador	/tmp/ns.coordenador	a2afs (em $caddr e a2afs.agent), o
+#						pesquisador postado pelo srv(4) e o
+#						coordenador, que encaminha a ele
+#	cliente		/tmp/ns.cliente		9pfuse em /n/agents/pesquisador e
+#						/n/agents/coordenador, plumber com
+#						cliente/plumbing e a2a/seetask
 #
 # No lugar das janelas, ouvintes de terminal, cada um com o seu log:
 # a2a/faces na porta seetask e plumbcat em showtask, edit e image.
 #
 # Logs e pids ficam em /tmp/a2afs.run. Para parar: ./parar
 #
-# usage: rodar [-a endereço]
+# usage: rodar [-a endereço] [-c endereço-do-coordenador]
 
 if(~ $#PLAN9 0)
 	PLAN9=/usr/local/plan9
@@ -22,23 +27,28 @@ path=($PLAN9/bin $path)
 a2a=`{cd `{basename -d $0} && pwd}
 path=($a2a/bin $a2a/cliente $path)
 addr='tcp!127.0.0.1!5640'
+caddr='tcp!127.0.0.1!5641'
 while(~ $1 -*){
 	switch($1){
 	case -a
 		addr=$2
 		shift 2
+	case -c
+		caddr=$2
+		shift 2
 	case *
-		echo 'usage: rodar [-a endereço]' >[1=2]
+		echo 'usage: rodar [-a endereço] [-c endereço-do-coordenador]' >[1=2]
 		exit usage
 	}
 }
 log=/tmp/a2afs.run
 mnt=/n/agents/pesquisador
+cmnt=/n/agents/coordenador
 if(test -f $log/pids){
 	echo 'rodar: já está rodando; use ./parar antes' >[1=2]
 	exit running
 }
-mkdir -p $log $mnt
+mkdir -p $log $mnt $cmnt
 rm -f $log/*.log
 
 # bg nome comando...: em segundo plano, numa sessão própria, com log;
@@ -49,17 +59,33 @@ fn bg {
 	setsid sh -c 'echo $$ '$nome' >>'$log'/pids; exec "$@"' sh $* >$log/$nome.log >[2=1] </dev/null &
 }
 
+# espera um a2afs atender no endereço
+fn atende {
+	for(i in 1 2 3 4 5 6 7 8 9 10)
+		if(! 9p -a $1 ls / >/dev/null >[2=1])
+			sleep 1
+}
+
 # ponta do agente
 @{
 	NAMESPACE=/tmp/ns.agente
 	mkdir -p -m 700 $NAMESPACE
 	rm -f $NAMESPACE/a2afs.agent
 	bg a2afs a2afs -a $addr $a2a/agente/pesquisador.ndb
-	# espera o a2afs atender no endereço
-	for(i in 1 2 3 4 5 6 7 8 9 10)
-		if(! 9p -a $addr ls / >/dev/null >[2=1])
-			sleep 1
+	atende $addr
 	bg agente $a2a/agente/pesquisador
+}
+
+# ponta do coordenador: o pesquisador vira um serviço no namespace
+# dele, como depois de um import no Plan 9, e só ele o vê
+@{
+	NAMESPACE=/tmp/ns.coordenador
+	mkdir -p -m 700 $NAMESPACE
+	rm -f $NAMESPACE/a2afs.agent $NAMESPACE/pesquisador
+	bg a2afs.coordenador a2afs -a $caddr $a2a/agente/coordenador.ndb
+	atende $caddr
+	srv $addr pesquisador
+	bg coordenador $a2a/agente/coordenador
 }
 
 # ponta do cliente
@@ -68,14 +94,17 @@ fn bg {
 	mkdir -p -m 700 $NAMESPACE
 	rm -f $NAMESPACE/plumb
 	9pfuse $addr $mnt
+	9pfuse $caddr $cmnt
 	bg plumber plumber -f -p $a2a/cliente/plumbing
 	sleep 1
 	bg seetask $a2a/cliente/a2a/seetask -a $addr pesquisador
+	bg seetask.coordenador $a2a/cliente/a2a/seetask -a $caddr coordenador
 	bg faces $a2a/cliente/a2a/faces
 	for(p in showtask edit image)
 		bg $p plumbcat $p
 }
 sleep 1
 echo 'agente:  a2afs em '$addr' e /tmp/ns.agente/a2afs.agent; pesquisador'
-echo 'cliente: '$mnt'; plumber e seetask em /tmp/ns.cliente'
+echo 'coordenador: a2afs em '$caddr' e /tmp/ns.coordenador/a2afs.agent; o pesquisador em /tmp/ns.coordenador/pesquisador'
+echo 'cliente: '$mnt' e '$cmnt'; plumber e seetask em /tmp/ns.cliente'
 echo 'logs:    '$log

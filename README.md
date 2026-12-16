@@ -1,8 +1,9 @@
 # a2afs: o A2A como sistema de arquivos 9P
 
-Protótipo em que as duas pontas são programas do Plan 9 (plan9port, sem VM e sem tela):
+Protótipo em que as pontas são programas do Plan 9 (plan9port, sem VM e sem tela):
 
 - **ponta do agente**: `a2afs`, um servidor 9P em C com o lib9p, e o agente `pesquisador`, escrito em rc;
+- **um segundo agente**: o `coordenador`, com o seu próprio a2afs, que não analisa nada e encaminha cada tarefa ao pesquisador (veja [Encaminhar a outro agente](#encaminhar-a-outro-agente));
 - **ponta do cliente**: o agente montado em `/n/agents/pesquisador` pelo `9pfuse`, o plumber e as ferramentas `a2a/*` em rc, no molde do upas: `marshal`, um `show` no formato do Mail, `seetask` e um `faces` de terminal.
 
 Cada ponta tem o seu `$NAMESPACE` (o diretório onde o plan9port posta os serviços), e a única ligação entre elas é 9P por TCP. Não há HTTP, JSON, SSE nem Base64 em lugar nenhum.
@@ -24,7 +25,7 @@ Cada ponta tem o seu `$NAMESPACE` (o diretório onde o plan9port posta os servi�
 
 ```sh
 cd src && mk install && cd ..   # a2afs, barras e plumbcat em bin/
-./rodar                         # sobe as duas pontas; logs em /tmp/a2afs.run
+./rodar                         # sobe os dois agentes e o cliente; logs em /tmp/a2afs.run
 ./demo                          # percorre tudo; a saída de referência está em demo.saida
 ./parar
 ```
@@ -91,6 +92,36 @@ Como no upas/fs, um nome com ponto que não existe é truncado no ponto: `body.m
 | porta `showmail` | porta `showtask` |
 | abrir anexo: plumb → `edit`/`image` | abrir artefato: as mesmas regras do `basic` |
 
+## Encaminhar a outro agente
+
+O `rodar` também sobe o `coordenador`, um segundo agente com o seu próprio a2afs (`tcp!127.0.0.1!5641`) e o seu namespace (`/tmp/ns.coordenador`). Ele não analisa nada: encaminha cada tarefa ao pesquisador e devolve o que vem de lá. Para o cliente, é um agente como outro qualquer, montado em `/n/agents/coordenador`:
+
+```rc
+echo 'To: coordenador
+
+Analise /usr/local/plan9/src/cmd/cat.c' | a2a/marshal     # → /n/agents/coordenador/tasks/1
+```
+
+```
+/n/agents/coordenador ── 9P ── a2afs :5641 ── coordenador ── 9P ── a2afs :5640 ── pesquisador
+```
+
+A especificação do A2A não tem uma operação de encaminhar: um agente que delega vira cliente do outro. No a2afs, isso não exigiu nada novo no servidor:
+
+- **A ligação:** o `rodar` faz `srv tcp!127.0.0.1!5640 pesquisador` no namespace do coordenador. O pesquisador vira o serviço `pesquisador` ali, como depois de um `import` no Plan 9, e só o coordenador o vê. Quem pediu a tarefa não sabe que ela foi encaminhada.
+- **Os arquivos:** o coordenador usa os mesmos arquivos de qualquer cliente (`clone`, `ctl`, `draft`, `events`), pelo `9p(1)`.
+
+Para cada tarefa dele, o coordenador abre uma no pesquisador e repassa:
+
+- **as mensagens do usuário, para lá:** parte por parte, com os bytes como estão: `part <tipo> <nome>` no `ctl` de lá e o `body` no `draft`;
+- **as perguntas, para cá:** um `ask` ou `auth` de lá vira o do coordenador, com o mesmo texto, e a resposta do cliente segue para a mesma tarefa lá;
+- **os artefatos, para cá, pedaço por pedaço:** um processo lê o `events` de lá até o EOF e repete cada evento no coordenador. Um `artifact <k> append <offset> <n>` vira a cópia desses n bytes do `body` de lá para o `out` do coordenador, então quem acompanha o `events` do coordenador vê os mesmos pedaços, no mesmo ritmo. No teste, os dois `events` são iguais, linha por linha;
+- **o fim, para cá:** o estado terminal de lá (`completed`, `rejected`, `failed`) vira o do coordenador, com a última fala;
+- **o cancelamento, para lá:** outro processo lê o `events` do coordenador até o EOF; se aparecer `state canceled`, ele manda `cancel` à tarefa de lá, e o pesquisador para no pedaço seguinte;
+- **o `context` e o `ref`, traduzidos:** cada a2afs tem os seus ids. As tarefas do coordenador num mesmo `context` vão para um mesmo `context` lá, e um `ref` vira o id da tarefa de lá correspondente.
+
+A memória do coordenador fica em `/tmp/coordenador`: para cada tarefa dele, o número e o id da tarefa de lá, e para cada `context` dele, o `context` de lá.
+
 ## O que o demo mostra
 
 O arquivo `demo.saida` é a transcrição de uma execução completa:
@@ -118,10 +149,10 @@ Só o modelo é trocado. A extensão `roteiro.mjs` registra o provedor faux do `
 ```sh
 cd src && mk install && cd ..
 cd testes/pi && npm install     # o Pi e o pi-ai, fixos na 1.10.0
-npm test                        # cerca de um minuto
+npm test                        # cerca de um minuto e meio
 ```
 
-É preciso Node 22.19 ou mais novo. Cada teste sobe as duas pontas com `./rodar` e as derruba com `./parar`; por isso a suíte se recusa a começar se o protótipo já estiver rodando. Os testes conferem o que as ferramentas devolveram ao modelo e o estado que ficou no a2afs:
+É preciso Node 22.19 ou mais novo. Cada teste sobe as pontas com `./rodar` e as derruba com `./parar`; por isso a suíte se recusa a começar se o protótipo já estiver rodando. Os testes conferem o que as ferramentas devolveram ao modelo e o estado que ficou no a2afs:
 
 1. **descoberta**: `ls` e `read` no `card` e em `skills/`;
 2. **tarefa**: `clone`, `write` no `draft` e no `ctl`, `read` no `wait` até `input-required`, a resposta e três artefatos; o PNG chega ao modelo como imagem, com os bytes do artefato;
@@ -131,6 +162,9 @@ npm test                        # cerca de um minuto
 6. **pontuação**: o agente acha o caminho citado com ponto final, entre crases ou entre parênteses, como um modelo escreve;
 7. **marshal**: `a2a/marshal`, `a2a/show` e a linha `cp` pelo `bash` do Pi, como no Mail;
 8. **prazo**: um `timeout 2 9p read` no `events` sai em 2 s. Pelo mount, o `cat` com o timeout do `bash` do Pi só sai no prazo se o 9pfuse transformar `FUSE_INTERRUPT` em Tflush; aí o roteiro responde e acompanha a tarefa pelo mount até o EOF. Com o 9pfuse do plan9port, o `cat` fica preso até o teste cancelar a tarefa, aos 5 s. O relatório do teste diz qual dos dois 9pfuse encontrou.
+9. **encaminhamento**: um anexo mandado ao coordenador chega ao pesquisador com os mesmos bytes; a pergunta, os três artefatos e o `events` voltam iguais aos de lá, linha por linha;
+10. **cancelamento encaminhado**: um `cancel` no coordenador cancela a tarefa de lá, e o pesquisador para no pedaço seguinte;
+11. **continuação encaminhada**: a recusa de lá vira a do coordenador, e a continuação vai para o mesmo `context` lá, com o `ref` traduzido para o id de lá.
 
 ### Com um modelo de verdade
 
@@ -187,10 +221,11 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 
 ## Limitações
 
-- As duas pontas rodam na mesma máquina; o que as separa é o `$NAMESPACE` e o TCP. Não há autenticação no Tattach (factotum) nem TLS. No Plan 9 de verdade, isso seria `import`/`aan` com `tlssrv`.
+- As pontas rodam na mesma máquina; o que as separa é o `$NAMESPACE` e o TCP. Não há autenticação no Tattach (factotum) nem TLS. No Plan 9 de verdade, isso seria `import`/`aan` com `tlssrv`.
 - Não há persistência: as tarefas vivem na memória do a2afs, e a memória do agente fica em `/tmp/pesquisador/<taskId>`.
 - Uma tarefa aberta pelo `clone` e nunca enviada não é liberada, e os números de tarefa nunca são reutilizados.
 - Cada artefato tem uma parte só, e não há partes `data` (JSON estruturado).
+- O coordenador encaminha sempre ao pesquisador, e a mensagem inteira: não escolhe o agente pelo AgentCard nem divide uma tarefa entre vários.
 - O `events` global e a porta `seetask` pressupõem um cliente conectado; não há caixa de entrada para clientes desligados.
 - O código C é lib9p comum, mas levá-lo ao 9front exige alguns ajustes:
   - postar em `/srv` e exportar com `listen1` + `exportfs`;
@@ -209,6 +244,8 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `src/plumbcat.c` | 33 | escuta uma porta do plumber, uma linha por mensagem |
 | `agente/pesquisador` | 193 | o agente: fila, `analise_codigo`, `ask`, artefatos em streaming |
 | `agente/pesquisador.ndb` | | o AgentCard |
+| `agente/coordenador` | 203 | o segundo agente: encaminha cada tarefa ao pesquisador e repassa a pergunta, os artefatos, o fim e o cancel |
+| `agente/coordenador.ndb` | | o AgentCard do coordenador |
 | `cliente/a2a/marshal` | 149 | compõe e envia; `Task:` responde ou continua |
 | `cliente/a2a/show` | 98 | a conversa no formato do Mail |
 | `cliente/a2a/seetask` | 29 | `events` → plumber (porta `seetask`) |
@@ -216,10 +253,10 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
 | `cliente/skills/a2afs/SKILL.md` | 95 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
-| `testes/pi/a2afs.test.mjs` | 243 | os oito testes de ponta a ponta no Pi |
+| `testes/pi/a2afs.test.mjs` | 338 | os onze testes de ponta a ponta no Pi |
 | `testes/pi/modelo.test.mjs` | 150 | os testes com um modelo de verdade |
-| `testes/pi/cenarios.mjs` | 213 | os roteiros que fazem o papel do modelo |
+| `testes/pi/cenarios.mjs` | 282 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
-| `testes/pi/apoio.mjs` | 388 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor |
+| `testes/pi/apoio.mjs` | 390 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor |
 | `testes/pi/traces.test.mjs` | 88 | confere que as falhas do provedor saem da sessão e que nenhum trace guardado as tem |
 | `testes/pi/traces/` | | as sessões do Pi de cada teste, para SFT |
