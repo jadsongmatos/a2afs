@@ -31,7 +31,9 @@ name=pesquisador
 % ls /n/agents/pesquisador/skills/analise_codigo
 /n/agents/pesquisador/skills/analise_codigo/description
 /n/agents/pesquisador/skills/analise_codigo/examples
+/n/agents/pesquisador/skills/analise_codigo/inputmodes
 /n/agents/pesquisador/skills/analise_codigo/name
+/n/agents/pesquisador/skills/analise_codigo/outputmodes
 /n/agents/pesquisador/skills/analise_codigo/tags
 % cat /n/agents/pesquisador/skills/analise_codigo/description
 Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções
@@ -45,13 +47,13 @@ Analise /usr/local/plan9/src/cmd/cat.c' | a2a/marshal
 input-required
 % cat /n/agents/pesquisador/tasks/1/status
 state input-required
-timestamp 1797260794
+timestamp 1797530852
 message 2
 % a2a/show /n/agents/pesquisador/tasks/1
 Agent: pesquisador
-Task: 1	918e58cd-845a-4c2d-8dde-98513c177e37
-Context: 8e7608fa-e239-42bd-ac6c-e13009f8c2f9
-State: input-required	Mon Dec 14 15:06:34 GMT 2026
+Task: 1	a3151a66-8e93-4104-931f-5001c1be8fa5
+Context: 3b5cff1b-5ba7-4723-814d-ce6eb205381b
+State: input-required	Thu Dec 17 18:07:32 GMT 2026
 
 1/ user
 Analise /usr/local/plan9/src/cmd/cat.c
@@ -75,9 +77,9 @@ sim, inclua a listagem' | a2a/marshal
 completed
 % a2a/show /n/agents/pesquisador/tasks/1
 Agent: pesquisador
-Task: 1	918e58cd-845a-4c2d-8dde-98513c177e37
-Context: 8e7608fa-e239-42bd-ac6c-e13009f8c2f9
-State: completed	Mon Dec 14 15:06:37 GMT 2026
+Task: 1	a3151a66-8e93-4104-931f-5001c1be8fa5
+Context: 3b5cff1b-5ba7-4723-814d-ce6eb205381b
+State: completed	Thu Dec 17 18:07:36 GMT 2026
 
 1/ user
 Analise /usr/local/plan9/src/cmd/cat.c
@@ -176,7 +178,7 @@ Arquivo `cat.c`: 35 linhas, 2 funções.
 | main | 18 | 18 |
 
 % ls -l /n/agents/pesquisador/tasks/1/artifacts/3/body.png; xd -c /n/agents/pesquisador/tasks/1/artifacts/3/body | sed 1q
---r--r--r-- M 0 root root 1334 Dec 14 15:06 /n/agents/pesquisador/tasks/1/artifacts/3/body.png
+--r--r--r-- M 0 root root 1334 Dec 17 18:07 /n/agents/pesquisador/tasks/1/artifacts/3/body.png
 0000000  89  P  N  G \r \n 1a \n 00 00 00 \r  I  H  D  R
 % cat /n/agents/pesquisador/tasks/1/artifacts/2/body.csv
 nome,linha,linhas
@@ -290,11 +292,11 @@ Task: 1
 Agora analise /usr/local/plan9/src/cmd/echo.c' | a2a/marshal
 /n/agents/pesquisador/tasks/4
 % cat /n/agents/pesquisador/tasks/1/context /n/agents/pesquisador/tasks/4/context
-8e7608fa-e239-42bd-ac6c-e13009f8c2f9
-8e7608fa-e239-42bd-ac6c-e13009f8c2f9
+3b5cff1b-5ba7-4723-814d-ce6eb205381b
+3b5cff1b-5ba7-4723-814d-ce6eb205381b
 % cat /n/agents/pesquisador/tasks/1/id /n/agents/pesquisador/tasks/4/history/1/ref
-918e58cd-845a-4c2d-8dde-98513c177e37
-918e58cd-845a-4c2d-8dde-98513c177e37
+a3151a66-8e93-4104-931f-5001c1be8fa5
+a3151a66-8e93-4104-931f-5001c1be8fa5
 % cat /n/agents/pesquisador/tasks/4/wait
 input-required
   [faces]

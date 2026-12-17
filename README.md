@@ -53,7 +53,7 @@ Visão do cliente, a que vai pela rede:
 ```
 /n/agents/pesquisador/
 ├── card                      o AgentCard em ndb
-├── skills/<id>/              name description tags examples
+├── skills/<id>/              name description tags examples inputmodes outputmodes
 ├── events                    log de todas as tarefas ("<n> state <s>", ...), nunca termina
 └── tasks/
     ├── clone                 abrir aloca uma tarefa; o fd vira o ctl dela (como /net/tcp/clone)
@@ -66,8 +66,10 @@ Visão do cliente, a que vai pela rede:
         ├── events            log da tarefa; o offset é o cursor; EOF no estado terminal
         ├── wait              bloqueia até estado terminal ou interrompido
         ├── history/<k>/      role id ref <p>/{type,filename,body}
-        └── artifacts/<k>/    id name type body
+        └── artifacts/<k>/    id name type body; artifacts/<id> é o mesmo diretório
 ```
+
+Os `inputmodes` e `outputmodes` de uma skill são os tipos de parte que ela aceita e produz. Sem eles no ndb, valem o `defaultinput` e o `defaultoutput` do card.
 
 A visão do agente fica só no namespace dele (`a2afs.agent`). É a mesma árvore sem `clone` e `draft`, com mais três arquivos:
 
@@ -75,7 +77,7 @@ A visão do agente fica só no namespace dele (`a2afs.agent`). É a mesma árvor
 - `tasks/<n>/in`: o texto da última mensagem do usuário;
 - `tasks/<n>/out`: os bytes do artefato corrente.
 
-O `ctl` do agente aceita `state <s> | say <texto> | ask <texto> | auth <texto> | artifact <nome> <tipo> | done`.
+O `ctl` do agente aceita `state <s> | say <texto> | ask <texto> | auth <texto> | artifact <nome> <tipo> [id] | done [k|id]`. O id é o artifactId do A2A; sem ele, o a2afs cria um. Além do `out`, o agente pode escrever direto em `artifacts/<k>/body` ou `artifacts/<id>/body`, e assim vários artefatos crescem ao mesmo tempo.
 
 Como no upas/fs, um nome com ponto que não existe é truncado no ponto: `body.md` e `body.png` são `body`. É assim que o plumber reconhece o tipo do artefato.
 
@@ -239,7 +241,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 
 | arquivo | linhas | o quê |
 |---|---:|---|
-| `src/a2afs.c` | 1322 | o servidor: duas visões, clone, fila, leituras bloqueantes, Tflush |
+| `src/a2afs.c` | 1406 | o servidor: duas visões, clone, fila, leituras bloqueantes, Tflush, artefatos que crescem juntos |
 | `src/lib9psrv.c` | 917 | `srv.c` do lib9p com o wstat corrigido |
 | `src/barras.c` | 189 | gráfico de barras em image(6) com a libmemdraw |
 | `src/plumbcat.c` | 33 | escuta uma porta do plumber, uma linha por mensagem |

@@ -10,3 +10,5 @@ skill=analise_codigo
 	description="Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções"
 	tags="plan9 c codigo"
 	examples="Analise /usr/local/plan9/src/cmd/cat.c"
+	inputmodes="text/x-csrc text/plain"
+	outputmodes="text/markdown text/csv image/png"

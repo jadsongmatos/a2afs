@@ -8,7 +8,7 @@
  *
  * Visão do cliente:
  *	card				descritor do agente (ndb)
- *	skills/<id>/			name description tags examples
+ *	skills/<id>/			name description tags examples inputmodes outputmodes
  *	events				log de todas as tarefas ("<n> state <s>")
  *	tasks/clone			abrir aloca uma tarefa; o fd vira o ctl dela
  *	tasks/<n>/ctl			part <tipo> [arquivo] | context <id> | ref <taskId> | send | cancel
@@ -19,14 +19,16 @@
  *	tasks/<n>/events		log da tarefa; offset = cursor; EOF no estado terminal
  *	tasks/<n>/wait			bloqueia até estado terminal ou interrompido
  *	tasks/<n>/history/<k>/		role id ref <p>/{type,filename,body}
- *	tasks/<n>/artifacts/<k>/	id name type body
+ *	tasks/<n>/artifacts/<k>/	id name type body; artifacts/<id> também acha o k
  *
  * Visão do agente: a mesma árvore sem clone e draft, mais
  *	queue				cada open+read devolve uma tarefa com mensagem nova (bloqueia)
  *	tasks/<n>/in			texto da última mensagem do usuário
  *	tasks/<n>/out			bytes do artefato corrente
+ *	tasks/<n>/artifacts/<k>/body	bytes desse artefato: quem escreve vários
+ *					artefatos ao mesmo tempo escreve em cada um
  *	tasks/<n>/ctl			state <s> | say <texto> | ask <texto> | auth <texto> |
- *					artifact <nome> <tipo> | done
+ *					artifact <nome> <tipo> [id] | done [k|id]
  *
  * Como no upas/fs, um nome que não existe e tem ponto é truncado
  * no primeiro ponto e procurado de novo: body.md é body.
@@ -73,6 +75,8 @@ enum {
 	Qsdesc,
 	Qstags,
 	Qsexamples,
+	Qsinput,
+	Qsoutput,
 	Qaevents,
 	Qqueue,
 	Qtasks,
@@ -129,6 +133,8 @@ Tab tab[Qmax] = {
 [Qsdesc]	"description",	Qskill,		0444,		Vboth,
 [Qstags]	"tags",		Qskill,		0444,		Vboth,
 [Qsexamples]	"examples",	Qskill,		0444,		Vboth,
+[Qsinput]	"inputmodes",	Qskill,		0444,		Vboth,
+[Qsoutput]	"outputmodes",	Qskill,		0444,		Vboth,
 [Qaevents]	"events",	Qroot,		0444,		Vboth,
 [Qqueue]	"queue",	Qroot,		0444,		Vagent,
 [Qtasks]	"tasks",	Qroot,		DMDIR|0555,	Vboth,
@@ -233,6 +239,8 @@ struct Skill {
 	char	*desc;
 	char	*tags;
 	char	*examples;
+	char	*input;	/* inputModes; sem eles, os do card */
+	char	*output;
 };
 
 struct Fidaux {
@@ -454,6 +462,30 @@ addpend(Req *r)
 	*l = p;
 }
 
+static ulong
+fmode(uvlong path)
+{
+	if(TYPE(path) == Qabody && VIEW(path))
+		return 0644;
+	return tab[TYPE(path)].mode;
+}
+
+static Art*
+artbyid(Task *t, char *id, int *kp)
+{
+	int i;
+
+	if(t == nil)
+		return nil;
+	for(i = 0; i < t->nart; i++)
+		if(strcmp(t->art[i]->id, id) == 0){
+			if(kp != nil)
+				*kp = i+1;
+			return t->art[i];
+		}
+	return nil;
+}
+
 static void
 mkqid(Qid *q, uvlong path, ulong vers)
 {
@@ -493,7 +525,7 @@ fillstat(Dir *d, uvlong path)
 	if(t != nil && (TYPE(path) == Qstatus || TYPE(path) == Qevents || TYPE(path) == Qtask))
 		vers = t->vers;
 	mkqid(&d->qid, path, vers);
-	d->mode = tab[TYPE(path)].mode;
+	d->mode = fmode(path);
 	d->atime = d->mtime = t != nil ? t->mtime : starttime;
 	d->name = filename(path);
 	d->uid = estrdup9p(user);
@@ -603,6 +635,11 @@ walk1(uvlong path, char *name, Qid *qid)
 	case Qarts:
 		if(isnum(name) && getart(t, atoi(name)) != nil){
 			mkqid(qid, PATH(Qart, view, n, atoi(name), 0), 0);
+			return nil;
+		}
+		/* o artifactId também acha o artefato */
+		if(!isnum(name) && artbyid(t, name, &i) != nil){
+			mkqid(qid, PATH(Qart, view, n, i, 0), 0);
 			return nil;
 		}
 		break;
@@ -743,11 +780,15 @@ gentext(uvlong path)
 	case Qsdesc:
 	case Qstags:
 	case Qsexamples:
+	case Qsinput:
+	case Qsoutput:
 		s = &skills[KOF(path)-1];
 		switch(TYPE(path)){
 		case Qsname:	return smprint("%s\n", s->name);
 		case Qsdesc:	return smprint("%s\n", s->desc);
 		case Qstags:	return smprint("%s\n", s->tags);
+		case Qsinput:	return smprint("%s\n", s->input);
+		case Qsoutput:	return smprint("%s\n", s->output);
 		default:	return smprint("%s\n", s->examples);
 		}
 	case Qctl:
@@ -820,11 +861,11 @@ fsopen(Req *r)
 	path = r->fid->qid.path;
 	type = TYPE(path);
 	mode = r->ifcall.mode & 3;
-	if((mode == OWRITE || mode == ORDWR) && !(tab[type].mode & 0222)){
+	if((mode == OWRITE || mode == ORDWR) && !(fmode(path) & 0222)){
 		respond(r, Eperm);
 		return;
 	}
-	if((mode == OREAD || mode == ORDWR) && !(tab[type].mode & 0444)){
+	if((mode == OREAD || mode == ORDWR) && !(fmode(path) & 0444)){
 		respond(r, Eperm);
 		return;
 	}
@@ -1035,7 +1076,7 @@ clientctl(Task *t, char *verb, char *rest)
 static char*
 agentctl(Task *t, char *verb, char *rest)
 {
-	char *f[3];
+	char *f[4];
 	int i, k, nf;
 	Art *a;
 
@@ -1063,10 +1104,14 @@ agentctl(Task *t, char *verb, char *rest)
 	}
 	if(strcmp(verb, "artifact") == 0){
 		nf = tokenize(rest, f, nelem(f));
-		if(nf != 2)
-			return "usage: artifact name type";
+		if(nf != 2 && nf != 3)
+			return "usage: artifact name type [id]";
+		/* o id é do agente, como o artifactId do A2A; não pode
+		 * parecer um número, que é o nome do diretório */
+		if(nf == 3 && (isnum(f[2]) || artbyid(t, f[2], nil) != nil))
+			return "bad or duplicate artifact id";
 		a = emalloc9p(sizeof *a);
-		a->id = uuid();
+		a->id = nf == 3 ? estrdup9p(f[2]) : uuid();
 		a->name = estrdup9p(f[0]);
 		a->type = estrdup9p(f[1]);
 		t->art = erealloc9p(t->art, (t->nart+1)*sizeof t->art[0]);
@@ -1077,11 +1122,23 @@ agentctl(Task *t, char *verb, char *rest)
 		return nil;
 	}
 	if(strcmp(verb, "done") == 0){
-		if((a = getart(t, t->cur)) == nil)
-			return "no current artifact";
+		/* sem argumento, o artefato corrente; senão o k ou o id */
+		k = t->cur;
+		if(rest[0] != 0){
+			k = 0;
+			if(isnum(rest))
+				k = atoi(rest);
+			else
+				artbyid(t, rest, &k);
+		}
+		if((a = getart(t, k)) == nil)
+			return rest[0] ? "no such artifact" : "no current artifact";
+		if(a->last)
+			return "artifact already done";
 		a->last = 1;
-		tasklog(t, "artifact %d last", t->cur);
-		t->cur = 0;
+		tasklog(t, "artifact %d last", k);
+		if(k == t->cur)
+			t->cur = 0;
 		return nil;
 	}
 	return "unknown control message";
@@ -1133,6 +1190,7 @@ fswrite(Req *r)
 {
 	uvlong path;
 	char *err;
+	int k;
 	Task *t;
 	Part *p;
 	Art *a;
@@ -1154,12 +1212,18 @@ fswrite(Req *r)
 		bufadd(&p->body, r->ifcall.data, r->ifcall.count);
 		break;
 	case Qout:
-		if(terminal(t->state))
+	case Qabody:
+		k = TYPE(path) == Qout ? t->cur : KOF(path);
+		if(TYPE(path) == Qabody && !VIEW(path))
+			err = Eperm;
+		else if(terminal(t->state))
 			err = t->state == Scanceled ? "task canceled" : "task in terminal state";
-		else if((a = getart(t, t->cur)) == nil)
+		else if((a = getart(t, k)) == nil)
 			err = "no current artifact";
+		else if(a->last)
+			err = "artifact already done";
 		else{
-			tasklog(t, "artifact %d append %ld %ud", t->cur, a->body.n, r->ifcall.count);
+			tasklog(t, "artifact %d append %ld %ud", k, a->body.n, r->ifcall.count);
 			bufadd(&a->body, r->ifcall.data, r->ifcall.count);
 		}
 		break;
@@ -1238,7 +1302,9 @@ loadcard(char *file)
 	Ndbtuple *t, *nt;
 	Skill *s;
 	Fmt f;
+	char *din, *dout;
 
+	din = dout = nil;
 	if((db = ndbopen(file)) == nil)
 		sysfatal("ndbopen %s: %r", file);
 	fmtstrinit(&f);
@@ -1251,7 +1317,13 @@ loadcard(char *file)
 			s->desc = ndbval(t, "description");
 			s->tags = ndbval(t, "tags");
 			s->examples = ndbval(t, "examples");
+			s->input = ndbval(t, "inputmodes");
+			s->output = ndbval(t, "outputmodes");
 		}else{
+			if(din == nil && ndbfindattr(t, t, "defaultinput") != nil)
+				din = ndbval(t, "defaultinput");
+			if(dout == nil && ndbfindattr(t, t, "defaultoutput") != nil)
+				dout = ndbval(t, "defaultoutput");
 			for(nt = t; nt != nil; nt = nt->entry){
 				fmtprint(&f, "%s", nt == t ? "" : "\t");
 				if(strpbrk(nt->val, " \t") != nil)
@@ -1264,6 +1336,18 @@ loadcard(char *file)
 	}
 	cardtext = fmtstrflush(&f);
 	ndbclose(db);
+	for(s = skills; s < skills+nskill; s++){
+		if(s->input[0] == 0 && din != nil){
+			free(s->input);
+			s->input = estrdup9p(din);
+		}
+		if(s->output[0] == 0 && dout != nil){
+			free(s->output);
+			s->output = estrdup9p(dout);
+		}
+	}
+	free(din);
+	free(dout);
 }
 
 static void

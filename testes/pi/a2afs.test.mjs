@@ -61,7 +61,7 @@ test("descoberta: o AgentCard e as skills são arquivos", limite, async () => {
 	assert.match(card, /^name=pesquisador$/m);
 	assert.match(card, /^\tstreaming=yes$/m);
 	assert.equal(passo(r, "ls", "/skills").texto, "analise_codigo/");
-	assert.deepEqual(passo(r, "ls", "/skills/analise_codigo").texto.split("\n").sort(), ["description", "examples", "name", "tags"]);
+	assert.deepEqual(passo(r, "ls", "/skills/analise_codigo").texto.split("\n").sort(), ["description", "examples", "inputmodes", "name", "outputmodes", "tags"]);
 	assert.equal(passo(r, "read", "/examples").texto, "Analise /usr/local/plan9/src/cmd/cat.c\n");
 	assert.equal(r.fala, "É o pesquisador. A skill analise_codigo: Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções. Exemplo: Analise /usr/local/plan9/src/cmd/cat.c");
 });
