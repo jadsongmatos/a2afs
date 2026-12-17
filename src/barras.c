@@ -1,11 +1,14 @@
 /*
- * barras [título] — gráfico de barras horizontais.
+ * barras [-t medida] [título] — gráfico de barras horizontais.
  *
  * Lê na entrada um CSV nome,linha,linhas (com cabeçalho), como o
  * que o pesquisador produz, e escreve na saída uma imagem do Plan 9
  * (image(6)) com uma barra por função, da maior para a menor:
  *
  *	barras cat.c <funcoes.csv | topng >tamanhos.png
+ *
+ * A medida, em negrito no topo, é "linhas por função" se o -t não
+ * disser outra; o graficos desenha qualquer coluna assim.
  *
  * Usa a libmemdraw e as subfontes lucsans do plan9port, então não
  * precisa de tela nem de devdraw.
@@ -94,16 +97,36 @@ barra(Memimage *dst, int x0, int x1, int y0, int y1, Memimage *c)
 		fill(dst, Rect(x1-1-d, y0+recuo[d], x1-d, y1-recuo[d]), c);
 }
 
+static void
+usage(void)
+{
+	fprint(2, "usage: barras [-t medida] [título]\n");
+	exits("usage");
+}
+
 void
 main(int argc, char **argv)
 {
 	Biobuf *b;
-	char *l, *f[4], *nota, *sub, num[16];
+	char *l, *f[4], *nota, *sub, *medida, *menores, num[16];
 	Item *it;
 	int n, na, i, w, wnome, wval, x0, x1, y, y0, ty, larg, W, H, max;
 	Memsubfont *fr, *fb;
 	Memimage *img, *csup, *ctex, *ctex2, *cser, *ceixo;
 	Point p;
+
+	medida = "linhas por função";
+	menores = "funções menores";
+	ARGBEGIN{
+	case 't':
+		medida = EARGF(usage());
+		menores = "menores";
+		break;
+	default:
+		usage();
+	}ARGEND
+	if(argc > 1)
+		usage();
 
 	memimageinit();
 	fr = fonte("lsr.14");
@@ -132,7 +155,7 @@ main(int argc, char **argv)
 	qsort(it, n, sizeof it[0], cmp);
 	nota = nil;
 	if(n > Max){
-		nota = smprint("e mais %d funções menores", n - Max);
+		nota = smprint("e mais %d %s", n - Max, menores);
 		n = Max;
 	}
 	max = it[0].v > 0 ? it[0].v : 1;
@@ -160,9 +183,9 @@ main(int argc, char **argv)
 	fill(img, img->r, csup);
 
 	/* título: a medida em negrito, o arquivo em texto secundário */
-	p = memimagestring(img, Pt(Marg, Marg), ctex, ZP, fb, "linhas por função");
-	if(argc > 1){
-		sub = smprint("  ·  %s", argv[1]);
+	p = memimagestring(img, Pt(Marg, Marg), ctex, ZP, fb, medida);
+	if(argc > 0){
+		sub = smprint("  ·  %s", argv[0]);
 		memimagestring(img, p, ctex2, ZP, fr, sub);
 	}
 

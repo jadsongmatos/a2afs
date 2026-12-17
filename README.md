@@ -243,7 +243,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 |---|---:|---|
 | `src/a2afs.c` | 1406 | o servidor: duas visões, clone, fila, leituras bloqueantes, Tflush, artefatos que crescem juntos |
 | `src/lib9psrv.c` | 917 | `srv.c` do lib9p com o wstat corrigido |
-| `src/barras.c` | 189 | gráfico de barras em image(6) com a libmemdraw |
+| `src/barras.c` | 212 | gráfico de barras em image(6) com a libmemdraw; `-t` dá nome à medida |
 | `src/plumbcat.c` | 33 | escuta uma porta do plumber, uma linha por mensagem |
 | `agente/pesquisador` | 193 | o agente: fila, `analise_codigo`, `ask`, artefatos em streaming |
 | `agente/pesquisador.ndb` | | o AgentCard |
