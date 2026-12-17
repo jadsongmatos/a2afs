@@ -10,9 +10,12 @@
 // usage: npm test	(antes: cd src && mk install; cd testes/pi && npm install)
 
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, before, beforeEach, test } from "node:test";
-import { cmnt, depois, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { promisify } from "node:util";
+import { PLAN9, cmnt, depois, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
 
 before(requisitos);
 beforeEach(subir);
@@ -247,6 +250,14 @@ test("prazo: uma leitura presa em events sai no prazo pelo 9p; pelo mount, só s
 // continuação); o roteiro só fala com o coordenador, e quem olha lá é o
 // teste.
 const la = (k) => `${mnt}/tasks/${k}`;
+const ler = (arquivo) => readFile(arquivo, "utf8");
+
+// um arquivo da visão do agente, pelo serviço a2afs.agent que o rodar
+// posta no namespace do pesquisador
+async function doAgente(caminho) {
+	const env = { ...process.env, PLAN9, NAMESPACE: "/tmp/ns.agente" };
+	return (await promisify(execFile)(join(PLAN9, "bin/9p"), ["read", `a2afs.agent/${caminho}`], { env })).stdout;
+}
 
 // espera o arquivo casar com a expressão, por até 5 s
 async function ate(arquivo, expressao) {
@@ -328,11 +339,13 @@ test("encaminhamento: a recusa de lá vira a daqui, e a continuação vai para o
 	assert.match(await readFile(`${la(1)}/status`, "utf8"), /^state rejected$/m);
 	assert.match(await readFile(`${la(2)}/status`, "utf8"), /^state input-required$/m);
 	// cada a2afs tem os seus ids: o coordenador traduz o context e o ref para os de lá
-	const ler = (arquivo) => readFile(arquivo, "utf8");
 	assert.equal(await ler(`${tb}/context`), await ler(`${ta}/context`));
 	assert.equal(await ler(`${la(2)}/context`), await ler(`${la(1)}/context`));
 	assert.notEqual(await ler(`${la(1)}/context`), await ler(`${ta}/context`));
 	assert.equal(await ler(`${tb}/history/1/ref`), await ler(`${ta}/id`));
 	assert.equal(await ler(`${la(2)}/history/1/ref`), await ler(`${la(1)}/id`));
+	// o pedido com acento chega inteiro ao agente: o in de lá é o texto, byte a
+	// byte (o a2afs lia além do fim do corpo, porque a precisão do %.*s conta runas)
+	assert.equal(await doAgente("tasks/2/in"), "Então analise /usr/local/plan9/src/cmd/echo.c");
 	assert.equal(r.fala, `A tarefa ${a} do coordenador terminou rejected; a ${b} continua no mesmo contexto e está input-required.`);
 });

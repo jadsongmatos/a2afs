@@ -164,7 +164,7 @@ npm test                        # cerca de um minuto e meio
 8. **prazo**: um `timeout 2 9p read` no `events` sai em 2 s. Pelo mount, o `cat` com o timeout do `bash` do Pi só sai no prazo se o 9pfuse transformar `FUSE_INTERRUPT` em Tflush; aí o roteiro responde e acompanha a tarefa pelo mount até o EOF. Com o 9pfuse do plan9port, o `cat` fica preso até o teste cancelar a tarefa, aos 5 s. O relatório do teste diz qual dos dois 9pfuse encontrou.
 9. **encaminhamento**: um anexo mandado ao coordenador chega ao pesquisador com os mesmos bytes; a pergunta, os três artefatos e o `events` voltam iguais aos de lá, linha por linha;
 10. **cancelamento encaminhado**: um `cancel` no coordenador cancela a tarefa de lá, e o pesquisador para no pedaço seguinte;
-11. **continuação encaminhada**: a recusa de lá vira a do coordenador, e a continuação vai para o mesmo `context` lá, com o `ref` traduzido para o id de lá.
+11. **continuação encaminhada**: a recusa de lá vira a do coordenador, e a continuação vai para o mesmo `context` lá, com o `ref` traduzido para o id de lá; o pedido com acento chega inteiro ao `in` do agente.
 
 ### Com um modelo de verdade
 
@@ -215,6 +215,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
   - Num harness de agente isso pesa mais. O timeout do `bash` do Pi não solta o `cat`, e o `pi` fica esperando por ele; nem um SIGTERM o tira dali. Com esse 9pfuse, o `cat` do teste 7, com prazo de 2 s, só sai aos 5 s, quando a tarefa é cancelada. Para um agente, o `wait` serve logo depois de um `send`, quando o outro lado vai responder; uma leitura com prazo vai pelo `9p read`.
   - Um modelo de verdade nem sempre segue o aviso da skill. Numa das rodadas do modo com modelo de verdade, o modelo leu `events` pelo mount numa tarefa que ainda esperava uma resposta, e o `pi` ficou preso até o prazo do teste. A skill reduz o risco; só um 9pfuse que transforme `FUSE_INTERRUPT` em Tflush resolve.
   - Essa correção já existe, mas ainda não foi enviada ao plan9port. Ao receber `FUSE_INTERRUPT`, o 9pfuse manda um Tflush da chamada pendente e devolve EINTR ao processo; para isso, o libmux e o lib9pclient ganharam um jeito de cancelar uma chamada em andamento. As leituras que bloqueiam continuam bloqueando: `cat events` acompanha o streaming até o EOF, como antes, e só passa a obedecer a um sinal, como no devmnt do Plan 9. Com ela, o `cat` do teste 7 sai no prazo, e a tarefa segue até o fim pelo mount.
+- **No fmt do Plan 9, a precisão de `%.*s` conta runas, e não bytes.** O a2afs montava o `in` com `fmtprint("%.*s", n, corpo)`, e o corpo de uma parte não termina em zero. Um texto com acento lia além do fim: "Então analise …/echo.c" chegava ao pesquisador como "…/echo.ci", e a tarefa era recusada. Agora o `in` copia os bytes, e o teste da continuação encaminhada confere o `in` byte a byte.
 - **As ferramentas do Pi funcionam no mount sem mudança.** O `read` lê os arquivos sintéticos, que têm tamanho 0, e os que bloqueiam; o `write` escreve no `ctl` e no `draft`; e o PNG de um artefato chega ao modelo como imagem. Os erros chegam como em qualquer programa sobre o FUSE: o `write` do Pi só diz `ERANGE`, e quem quer a mensagem do a2afs usa o `9p write` pelo `bash`.
 - **Erros 9P são strings, e o FUSE os reduz a um errno.** Pelo `9p(1)`, `task not cancelable` chega intacto. Pelo FUSE, vira `ERANGE` ("Numerical result out of range"). O passo 8 do demo mostra os dois.
 - **O rc do plan9port procura no `$path` um script dado por caminho relativo com `/`**, como no Plan 9 (`a2a/show`). Por isso `rc agente/pesquisador` falha e `./agente/pesquisador` funciona.
@@ -238,7 +239,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 
 | arquivo | linhas | o quê |
 |---|---:|---|
-| `src/a2afs.c` | 1305 | o servidor: duas visões, clone, fila, leituras bloqueantes, Tflush |
+| `src/a2afs.c` | 1322 | o servidor: duas visões, clone, fila, leituras bloqueantes, Tflush |
 | `src/lib9psrv.c` | 917 | `srv.c` do lib9p com o wstat corrigido |
 | `src/barras.c` | 189 | gráfico de barras em image(6) com a libmemdraw |
 | `src/plumbcat.c` | 33 | escuta uma porta do plumber, uma linha por mensagem |
@@ -253,7 +254,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
 | `cliente/skills/a2afs/SKILL.md` | 95 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
-| `testes/pi/a2afs.test.mjs` | 338 | os onze testes de ponta a ponta no Pi |
+| `testes/pi/a2afs.test.mjs` | 351 | os onze testes de ponta a ponta no Pi |
 | `testes/pi/modelo.test.mjs` | 150 | os testes com um modelo de verdade |
 | `testes/pi/cenarios.mjs` | 282 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |

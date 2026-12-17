@@ -686,24 +686,41 @@ dirgen(int i, Dir *d, void *aux)
 	return -1;
 }
 
+/*
+ * as partes de texto da última mensagem do usuário, byte a byte. Não
+ * pode ser fmtprint("%.*s"): no fmt do Plan 9 a precisão conta runas,
+ * e um texto com acentos leria além do fim do corpo, que não termina
+ * em zero
+ */
 static char*
 lastusertext(Task *t)
 {
 	Msg *m;
-	Fmt f;
+	Buf *b;
+	char *s;
+	long n;
 	int i, j;
 
-	fmtstrinit(&f);
 	for(i = t->nhist-1; i >= 0; i--){
 		m = t->hist[i];
 		if(strcmp(m->role, "user") != 0)
 			continue;
+		n = 0;
 		for(j = 0; j < m->npart; j++)
 			if(strncmp(m->part[j].type, "text/", 5) == 0)
-				fmtprint(&f, "%.*s", (int)m->part[j].body.n, (char*)m->part[j].body.p);
-		break;
+				n += m->part[j].body.n;
+		s = emalloc9p(n+1);
+		n = 0;
+		for(j = 0; j < m->npart; j++)
+			if(strncmp(m->part[j].type, "text/", 5) == 0){
+				b = &m->part[j].body;
+				memmove(s+n, b->p, b->n);
+				n += b->n;
+			}
+		s[n] = 0;
+		return s;
 	}
-	return fmtstrflush(&f);
+	return estrdup9p("");
 }
 
 /* conteúdo dos arquivos pequenos, fixado no open */
