@@ -6,7 +6,7 @@
 # processos anotado pelo rodar.
 
 log=/tmp/a2afs.run
-mnts=(/n/agents/pesquisador /n/agents/coordenador)
+mnts=(/n/agents/pesquisador /n/agents/graficos /n/agents/coordenador)
 for(mnt in $mnts)
 	for(p in `{pgrep -f '^9pfuse .* '$mnt'$'})
 		/bin/kill $p

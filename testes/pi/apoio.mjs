@@ -16,6 +16,7 @@ export const PLAN9 = process.env.PLAN9 || "/usr/local/plan9";
 export const addr = "tcp!127.0.0.1!5640";
 export const mnt = cenarios.mnt;
 export const cmnt = cenarios.cmnt;
+export const gmnt = cenarios.gmnt;
 export const logs = "/tmp/a2afs.run";
 
 const existe = (arquivo) => access(arquivo).then(() => true, () => false);
@@ -73,7 +74,7 @@ export async function subir() {
 	const r = await rc("rodar");
 	if (r.codigo !== 0)
 		throw new Error(`./rodar saiu com ${r.codigo}:\n${r.saida}`);
-	for (const m of [mnt, cmnt])
+	for (const m of [mnt, cmnt, gmnt])
 		if (!(await stat(join(m, "tasks"))).isDirectory())
 			throw new Error(`${m}/tasks não é um diretório`);
 }

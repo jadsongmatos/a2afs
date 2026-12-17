@@ -16,6 +16,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
 export const mnt = "/n/agents/pesquisador";
 export const cmnt = "/n/agents/coordenador";
+export const gmnt = "/n/agents/graficos";
 
 // m é o agente: o pesquisador, se não for dito outro
 const tarefa = (n, arquivo, m = mnt) => `${m}/tasks/${n}/${arquivo}`;
@@ -278,5 +279,102 @@ export const continuacao_encaminhada = {
 		yield* enviar(b, "Então analise /usr/local/plan9/src/cmd/echo.c", cmnt);
 		const estado = yield* esperar(b, cmnt);
 		return diz(`A tarefa ${a} do coordenador terminou ${recusa}; a ${b} continua no mesmo contexto e está ${estado}.`);
+	},
+};
+
+// A divisão: o coordenador lê os inputmodes das skills de cada agente
+// e manda cada anexo a quem aceita o tipo dele, com o texto. As tabelas
+// vão inline, para o teste comparar os bytes que chegaram lá.
+export const tabelas = {
+	uma: "nome,linhas\ncat.c,42\nwc.c,30\necho.c,12\n",
+	duas: "nome,linhas,funcoes\ncat.c,42,2\nwc.c,30,5\necho.c,12,1\n",
+	nenhuma: "nome,tipo\ncat.c,c\nwc.c,c\n",
+};
+
+// uma mensagem com o texto e os anexos, cada um numa parte do draft,
+// como o a2a/marshal faz; cada anexo é [tipo, nome, comando que dá os bytes]
+function* mandar(n, texto, anexos, m = cmnt) {
+	const passos = [`cd ${tarefa(n, "", m)}`, "echo 'part text/plain' >ctl", `echo '${texto}' >draft`];
+	for (const [tipo, nome, bytes] of anexos)
+		passos.push(`echo 'part ${tipo} ${nome}' >ctl`, `${bytes} >draft`);
+	passos.push("echo send >ctl");
+	yield bash(passos.join(" && "));
+}
+
+const echo = ["text/x-csrc", "meu-echo.c", "cat /usr/local/plan9/src/cmd/echo.c"];
+const tabela = (nome, qual) => ["text/csv", nome, `printf '%s' '${tabelas[qual]}'`];
+
+export const divisao = {
+	pedido: "Mande ao coordenador o echo.c do plan9port, como meu-echo.c, e a tabela tamanhos.csv; espere o gráfico, responda que sim ao pesquisador e leia os artefatos.",
+	*roteiro() {
+		yield read(`${cmnt}/skills/dividir_tarefa/inputmodes`);
+		const n = yield* clone(cmnt);
+		yield* mandar(n, "Analise o código e desenhe o gráfico.", [echo, tabela("tamanhos.csv", "uma")]);
+		yield* esperar(n, cmnt);
+		yield read(tarefa(n, "statusmsg", cmnt));
+		// o gráfico chega sem esperar a resposta ao pesquisador, e depois
+		// da fala do graficos a pergunta aberta volta a ser a última fala
+		yield bash(`cd ${tarefa(n, "", cmnt)} && until grep -qs '^graficos: Pronto' history/*/1/body && k=$(ls history | sort -n | tail -1) && grep -qs '^pesquisador: ' history/$k/1/body; do sleep 0.2; done; cat status history/$k/1/body`, 30);
+		yield* enviar(n, "sim", cmnt);
+		const estado = yield* esperar(n, cmnt);
+		const artefatos = nomes(yield ls(tarefa(n, "artifacts", cmnt)));
+		for (const k of artefatos) {
+			const tipo = (yield read(tarefa(n, `artifacts/${k}/type`, cmnt))).texto.trim();
+			yield read(tarefa(n, `artifacts/${k}/body.${extensao[tipo]}`, cmnt));
+		}
+		yield read(tarefa(n, "events", cmnt));
+		return diz(`A tarefa ${n} do coordenador terminou ${estado}, com ${artefatos.length} artefatos.`);
+	},
+};
+
+export const duas_perguntas = {
+	pedido: "Mande ao coordenador o echo.c e a tabela medidas.csv, que tem duas colunas numéricas, e responda a cada agente: ao graficos, que desenhe as funções; ao pesquisador, que sim.",
+	*roteiro() {
+		const n = yield* clone(cmnt);
+		yield* mandar(n, "Analise o código e desenhe o gráfico.", [echo, tabela("medidas.csv", "duas")]);
+		yield* esperar(n, cmnt);
+		// os dois agentes perguntam, cada um no seu tempo
+		yield bash(`until [ "$(grep -c . ${tarefa(n, "statusmsg", cmnt)})" -ge 2 ]; do sleep 0.2; done; cat ${tarefa(n, "statusmsg", cmnt)}`, 30);
+		// sem o nome do agente, a resposta não tem dono
+		yield* enviar(n, "funcoes", cmnt);
+		yield* esperar(n, cmnt);
+		yield read(tarefa(n, "statusmsg", cmnt));
+		yield* enviar(n, "graficos: funcoes", cmnt);
+		yield* esperar(n, cmnt);
+		yield read(tarefa(n, "statusmsg", cmnt));
+		yield* enviar(n, "sim", cmnt);
+		const estado = yield* esperar(n, cmnt);
+		const artefatos = nomes(yield ls(tarefa(n, "artifacts", cmnt)));
+		return diz(`A tarefa ${n} do coordenador terminou ${estado}, com ${artefatos.length} artefatos.`);
+	},
+};
+
+export const divisao_recusas = {
+	pedido: "Mande ao coordenador um PDF; depois, o echo.c com a tabela tipos.csv, que não tem colunas numéricas, e responda que sim ao pesquisador.",
+	*roteiro() {
+		const a = yield* clone(cmnt);
+		yield* mandar(a, "Leia o documento.", [["application/pdf", "doc.pdf", "printf '%%PDF-1.4\\n'"]]);
+		const ea = yield* esperar(a, cmnt);
+		yield read(tarefa(a, "history/2/1/body", cmnt));
+		const b = yield* clone(cmnt);
+		yield* mandar(b, "Analise o código e desenhe o gráfico.", [echo, tabela("tipos.csv", "nenhuma")]);
+		yield* esperar(b, cmnt);
+		yield* enviar(b, "sim", cmnt);
+		const eb = yield* esperar(b, cmnt);
+		yield bash(`cd ${tarefa(b, "history", cmnt)} && for k in $(ls | sort -n); do cat $k/1/body; echo; done`);
+		return diz(`A tarefa ${a} do coordenador terminou ${ea}; a ${b}, ${eb}.`);
+	},
+};
+
+export const cancelamento_dividido = {
+	pedido: "Mande ao coordenador o echo.c e a tabela tamanhos.csv e cancele a tarefa assim que o gráfico começar a chegar.",
+	*roteiro() {
+		const n = yield* clone(cmnt);
+		yield* mandar(n, "Analise o código e desenhe o gráfico.", [echo, tabela("tamanhos.csv", "uma")]);
+		// o primeiro pedaço do gráfico, repassado pelo coordenador
+		yield bash(`until test -s ${tarefa(n, "artifacts/1/body", cmnt)}; do sleep 0.1; done; cat ${tarefa(n, "artifacts/1/name", cmnt)}`, 30);
+		yield write(tarefa(n, "ctl", cmnt), "cancel");
+		const estado = yield* esperar(n, cmnt);
+		return diz(`A tarefa ${n} do coordenador terminou ${estado}.`);
 	},
 };

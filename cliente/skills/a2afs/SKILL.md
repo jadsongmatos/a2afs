@@ -13,10 +13,10 @@ Cada receita é um comando só do bash. Use-a inteira, sem quebrá-la em passos:
 
 Se o pedido já diz o que pedir ao agente, pule esta parte e vá direto à tarefa. Para saber o que o agente faz, este comando lê tudo sem mudar nada:
 
-    cd /n/agents/<nome> && cat card && for s in skills/*/; do echo "== $s"; cat $s/name $s/description $s/tags $s/examples; done
+    cd /n/agents/<nome> && cat card && for s in skills/*/; do echo "== $s"; cat $s/name $s/description $s/tags $s/examples $s/inputmodes; done
 
 - `card`: o AgentCard, uma linha `chave=valor` por campo.
-- `skills/<id>/`: cada habilidade, com `name`, `description`, `tags` e `examples`. O id da habilidade é o nome do diretório.
+- `skills/<id>/`: cada habilidade, com `name`, `description`, `tags`, `examples` e `inputmodes`, os tipos de parte que ela aceita. O id da habilidade é o nome do diretório.
 
 Não leia `tasks/clone` só para descobrir: cada leitura dele cria uma tarefa.
 
@@ -36,7 +36,7 @@ Escreva o pedido inteiro na mensagem, porque o agente não vê esta conversa. Ci
 
 ## Responder a uma pergunta
 
-`input-required` quer dizer que o agente fez uma pergunta, que é a última fala dele. Responda na mesma tarefa, nunca numa nova, com as palavras que quem pediu o trabalho mandou usar. O comando mostra de novo o estado, a última fala e os artefatos:
+`input-required` quer dizer que o agente fez uma pergunta, que é a última fala dele. Responda na mesma tarefa, nunca numa nova, com as palavras que quem pediu o trabalho mandou usar. Um agente que divide o trabalho entre outros, como o coordenador, põe o nome do agente que pergunta no começo de cada linha da pergunta. Se houver mais de uma linha, responda a uma por mensagem, começando pelo nome do agente: `graficos: funcoes`. O comando mostra de novo o estado, a última fala e os artefatos:
 
     cd /n/agents/<nome>/tasks/<n> && echo '<a resposta>' >draft && echo send >ctl && echo "estado: $(cat wait)" && k=$(ls history | sort -n | tail -1) && echo "$(cat history/$k/role): $(cat history/$k/1/body)" && for a in $(ls artifacts); do t=$(cat artifacts/$a/type); echo "== artefato $a: $(cat artifacts/$a/name) ($t)"; case $t in text/*) cat artifacts/$a/body;; *) echo "$(wc -c <artifacts/$a/body) bytes em $PWD/artifacts/$a/body";; esac; done
 

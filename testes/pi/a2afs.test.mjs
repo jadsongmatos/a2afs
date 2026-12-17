@@ -11,11 +11,12 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, before, beforeEach, test } from "node:test";
 import { promisify } from "node:util";
-import { PLAN9, cmnt, depois, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { PLAN9, cmnt, depois, gmnt, logs, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { tabelas } from "./cenarios.mjs";
 
 before(requisitos);
 beforeEach(subir);
@@ -270,7 +271,7 @@ test("encaminhamento: o coordenador repassa o anexo ao pesquisador e devolve a p
 	const r = await rodarPi("encaminhamento");
 	terminou(r);
 	assert.deepEqual(falhas(r), []);
-	assert.equal(passo(r, "ls", "/n/agents").texto, "coordenador/\npesquisador/");
+	assert.equal(passo(r, "ls", "/n/agents").texto, "coordenador/\ngraficos/\npesquisador/");
 	assert.match(passo(r, "read", `${cmnt}/card`).texto, /^name=coordenador$/m);
 	const [n] = clones(r);
 	const aqui = `${cmnt}/tasks/${n}`;
@@ -348,4 +349,128 @@ test("encaminhamento: a recusa de lá vira a daqui, e a continuação vai para o
 	// byte (o a2afs lia além do fim do corpo, porque a precisão do %.*s conta runas)
 	assert.equal(await doAgente("tasks/2/in"), "Então analise /usr/local/plan9/src/cmd/echo.c");
 	assert.equal(r.fala, `A tarefa ${a} do coordenador terminou rejected; a ${b} continua no mesmo contexto e está input-required.`);
+});
+
+// A divisão: o coordenador manda o .c ao pesquisador e o CSV ao graficos.
+// Como no encaminhamento, o protótipo acaba de subir, então a tarefa de
+// cada agente lá é a 1: g(k) é a do graficos, como la(k) é a do pesquisador.
+const g = (k) => `${gmnt}/tasks/${k}`;
+const numeros = (nomes) => nomes.filter((s) => /^\d+$/.test(s)).sort((a, b) => a - b);
+
+// as partes da mensagem k de uma tarefa: tipo, nome do arquivo e texto
+async function partes(tarefa, k) {
+	const d = `${tarefa}/history/${k}`;
+	return Promise.all(numeros(await readdir(d)).map(async (p) => [
+		(await ler(`${d}/${p}/type`)).trim(), (await ler(`${d}/${p}/filename`)).trim(), await ler(`${d}/${p}/body`),
+	]));
+}
+
+// a primeira parte de cada mensagem de uma tarefa, em ordem
+async function falas(tarefa) {
+	return Promise.all(numeros(await readdir(`${tarefa}/history`)).map((k) => ler(`${tarefa}/history/${k}/1/body`)));
+}
+
+const pedido = "Analise o código e desenhe o gráfico.\n";
+const prontoP = "Pronto: o relatório, as funções em CSV e o gráfico de tamanhos estão em artifacts/.\n";
+
+test("divisão: o .c vai ao pesquisador e o CSV ao graficos, ao mesmo tempo; o gráfico chega com a pergunta do pesquisador aberta", limite, async () => {
+	const r = await rodarPi("divisao");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	assert.equal(passo(r, "read", "/inputmodes").texto, "text/plain text/x-csrc text/csv\n");
+	const [n] = clones(r);
+	const aqui = `${cmnt}/tasks/${n}`;
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["input-required\n", "completed\n"]);
+	// cada agente recebeu o texto e só o anexo dele, com os mesmos bytes
+	const fonte = await ler("/usr/local/plan9/src/cmd/echo.c");
+	assert.deepEqual(await partes(la(1), 1), [["text/plain", "", pedido], ["text/x-csrc", "meu-echo.c", fonte]]);
+	assert.deepEqual(await partes(g(1), 1), [["text/plain", "", pedido], ["text/csv", "tamanhos.csv", tabelas.uma]]);
+	// a pergunta é a do pesquisador, com o nome dele na frente
+	assert.equal(passo(r, "read", "/statusmsg").texto, `pesquisador: ${await ler(`${la(1)}/history/2/1/body`)}`);
+	// o gráfico terminou com a pergunta do pesquisador ainda aberta, e ela
+	// voltou a ser a última fala, depois da fala do graficos
+	const ultima = passo(r, "bash", /cat status history/).texto;
+	assert.match(ultima, /^state input-required$/m);
+	assert.ok(ultima.endsWith(`\npesquisador: ${await ler(`${la(1)}/history/2/1/body`)}`), ultima);
+	assert.equal(await ler(`${g(1)}/history/2/1/body`), "Pronto: o gráfico de linhas da tabela tamanhos.csv, com 3 barras, está em artifacts/.\n");
+	// os artefatos daqui são os de lá, o do graficos primeiro: o nome com o
+	// do agente na frente, o mesmo tipo, o mesmo id e os mesmos bytes
+	assert.equal(passo(r, "ls", "/artifacts").texto, "1/\n2/\n3/\n4/");
+	const origem = [["graficos", g(1), 1], ["pesquisador", la(1), 1], ["pesquisador", la(1), 2], ["pesquisador", la(1), 3]];
+	for (const [i, [agente, tarefa, j]] of origem.entries()) {
+		const [daqui, dela] = [`${aqui}/artifacts/${i + 1}`, `${tarefa}/artifacts/${j}`];
+		assert.equal(await ler(`${daqui}/name`), `${agente}-${await ler(`${dela}/name`)}`);
+		for (const f of ["type", "id", "body"])
+			assert.deepEqual(await readFile(`${daqui}/${f}`), await readFile(`${dela}/${f}`), `artifacts/${i + 1}/${f}`);
+	}
+	// no events daqui, o gráfico inteiro chegou antes da resposta ao pesquisador
+	const events = passo(r, "read", "/events").texto;
+	const linhas = events.split("\n");
+	assert.ok(linhas.indexOf("artifact 1 last") < linhas.findLastIndex((l) => /^message \d+ user$/.test(l)), events);
+	assert.equal(events.match(/^artifact 1 append /gm).length, 3);
+	assert.match(events, /\nstate completed\n$/);
+	assert.equal(r.fala, `A tarefa ${n} do coordenador terminou completed, com 4 artefatos.`);
+});
+
+test("divisão: com duas perguntas abertas, a resposta vai ao agente cujo nome a começa; sem o nome, o coordenador pergunta de novo", limite, async () => {
+	const r = await rodarPi("duas_perguntas");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	const [n] = clones(r);
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["input-required\n", "input-required\n", "input-required\n", "completed\n"]);
+	const perguntaP = await ler(`${la(1)}/history/2/1/body`);
+	const perguntaG = "A tabela medidas.csv tem 2 colunas numéricas: linhas, funcoes. Qual eu desenho?\n";
+	const abertas = `pesquisador: ${perguntaP}graficos: ${perguntaG}`;
+	// as duas perguntas, uma por linha, na ordem dos agentes; a resposta sem
+	// o nome não vai a ninguém e volta a mesma lista, com uma dica antes
+	assert.equal(passo(r, "bash", /cat \S+\/statusmsg$/).texto, abertas);
+	const [semDono, depois] = textos(passos(r, "read", "/statusmsg"));
+	assert.equal(semDono, `Há 2 perguntas abertas: comece a resposta pelo nome do agente.\n${abertas}`);
+	// com a resposta ao graficos, só a do pesquisador fica aberta
+	assert.equal(depois, `pesquisador: ${perguntaP}`);
+	// o graficos recebeu "funcoes", sem o nome dele, e o pesquisador só o "sim"
+	assert.deepEqual(await falas(g(1)), [pedido, perguntaG, "funcoes\n", "Pronto: o gráfico de funcoes da tabela medidas.csv, com 3 barras, está em artifacts/.\n"]);
+	assert.deepEqual(await falas(la(1)), [pedido, perguntaP, "sim", prontoP]);
+	assert.equal(r.fala, `A tarefa ${n} do coordenador terminou completed, com 4 artefatos.`);
+});
+
+test("divisão: um tipo que nenhum agente aceita recusa a tarefa aqui; se um agente recusa a parte dele, a tarefa termina failed", limite, async () => {
+	const r = await rodarPi("divisao_recusas");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	const [a, b] = clones(r);
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["rejected\n", "input-required\n", "failed\n"]);
+	assert.equal(passo(r, "read", "/history/2/1/body").texto, "Nenhum agente aceita application/pdf: não encaminhei a tarefa.\n");
+	// o PDF não abriu tarefa em nenhum agente: a única de cada um é a da tarefa b
+	for (const m of [mnt, gmnt])
+		assert.deepEqual(numeros(await readdir(`${m}/tasks`)), ["1"]);
+	assert.match(await ler(`${g(1)}/status`), /^state rejected$/m);
+	assert.match(await ler(`${la(1)}/status`), /^state completed$/m);
+	// as falas de lá chegam com o nome do agente: a recusa e o resultado
+	const conversa = passo(r, "bash", /for k in/).texto;
+	assert.match(conversa, /^graficos: A tabela tipos\.csv não tem nenhuma coluna numérica para desenhar\.$/m);
+	assert.ok(conversa.includes(`pesquisador: ${prontoP}`), conversa);
+	assert.equal(r.fala, `A tarefa ${a} do coordenador terminou rejected; a ${b}, failed.`);
+});
+
+test("divisão: um cancel na tarefa dividida cancela as duas de lá, e o graficos para no pedaço seguinte", limite, async () => {
+	const r = await rodarPi("cancelamento_dividido");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	const [n] = clones(r);
+	assert.equal(passo(r, "bash", /artifacts\/1\/name$/).texto, "graficos-grafico\n");
+	assert.deepEqual(textos(passos(r, "read", "/wait")), ["canceled\n"]);
+	for (const tarefa of [la(1), g(1)])
+		await ate(`${tarefa}/status`, /^state canceled$/m);
+	const log = await ler(`${logs}/coordenador.log`);
+	assert.match(log, /cancelada aqui, cancelo a 1 de lá \(pesquisador\)/);
+	assert.match(log, /cancelada aqui, cancelo a 1 de lá \(graficos\)/);
+	const events = await ler(`${g(1)}/events`);
+	assert.ok(events.match(/^artifact 1 append /gm).length < 3, events);
+	assert.match(events, /\nstate canceled\n$/);
+	// o que chegou aqui é o começo do gráfico de lá
+	const daqui = await readFile(`${cmnt}/tasks/${n}/artifacts/1/body`);
+	const dela = await readFile(`${g(1)}/artifacts/1/body`);
+	assert.ok(daqui.length > 0 && dela.subarray(0, daqui.length).equals(daqui), `${daqui.length} bytes aqui, ${dela.length} lá`);
+	assert.equal(r.fala, `A tarefa ${n} do coordenador terminou canceled.`);
 });

@@ -1,0 +1,14 @@
+name=graficos
+	description="Agente que desenha gráficos de barras a partir de tabelas CSV"
+	version=0.1
+	defaultinput=text/csv
+	defaultoutput=image/png
+	streaming=yes
+
+skill=desenhar_barras
+	name="Gráfico de barras de uma tabela"
+	description="Lê uma tabela CSV anexada, com uma coluna de nomes e colunas numéricas, e devolve um gráfico de barras em PNG; se houver mais de uma coluna numérica, pergunta qual desenhar"
+	tags="csv tabela grafico barras"
+	examples="Desenhe o gráfico do anexo dados.csv"
+	inputmodes="text/csv text/plain"
+	outputmodes=image/png

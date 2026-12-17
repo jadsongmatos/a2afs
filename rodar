@@ -1,5 +1,5 @@
 #!/usr/local/plan9/bin/rc
-# rodar — sobe as pontas do protótipo na mesma máquina: dois agentes
+# rodar — sobe as pontas do protótipo na mesma máquina: três agentes
 # e um cliente.
 #
 # Cada ponta tem o seu $NAMESPACE (o diretório onde o plan9port posta
@@ -7,19 +7,21 @@
 #
 #	agente		/tmp/ns.agente		a2afs (visão do cliente em $addr,
 #						visão do agente em a2afs.agent) e o pesquisador
+#	graficos	/tmp/ns.graficos	a2afs (em $gaddr e a2afs.agent) e o graficos
 #	coordenador	/tmp/ns.coordenador	a2afs (em $caddr e a2afs.agent), o
-#						pesquisador postado pelo srv(4) e o
-#						coordenador, que encaminha a ele
-#	cliente		/tmp/ns.cliente		9pfuse em /n/agents/pesquisador e
-#						/n/agents/coordenador, plumber com
-#						cliente/plumbing e a2a/seetask
+#						pesquisador e o graficos postados pelo
+#						srv(4) e o coordenador, que divide as
+#						tarefas entre eles
+#	cliente		/tmp/ns.cliente		9pfuse em /n/agents/pesquisador,
+#						/n/agents/graficos e /n/agents/coordenador,
+#						plumber com cliente/plumbing e a2a/seetask
 #
 # No lugar das janelas, ouvintes de terminal, cada um com o seu log:
 # a2a/faces na porta seetask e plumbcat em showtask, edit e image.
 #
 # Logs e pids ficam em /tmp/a2afs.run. Para parar: ./parar
 #
-# usage: rodar [-a endereço] [-c endereço-do-coordenador]
+# usage: rodar [-a endereço] [-g endereço-do-graficos] [-c endereço-do-coordenador]
 
 if(~ $#PLAN9 0)
 	PLAN9=/usr/local/plan9
@@ -28,27 +30,32 @@ a2a=`{cd `{basename -d $0} && pwd}
 path=($a2a/bin $a2a/cliente $path)
 addr='tcp!127.0.0.1!5640'
 caddr='tcp!127.0.0.1!5641'
+gaddr='tcp!127.0.0.1!5642'
 while(~ $1 -*){
 	switch($1){
 	case -a
 		addr=$2
 		shift 2
+	case -g
+		gaddr=$2
+		shift 2
 	case -c
 		caddr=$2
 		shift 2
 	case *
-		echo 'usage: rodar [-a endereço] [-c endereço-do-coordenador]' >[1=2]
+		echo 'usage: rodar [-a endereço] [-g endereço-do-graficos] [-c endereço-do-coordenador]' >[1=2]
 		exit usage
 	}
 }
 log=/tmp/a2afs.run
 mnt=/n/agents/pesquisador
 cmnt=/n/agents/coordenador
+gmnt=/n/agents/graficos
 if(test -f $log/pids){
 	echo 'rodar: já está rodando; use ./parar antes' >[1=2]
 	exit running
 }
-mkdir -p $log $mnt $cmnt
+mkdir -p $log $mnt $cmnt $gmnt
 rm -f $log/*.log
 
 # bg nome comando...: em segundo plano, numa sessão própria, com log;
@@ -76,15 +83,26 @@ fn atende {
 	bg agente $a2a/agente/pesquisador
 }
 
-# ponta do coordenador: o pesquisador vira um serviço no namespace
-# dele, como depois de um import no Plan 9, e só ele o vê
+# ponta do graficos
+@{
+	NAMESPACE=/tmp/ns.graficos
+	mkdir -p -m 700 $NAMESPACE
+	rm -f $NAMESPACE/a2afs.agent
+	bg a2afs.graficos a2afs -a $gaddr $a2a/agente/graficos.ndb
+	atende $gaddr
+	bg graficos $a2a/agente/graficos
+}
+
+# ponta do coordenador: o pesquisador e o graficos viram serviços no
+# namespace dele, como depois de um import no Plan 9, e só ele os vê
 @{
 	NAMESPACE=/tmp/ns.coordenador
 	mkdir -p -m 700 $NAMESPACE
-	rm -f $NAMESPACE/a2afs.agent $NAMESPACE/pesquisador
+	rm -f $NAMESPACE/*
 	bg a2afs.coordenador a2afs -a $caddr $a2a/agente/coordenador.ndb
 	atende $caddr
 	srv $addr pesquisador
+	srv $gaddr graficos
 	bg coordenador $a2a/agente/coordenador
 }
 
@@ -95,16 +113,19 @@ fn atende {
 	rm -f $NAMESPACE/plumb
 	9pfuse $addr $mnt
 	9pfuse $caddr $cmnt
+	9pfuse $gaddr $gmnt
 	bg plumber plumber -f -p $a2a/cliente/plumbing
 	sleep 1
 	bg seetask $a2a/cliente/a2a/seetask -a $addr pesquisador
 	bg seetask.coordenador $a2a/cliente/a2a/seetask -a $caddr coordenador
+	bg seetask.graficos $a2a/cliente/a2a/seetask -a $gaddr graficos
 	bg faces $a2a/cliente/a2a/faces
 	for(p in showtask edit image)
 		bg $p plumbcat $p
 }
 sleep 1
 echo 'agente:  a2afs em '$addr' e /tmp/ns.agente/a2afs.agent; pesquisador'
-echo 'coordenador: a2afs em '$caddr' e /tmp/ns.coordenador/a2afs.agent; o pesquisador em /tmp/ns.coordenador/pesquisador'
-echo 'cliente: '$mnt' e '$cmnt'; plumber e seetask em /tmp/ns.cliente'
+echo 'graficos: a2afs em '$gaddr' e /tmp/ns.graficos/a2afs.agent; graficos'
+echo 'coordenador: a2afs em '$caddr' e /tmp/ns.coordenador/a2afs.agent; o pesquisador e o graficos em /tmp/ns.coordenador'
+echo 'cliente: '$mnt', '$gmnt' e '$cmnt'; plumber e seetask em /tmp/ns.cliente'
 echo 'logs:    '$log

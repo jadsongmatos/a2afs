@@ -1,12 +1,14 @@
 name=coordenador
-	description="Encaminha pedidos de análise de código C ao agente pesquisador e devolve o que ele produz"
-	version=0.1
+	description="Divide cada pedido entre os agentes que aceitam os tipos dos anexos, pelo AgentCard deles, e devolve o que eles produzem"
+	version=0.2
 	defaultinput=text/plain
 	defaultoutput=text/markdown
 	streaming=yes
 
-skill=encaminhar_analise
-	name="Análise de código C, pelo pesquisador"
-	description="Repassa o pedido e os anexos ao pesquisador, devolve a pergunta dele, os artefatos em streaming e o resultado, e repassa o cancelamento"
-	tags="plan9 c codigo encaminhamento"
-	examples="Analise o anexo prog.c"
+skill=dividir_tarefa
+	name="Divisão de um pedido entre agentes"
+	description="Manda cada anexo ao agente que aceita o tipo dele (código C ao pesquisador, tabelas CSV ao graficos) e o texto a todos eles, ao mesmo tempo; devolve as perguntas, os artefatos em streaming e o resultado, e repassa o cancelamento"
+	tags="plan9 c csv codigo grafico encaminhamento divisao"
+	examples="Analise o anexo prog.c e desenhe o gráfico do anexo dados.csv"
+	inputmodes="text/plain text/x-csrc text/csv"
+	outputmodes="text/markdown text/csv image/png"
