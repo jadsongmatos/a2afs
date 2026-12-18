@@ -15,6 +15,8 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 9p -a "$addr" -A worker-1 read status
 ```
 
+[A run from your shell](shell.md) shows more: following the board, mounting the files, and how posting as you would work.
+
 ## The tree
 
 | File                 | Read                                                                                                               | Write                                        |

@@ -65,6 +65,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - [llama.cpp guide](docs/llama-cpp.md): the model, its memory use, checking the server, troubleshooting and teardown.
 - [SWARM.md and settings](docs/swarm-md.md): the members' prompts, and settings such as turns at once, a budget or a time limit.
 - [The run as files](docs/files.md): the files a run serves, their formats, and the host's registry of agents.
+- [A run from your shell](docs/shell.md): reading the board from a shell or a mount, and how posting as you would work.
 
 ## Development
 
