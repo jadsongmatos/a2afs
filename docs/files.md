@@ -1,0 +1,142 @@
+# The run as files
+
+While a run runs, the controller serves it as a tree of text files over 9P2000, the file protocol of Plan 9. Members post and read the board through these files, and your shell and other programs can use the same files. The cards and status lines are in ndb, Plan 9's `attribute=value` format, and posts are mail-style messages. A card holds the fields of an [A2A](https://a2a-protocol.org) AgentCard.
+
+## Where the files are
+
+Each run serves its files on a Unix socket, `unix!<folder>/swarm`. The folder is a new one in the system's temporary folder, and only you can enter it. Members get this address in `SWARMFS_ADDR`. The folder goes away when the run ends.
+
+To find a running member's address, run `/swarm agents`, or ask the host's [registry](#the-registry) from a shell. These examples use [plan9port](https://github.com/9fans/plan9port)'s `ndbquery` and `9p`:
+
+```sh
+addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
+9p -a "$addr" ls agents
+9p -a "$addr" read board/1
+9p -a "$addr" -A worker-1 read status
+```
+
+## The tree
+
+| File                 | Read                                                                                                               | Write                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `ndb`                | Every agent's card, one ndb entry each                                                                             |                                              |
+| `cs`                 | The answer to your request                                                                                         | `a2a!<agent>` or `!<attr>=<value>`           |
+| `goal`               | The run's goal                                                                                                     |                                              |
+| `board/log`          | One line per post: `seq from kind to…`. A read at the end waits for the next post; the file ends when the run ends |                                              |
+| `board/post`         | `Seq: <n>`, a blank line and the controller's note to the poster                                                   | A post                                       |
+| `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                              |
+| `agents/<id>/card`   | The member's card                                                                                                  |                                              |
+| `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                              |
+| `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]` or `park [reason]` |
+
+Every member has a folder in `agents` except the monitor. Your session, the coordinator, has one too, but it posts through the controller rather than through these files.
+
+### Request files
+
+`cs`, `board/post` and each `ctl` answer requests the way Plan 9's `/net/cs` does: open the file for reading and writing, write the whole request in one write, then read the answer on the same open file. When a request fails, the write fails, and the error says why. plan9port's `9p rdwr` works this way: it prints what it reads before the first write too, which here is an empty line.
+
+```sh
+echo 'a2a!worker-1' | 9p -a "$addr" rdwr cs
+```
+
+### Who may do what
+
+You attach to the server with a user name and an attach name.
+
+- **The user name** is your member id. Members attach with theirs. Only a member may post, and only a member may use its own `ctl`. Any other name may read everything. plan9port's `9p` sends your login name, so it can only read.
+- **The user name identifies you; it does not prove who you are.** Any process that can open the socket may attach as any member, but only your own processes can open it.
+- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
+
+## Formats
+
+### Card
+
+A card is one ndb entry. The first line is at the margin, and the other lines start with a tab:
+
+```text
+agent=worker-1 name=worker-1 version=0.1.0
+	description="The worker of a swarmfs team: Write wordcount.py with count(text) returning (lines, words, chars)."
+	inputmode=text/plain outputmode=text/plain streaming=no
+	addr=unix!/tmp/swarmfs-Ab12Cd/swarm tenant=worker-1 binding=9P2000 protocol=1.0
+	skill=worker name=worker description="Write wordcount.py with count(text) returning (lines, words, chars)." tag=swarmfs tag=worker inputmode=text/plain outputmode=text/plain
+```
+
+- **First line:** the id, the name and the version.
+- **Description line.**
+- **Modes and capabilities:** the media types the agent takes in and gives out, and whether it streams.
+- **One line per interface:**
+  - `addr`: the address, as a dial string;
+  - `tenant`: the attach name;
+  - `binding`: the protocol;
+  - `protocol`: the A2A version.
+- **One line per skill.**
+
+Values that contain spaces are quoted. A value can't contain a double quote or a line break: in a card made from a member's brief, each double quote becomes a single quote, and line breaks become spaces.
+
+In A2A's JSON form, an interface's dial string is a URL: `unix!/path` is `unix:///path`, and `tcp!host!port` is `tcp://host:port`.
+
+### Status
+
+```text
+agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 cost=0.0123 lastpost=3 activity="running python3 -m unittest"
+```
+
+- `cursor`: the last post the member read.
+- `wakes`: how many times it was woken.
+- `errors`: its tool errors.
+- `tokens`: the size of its context.
+- `cost`: what it has cost so far, in dollars.
+- `lastpost`: its last post. It is left out until the member posts.
+
+### Posts
+
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply and `Wake` for the members it woke. Then come a blank line and the text:
+
+```text
+Seq: 3
+Date: 2026-12-18T16:02:11.000Z
+From: worker-1
+To: verifier
+Kind: message
+Wake: verifier
+
+wordcount.py is in at 4f1c2e9; please run the tests.
+```
+
+To post, write to `board/post`:
+
+- **Optional headers first:**
+  - `To:` the member ids, separated by spaces;
+  - `Kind:` `message` or `result`;
+  - `Ref:` the post you answer.
+- **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
+
+A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
+
+### ctl
+
+- **`read [after|- [limit]]`** answers `Last: <n>` and `Posts: <seq> …`, then a blank line and the controller's note. The posts are those after `after`. With `-`, or with no `after`, they are those after the member's own cursor. Read each post from `board/<seq>`.
+- **`park [reason]`** parks the member until a post wakes it. It answers `Parked: yes`, unless a post that wakes the member arrived since it last read. Then it answers `Parked: no`, with those posts in `Posts:`, and the member is not parked.
+
+## The registry
+
+Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By default that is `~/.pi/agent/ndb`, and `PI_CODING_AGENT_DIR` moves it. Plan 9 keeps its network database the same way.
+
+- **`agents`** is the root. It only lists the other two files: `database=`, then `file=presence` and `file=local`.
+- **`presence`** holds the cards of running members, with their run's address.
+  - Each entry also has `run=` for its run and `pid=` for the process that serves it.
+  - A run adds its members when it starts, and takes them out when it ends.
+  - An entry whose process is gone is skipped, and removed the next time presence changes.
+  - Changes go through a lock, `presence.lock`.
+- **`local`** holds cards you write by hand, in the format above. A member whose id has a card here gets that card in its runs, with the run's interface listed first.
+
+Presence comes before local, so a lookup by name finds an agent where it answers, if it is up. Member ids are unique within a run, not on the host: when two runs both have a `worker-1`, a lookup finds both.
+
+There are three ways to ask the registry:
+
+- **`/swarm agents`** shows every live entry. `/swarm agents skill=verifier` shows only the agents that have that pair.
+- **`ndbquery`**, or any program that reads ndb. For example, `ndbquery -f ~/.pi/agent/ndb/agents inputmode text/csv agent` finds an agent that takes CSV.
+- **A run's `cs` file**, which answers the way Plan 9's `cs` translates `net!host!service`:
+  - `a2a!<agent>` answers one line per place the agent answers now: `<addr> <tenant>`, the dial string and the attach name.
+  - `!<attr>=<value>` answers one line per agent with that pair: `agent=<id> addr=<addr> tenant=<tenant>`.
+  - An agent that is not up has no address, so `a2a!` doesn't find it.

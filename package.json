@@ -1,0 +1,63 @@
+{
+	"name": "swarmfs",
+	"version": "0.1.0",
+	"description": "Pi extension that runs a coordinator, workers and a verifier on a board served as files over 9P",
+	"type": "module",
+	"license": "Apache-2.0",
+	"private": true,
+	"keywords": [
+		"pi-package",
+		"pi-extension",
+		"swarm",
+		"multi-agent",
+		"9p",
+		"plan9",
+		"a2a"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/jadsongmatos/a2afs.git"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"files": [
+		"src",
+		"docs",
+		"README.md"
+	],
+	"pi": {
+		"extensions": [
+			"./src/index.ts"
+		]
+	},
+	"scripts": {
+		"lint": "biome check .",
+		"format": "biome check --write .",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest --run",
+		"check": "npm run lint && npm run typecheck && npm run test",
+		"check:lockfile": "node scripts/check-lockfile-age.mjs",
+		"capture": "node scripts/capture/capture.mjs"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*",
+		"typebox": "*"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.10",
+		"@earendil-works/pi-coding-agent": "1.9.1",
+		"@earendil-works/pi-tui": "1.9.1",
+		"@types/node": "^24.0.0",
+		"typebox": "1.4.8",
+		"typescript": "5.9.3",
+		"vitest": "^5.1.2"
+	},
+	"overrides": {
+		"@earendil-works/pi-coding-agent": {
+			"minimatch": "11.0.13",
+			"semver": "7.8.6"
+		}
+	}
+}

@@ -1,8 +1,3 @@
-# saídas do mk (cd src && mk install); bin/ fica no repositório vazio
-*.o
-o.*
-bin/*
-!bin/.gitkeep
-
-# dependências dos testes no Pi (cd testes/pi && npm install)
 node_modules/
+*.log
+.pi/

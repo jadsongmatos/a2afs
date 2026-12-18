@@ -1,21 +1,90 @@
-# Pendências
+# Pendências do swarmfs
 
-Onde cada trabalho parou e o que falta. Estado em 18 de dezembro de 2026.
+Estado em 18 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
 
-As pendências da branch `pi-swarm` estão no `PENDENCIAS.md` daquela branch.
+## Fase 0
 
-## Parado
+| Item                                                                  | Estado                                                             |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Linha de base com `npm run check`                                     | Feita                                                              |
+| Testes de integração do fluxo atual do `/swarm`                       | Descartados: o projeto é novo e não precisa manter compatibilidade |
+| Documento de compatibilidade obrigatória                              | Descartado, pelo mesmo motivo                                      |
+| Contratos `AgentId`, `AgentCard`, `AgentMessage`, `Task` e `Artifact` | Feitos, em texto: veja abaixo                                      |
 
-- **Descoberta dos agentes por uma pasta comum.** O pedido era cada agente se anunciar como `agent.<nome>` na pasta padrão do plan9port, com o coordenador procurando lá também, e testar isso no Pi. Parou antes de qualquer mudança no código: a resposta que fazia a mudança foi interrompida por um classificador de segurança.
-- **Resposta direta, sem tarefa.** O A2A permite que o agente responda só com uma mensagem, sem criar tarefa (§3.1.1 da especificação). A ideia era um arquivo de pergunta e resposta por descritor, como o `/net/cs`. Parou no desenho, antes de qualquer mudança no código: a resposta que fazia o desenho foi interrompida por um classificador de segurança.
+### Linha de base
 
-## Esperando outras pessoas
+- `npm run check` passou no Node 22.23.5:
+  - lint (Biome): 59 arquivos, sem erros nem avisos, com uma sugestão (`useTemplate` em `test/prompts.test.ts:346`);
+  - typecheck (`tsc --noEmit`): sem erros;
+  - testes (Vitest): 265 passaram e 1 foi pulado, em 16 arquivos.
+- O teste pulado, `test/folders.test.ts:73`, se desativa quando roda como root.
+- `npm run check:lockfile` passou: as 195 versões travadas têm pelo menos 3 dias.
 
-- **[PR #817](https://github.com/9fans/plan9port/pull/817) do plan9port**, o wstat no lib9p: aberto, sem revisão. Uma tarefa agendada confere a cada 4 horas.
-- **[PR #818](https://github.com/9fans/plan9port/pull/818) do plan9port**, o Tflush no 9pfuse: aberto, sem comentários. Nenhuma tarefa agendada o acompanha.
+### Contratos
 
-## Por fazer
+Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A`. Cada um tem uma forma em texto, que é a que os arquivos do enxame servem.
 
-- **Dataset de SFT:**
-  - só 8 pedidos foram rodados com modelo de verdade; faltam muitos pedidos variados, cada um rodado várias vezes;
-  - os traces com modelo de verdade vieram da API de teste da NVIDIA, que limita o uso a teste e avaliação internos (veja Licenças, na seção Traces do README); um dataset para produção precisa de traces gerados com uma assinatura paga ou com os pesos abertos do GLM 5.3 Flash.
+- **`AgentId`** (`src/a2a.ts`): letras minúsculas, algarismos e hífens, até 32 caracteres. Não pode começar nem terminar com hífen.
+- **`AgentCard`** (`src/card.ts`): os mesmos campos do A2A, como uma entrada do ndb. O endereço de cada interface é uma dial string (`unix!/caminho`, `tcp!host!porta`); na forma JSON do A2A ele vira URL.
+- **`AgentMessage`** (`src/message.ts`): um post do quadro, com cabeçalhos como os de e-mail (`Seq`, `Date`, `From`, `To`, `Kind`, `Ref`, `Wake`), uma linha em branco e o texto. `entryToA2a` converte para a `Message` do A2A.
+- **`Task` e `Artifact`** (`src/a2a.ts`): por enquanto, só os tipos, os estados da tarefa e a conversão para JSON. O enxame ainda não serve tarefas como arquivos.
+
+### Manutenção
+
+- **Node 24:** `npm ci` e `npm run check` passaram no Node 24.24.0. Foi antes de restringir as trocas ao pi-coding-agent, o que não muda as versões instaladas: o lockfile é o mesmo.
+- **`npm audit`:** sem vulnerabilidades. As 3 que havia, todas em dependências de desenvolvimento, vinham do minimatch 11.0.9 e do semver 7.8.5, que o `@earendil-works/pi-coding-agent` 1.9.1 fixa. O `overrides` do `package.json` troca os dois só dentro dele, pelo minimatch 11.0.13 e pelo semver 7.8.6. Nenhum outro pacote usa os dois.
+- **Quando tirar as trocas:**
+  - minimatch: a `main` do pi já fixa o 11.0.13. A troca sai quando uma versão do pi trouxer isso e o swarmfs passar a usá-la.
+  - semver: a `main` do pi ainda fixa o 7.8.5, em `packages/coding-agent` e em `apps/p4`. A troca fica até o pi atualizar.
+- **Por que não um fork do pi-coding-agent:** ele fica dentro do monorepo `earendil-works/pi`, e o npm não instala um pacote de dentro de um monorepo direto do git. O fork teria de ser publicado no npm com outro nome e atualizado a cada versão do pi. Além disso, o swarmfs declara o pi-coding-agent como `peerDependency`: quem usa o swarmfs roda o pi que tem instalado, então o fork só mudaria o ambiente de desenvolvimento.
+- **Verificar depois se o pi já resolveu:** não foi aberta issue nem PR no pi. Para ver se a versão mais nova do pi-coding-agent já traz o minimatch 11.0.13 ou mais novo e o semver 7.8.6 ou mais novo:
+
+  ```sh
+  npm view @earendil-works/pi-coding-agent@latest version dependencies.minimatch dependencies.semver
+  ```
+
+  Em 18 de dezembro de 2026, a mais nova era a 1.10.0, ainda com minimatch 11.0.9 e semver 7.8.5. Quando uma versão trouxer as duas correções e tiver pelo menos 3 dias de publicada, por causa do `check:lockfile`, atualizar o pi-coding-agent do swarmfs para ela e tirar o `overrides`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
+
+## Fase 1
+
+A Fase 1 pede identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host. O que foi feito aplicou a filosofia do Plan 9 à extensão. Só a identidade persistente ficou incompleta.
+
+| Item                     | Estado                                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identidade persistente   | Em parte. Um cartão escrito à mão em `~/.pi/agent/ndb/local` vale para o membro de mesmo id em todas as execuções. Não há chave nem assinatura (o campo `signatures` do cartão) |
+| `AgentCard` local        | Feito: cada membro tem o seu em `agents/<id>/card`                                                                                                                              |
+| Agenda                   | Feita: `~/.pi/agent/ndb`, em `src/registry.ts`. No código, o nome é "registry"                                                                                                  |
+| Descoberta no mesmo host | Feita, de três formas: `/swarm agents`, `ndbquery` e o arquivo `cs` de cada execução                                                                                            |
+
+A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve a árvore, os formatos e a agenda.
+
+### O que veio do Plan 9
+
+- **Tudo é arquivo.** Cada execução serve o quadro, os cartões e o estado dos membros como uma árvore de arquivos, por 9P2000.
+  - O 9P foi escrito em TypeScript, sem dependências, em `src/ninep/`.
+  - O socket de linhas JSON saiu. Os membros usam os mesmos arquivos que um shell lê com o `9p` do plan9port.
+- **Texto.** Cartões e status são entradas do ndb (`src/ndb.ts`), e os posts são mensagens com cabeçalhos como os de e-mail.
+- **Arquivos de pedido, como o `/net/cs`.** No `board/post`, no `ctl` de cada membro e no `cs`, escreve-se o pedido e lê-se a resposta no mesmo arquivo aberto. Quando o pedido falha, a escrita falha com o erro.
+- **O nome de attach escolhe a árvore de um agente,** como o `tenant` do A2A: `9p -A worker-1` vê só o `card`, o `status` e o `ctl` dele.
+- **Nomes resolvidos pelo ndb e por um cs.**
+  - A agenda tem a mesma forma do banco de rede do Plan 9: a raiz `agents` lista `presence` (quem está no ar) e `local` (os cartões guardados).
+  - O `cs` traduz `a2a!<agente>` em `<endereço> <tenant>`, como o `cs` do Plan 9 traduz `net!host!serviço`.
+- **Endereços como dial strings:** `unix!/caminho` e `tcp!host!porta`.
+
+### Testes
+
+- 308 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
+
+### Ainda falta
+
+- **Tarefas e artefatos como arquivos** (`tasks/<id>/…`): os tipos existem, mas a árvore ainda não tem essas pastas.
+- **Descoberta entre hosts.**
+  - O servidor aceita `tcp!host!porta`, mas nenhuma execução escuta em TCP.
+  - Não há autenticação: o que protege a árvore é a permissão do socket Unix.
+  - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
+- **Montar a árvore com `9pfuse`:** não foi testado, porque este ambiente não tem FUSE.
+
+## Fases 2 a 5
+
+Não iniciadas.

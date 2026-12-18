@@ -1,0 +1,279 @@
+// A 9P2000 client: dial a server, attach, and use its files by path, as plan9port's 9p(1) does.
+// Requests carry their own tags, so several can be outstanding on one connection; aborting a
+// request sends Tflush for it.
+import { createConnection, type Socket } from "node:net";
+import { parseDial } from "./dial.ts";
+import {
+	type Dir,
+	type Fcall,
+	type FcallOf,
+	type FcallType,
+	frameSize,
+	IOHDRSZ,
+	MAXWELEM,
+	NOFID,
+	NOTAG,
+	ORDWR,
+	OREAD,
+	OTRUNC,
+	OWRITE,
+	pack,
+	type Qid,
+	unpack,
+	unpackDirs,
+	VERSION,
+} from "./fcall.ts";
+
+type Request = Fcall extends infer F ? (F extends { tag: number } ? Omit<F, "tag"> : never) : never;
+
+interface Waiter {
+	res: (f: Fcall) => void;
+	rej: (e: Error) => void;
+}
+
+export class Client {
+	private buf: Buffer = Buffer.alloc(0);
+	private waiters = new Map<number, Waiter>();
+	/** Tags of flushed requests, held until their Rflush frees them. */
+	private held = new Set<number>();
+	private lastTag = 0;
+	private lastFid = 0;
+	private closed: Error | undefined;
+	private hangups = new Set<() => void>();
+	msize = 8192 + IOHDRSZ;
+	/** The fid of the attached root. */
+	readonly root = 0;
+
+	private constructor(private sock: Socket) {
+		sock.on("data", (chunk: Buffer) => this.input(chunk));
+		sock.on("error", (err) => this.shut(err));
+		sock.on("close", () => this.shut(new Error("9P connection closed")));
+	}
+
+	/** Connect to `dial` (unix!/path or tcp!host!port) and attach as `uname` to the tree `aname`. */
+	static async dial(dial: string, opts: { uname: string; aname?: string; msize?: number }): Promise<Client> {
+		const where = parseDial(dial);
+		const sock = await new Promise<Socket>((res, rej) => {
+			const s = "path" in where ? createConnection(where.path) : createConnection(where.port, where.host);
+			s.once("connect", () => res(s));
+			s.once("error", rej);
+		});
+		const c = new Client(sock);
+		try {
+			const v = await c.rpc({ type: "Tversion", msize: opts.msize ?? 256 * 1024, version: VERSION }, "Rversion", {
+				tag: NOTAG,
+			});
+			if (v.version !== VERSION) throw new Error(`server speaks ${v.version}, not ${VERSION}`);
+			c.msize = v.msize;
+			await c.rpc({ type: "Tattach", fid: c.root, afid: NOFID, uname: opts.uname, aname: opts.aname ?? "" }, "Rattach");
+		} catch (err) {
+			c.close();
+			throw err;
+		}
+		return c;
+	}
+
+	get iounit(): number {
+		return this.msize - IOHDRSZ;
+	}
+
+	private input(chunk: Buffer): void {
+		this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+		for (;;) {
+			const size = frameSize(this.buf);
+			if (size === undefined || this.buf.length < size) return;
+			let f: Fcall;
+			try {
+				f = unpack(Buffer.from(this.buf.subarray(0, size)));
+			} catch (err) {
+				this.sock.destroy();
+				this.shut(err instanceof Error ? err : new Error(String(err)));
+				return;
+			}
+			this.buf = this.buf.subarray(size);
+			const w = this.waiters.get(f.tag);
+			this.waiters.delete(f.tag);
+			w?.res(f);
+		}
+	}
+
+	/** Call `fn` once when the connection is gone. */
+	onHangup(fn: () => void): void {
+		if (this.closed) fn();
+		else this.hangups.add(fn);
+	}
+
+	private shut(err: Error): void {
+		if (!this.closed) {
+			this.closed = err;
+			for (const fn of this.hangups) fn();
+			this.hangups.clear();
+		}
+		for (const w of this.waiters.values()) w.rej(this.closed);
+		this.waiters.clear();
+	}
+
+	private tag(): number {
+		for (let i = 0; i < 0xffff; i++) {
+			this.lastTag = (this.lastTag + 1) % 0xffff;
+			if (!this.waiters.has(this.lastTag) && !this.held.has(this.lastTag)) return this.lastTag;
+		}
+		throw new Error("no free 9P tag");
+	}
+
+	/** A fresh fid number. */
+	fid(): number {
+		this.lastFid = (this.lastFid + 1) % NOFID || 1;
+		return this.lastFid;
+	}
+
+	/** Send `req` and wait for its answer of type `want`; an Rerror is thrown as its message. */
+	async rpc<T extends FcallType>(
+		req: Request,
+		want: T,
+		opts: { signal?: AbortSignal; tag?: number } = {},
+	): Promise<FcallOf<T>> {
+		if (this.closed) throw this.closed;
+		const { signal } = opts;
+		if (signal?.aborted) throw new Error("interrupted");
+		const tag = opts.tag ?? this.tag();
+		const reply = await new Promise<Fcall>((res, rej) => {
+			this.waiters.set(tag, { res, rej });
+			const onAbort = () => {
+				if (!this.waiters.has(tag)) return;
+				this.waiters.delete(tag);
+				this.held.add(tag);
+				rej(new Error("interrupted"));
+				this.rpc({ type: "Tflush", oldtag: tag }, "Rflush")
+					.catch(() => {})
+					.finally(() => this.held.delete(tag));
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+			this.sock.write(pack({ ...req, tag } as Fcall));
+		});
+		if (reply.type === "Rerror") throw new Error(reply.ename);
+		if (reply.type !== want) throw new Error(`9P: wanted ${want}, got ${reply.type}`);
+		return reply as FcallOf<T>;
+	}
+
+	/** A new fid for `path` (slash-separated, from the root). */
+	async walk(path: string): Promise<number> {
+		const names = path.split("/").filter(Boolean);
+		const fid = this.fid();
+		let from = this.root;
+		let done = 0;
+		do {
+			const part = names.slice(done, done + MAXWELEM);
+			const r = await this.rpc({ type: "Twalk", fid: from, newfid: fid, wname: part }, "Rwalk");
+			if (r.wqid.length < part.length) {
+				if (from === fid) await this.clunk(fid);
+				throw new Error(`${path}: file does not exist`);
+			}
+			done += part.length;
+			from = fid;
+		} while (done < names.length);
+		return fid;
+	}
+
+	async open(fid: number, mode: number): Promise<{ qid: Qid; iounit: number }> {
+		const r = await this.rpc({ type: "Topen", fid, mode }, "Ropen");
+		return { qid: r.qid, iounit: r.iounit || this.iounit };
+	}
+
+	async read(fid: number, offset: number, count = this.iounit, signal?: AbortSignal): Promise<Uint8Array> {
+		const r = await this.rpc(
+			{ type: "Tread", fid, offset: BigInt(offset), count: Math.min(count, this.iounit) },
+			"Rread",
+			signal ? { signal } : {},
+		);
+		return r.data;
+	}
+
+	async write(fid: number, offset: number, data: Uint8Array): Promise<number> {
+		return (await this.rpc({ type: "Twrite", fid, offset: BigInt(offset), data }, "Rwrite")).count;
+	}
+
+	async clunk(fid: number): Promise<void> {
+		await this.rpc({ type: "Tclunk", fid }, "Rclunk");
+	}
+
+	/** Open `path`, run `fn` on the open fid, and clunk it whatever happens. */
+	async withOpen<T>(path: string, mode: number, fn: (fid: number) => Promise<T>): Promise<T> {
+		const fid = await this.walk(path);
+		try {
+			await this.open(fid, mode);
+			return await fn(fid);
+		} finally {
+			await this.clunk(fid).catch(() => {});
+		}
+	}
+
+	private async drain(fid: number, signal?: AbortSignal): Promise<Buffer> {
+		const parts: Uint8Array[] = [];
+		for (let off = 0; ; ) {
+			const b = await this.read(fid, off, this.iounit, signal);
+			if (!b.length) return Buffer.concat(parts);
+			parts.push(b);
+			off += b.length;
+		}
+	}
+
+	/** The whole file, read until end of file. */
+	async readFile(path: string, signal?: AbortSignal): Promise<Buffer> {
+		return this.withOpen(path, OREAD, (fid) => this.drain(fid, signal));
+	}
+
+	async readText(path: string, signal?: AbortSignal): Promise<string> {
+		return (await this.readFile(path, signal)).toString("utf8");
+	}
+
+	/** Write `data` to `path` from its start, in as many writes as it takes. */
+	async writeFile(path: string, data: string | Uint8Array): Promise<void> {
+		const b = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+		await this.withOpen(path, OWRITE | OTRUNC, async (fid) => {
+			for (let off = 0; off < b.length || off === 0; ) {
+				const n = await this.write(fid, off, b.subarray(off, off + this.iounit));
+				if (!b.length) break;
+				off += n;
+			}
+		});
+	}
+
+	/** Write one request to `path` and read the whole answer on the same fid, as /net/cs is asked. */
+	async ask(path: string, request: string): Promise<string> {
+		const b = Buffer.from(request, "utf8");
+		if (b.length > this.iounit) throw new Error(`${path}: request of ${b.length} bytes is over ${this.iounit}`);
+		return this.withOpen(path, ORDWR, async (fid) => {
+			await this.write(fid, 0, b);
+			return (await this.drain(fid)).toString("utf8");
+		});
+	}
+
+	async stat(path: string): Promise<Dir> {
+		const fid = await this.walk(path);
+		try {
+			const [d] = unpackDirs((await this.rpc({ type: "Tstat", fid }, "Rstat")).stat);
+			if (!d) throw new Error(`${path}: bad stat`);
+			return d;
+		} finally {
+			await this.clunk(fid).catch(() => {});
+		}
+	}
+
+	async readdir(path: string): Promise<Dir[]> {
+		return this.withOpen(path, OREAD, async (fid) => {
+			const out: Dir[] = [];
+			for (let off = 0; ; ) {
+				const b = await this.read(fid, off);
+				if (!b.length) return out;
+				out.push(...unpackDirs(b));
+				off += b.length;
+			}
+		});
+	}
+
+	close(): void {
+		this.sock.destroy();
+		this.shut(new Error("9P connection closed"));
+	}
+}
