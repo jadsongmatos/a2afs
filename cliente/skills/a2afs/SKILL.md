@@ -11,7 +11,7 @@ Cada receita é um comando só do bash. Use-a inteira, sem quebrá-la em passos:
 
 ## A quem mandar
 
-Mande o pedido ao coordenador, em `/n/agents/coordenador`, a menos que o pedido cite outro agente. O coordenador escolhe os agentes pelos tipos que eles aceitam: manda cada parte a quem sabe fazê-la, ou a tarefa inteira a um agente só, e devolve o que eles produzem. Mande direto a outro agente só quando o pedido disser qual. Cada agente trabalha com um arquivo por tarefa, então vários arquivos do mesmo tipo vão em tarefas separadas, uma por arquivo.
+Mande o pedido ao coordenador, em `/n/agents/coordenador`, a menos que o pedido cite outro agente pelo nome. Isso vale também para um pedido "aos agentes", no plural: não mande uma tarefa a cada agente, porque quem escolhe os agentes é o coordenador, pelos tipos que eles aceitam. Ele manda cada parte a quem sabe fazê-la, ou a tarefa inteira a um agente só, e devolve o que eles produzem. Mande direto a outro agente só quando o pedido disser qual. Cada agente trabalha com um arquivo por tarefa, então vários arquivos do mesmo tipo vão em tarefas separadas, uma por arquivo.
 
 ## Descobrir o agente
 
