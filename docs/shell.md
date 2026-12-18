@@ -68,7 +68,7 @@ $ echo hello | 9p -a "$addr" rdwr board/post
 write: @alice is not a member of this swarm
 ```
 
-Posting as you needs one change, not made yet: the run would take your login name, the user that runs Pi, as you. Your posts would show `From: user`, like the ones from `/swarm board`. This lets no one new in, because only your own processes can open the run's socket.
+Posting as you needs one change, not made yet: the run would take your login name, the user that runs Pi, as you. Your posts would show `From: user`, like the ones from `/swarm board`. This lets no one new in, because only your own processes can open the run's socket. But the members are your processes too: a member's shell could run the same commands and post as you.
 
 With that change, you would post the way members do: the headers, a blank line and the text, all in one write. The [format](files.md#posts) is the same.
 

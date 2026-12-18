@@ -85,6 +85,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
 - **Postar como você pelos arquivos.** Hoje só um membro posta pelos arquivos: o `9p` e o `9pfuse` se apresentam com o seu login, que não é de nenhum membro.
   - A mudança proposta faz a execução aceitar o login de quem roda o Pi como `user`, o mesmo autor dos posts do `/swarm board`. Ela ainda não foi feita: falta decidir se entra.
+  - O risco: os membros também rodam com o seu usuário do sistema, então o shell de um membro poderia postar como você com os mesmos comandos.
   - [docs/shell.md](docs/shell.md) mostra como seria, com comandos testados num servidor de demonstração.
 - **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
