@@ -20,9 +20,8 @@ Each `## name` heading starts a section. Text before the first heading is a comm
 
 | Section                                                      | Used for                                                                                                              |
 | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `team`                                                       | Every member's prompt: who it is, the team, its workspace, the shared branch, and how the team works                  |
+| `team`                                                       | Every member's prompt: who it is, its brief, the team, its workspace, the shared branch, and how each role works      |
 | `board`                                                      | Every member's prompt: how to use the board tools                                                                     |
-| `role: coordinator`, `role: worker`, `role: verifier`        | The role's part of the prompt. The coordinator gets its prompt when the swarm starts                                  |
 | `wake`                                                       | Sent with the post numbers each time a post wakes a member                                                            |
 | `wake: coordinator`                                          | Sent after the board posts that wake the coordinator: the finish rule (`{{finish}}`) and what to do next              |
 | `keep-going`                                                 | Sent to the coordinator when every member is parked and time is left (policy `keepGoing`)                             |
@@ -32,7 +31,7 @@ Each `## name` heading starts a section. Text before the first heading is a comm
 
 Outside a git repository, members work in subfolders of their own, with no branches. Keeping each member to its folder is a guardrail against model mistakes, not a sandbox: write and edit calls outside the member's folder and its scratch folder (`$TMPDIR`) are refused, and so are bash commands that `cd` or write outside them, as far as the command's own words show (a script or program bash runs is not checked), and a path changed between the check and the write is not caught. In a git repository, each member's git is also pinned to its own worktree (`GIT_DIR` and `GIT_WORK_TREE`; a `git` wrapper first on the member's `PATH` lifts the pin inside a submodule or other repository nested in its worktree or scratch folder). Git commands that put a member's checkout on any branch but its own, create, reset or delete the team branch, a teammate's branch or one outside `swarm/<run-id>/`, push anything but a fast-forward to the team branch, write the shared config (`git config`, remotes, upstreams, submodule init), use the stash or change worktrees are refused. The verifier's checkout stays detached: each time it is woken, or swarm_wait hands it new posts within a turn, the controller moves it to the team branch's latest commit and says which commit that is. At the end of a run, a change to your own checkout (its branch, commit, files, index or config, or other local branches and tags) is reported on the board. There, a section's `(no git)` variant, such as `## team (no git)`, replaces the section; the bundled file has one for each section that mentions branches or commits. A project that overrides a section for git repositories can override its variant the same way.
 
-A member's prompt is `team`, `board` and its `role:` section, in that order, appended to Pi's system prompt. Tool sections apply to members' tools; the coordinator's tools keep their built-in text.
+A member's prompt is `team` and `board`, in that order, appended to Pi's system prompt. Who the member is comes from its SOUL.md (see [Agents](#agents-soulmd-and-memorymd)). The coordinator's prompt, sent when the swarm starts, is the same two sections followed by its finish rule (`{{finish}}`). A `## role: <role>` section, which earlier versions had, is refused with a note on where its text goes now: the role's duty into a SOUL.md, and what the run needs from that role into `team`. Tool sections apply to members' tools; the coordinator's tools keep their built-in text.
 
 Placeholders, written `{{name}}`:
 
@@ -48,6 +47,21 @@ Placeholders, written `{{name}}`:
 | `finish`                             | The coordinator's rule for `swarm_finish` (see below)                                                                         |
 | `finish_now`                         | What the coordinator does on a sign-off: finish now, or in a timed run not yet (see below)                                    |
 | `specs`                              | Who adjusts a refused request: the members whose card lists the skill `spec` (by default the coordinator), else whoever asked |
+
+## Agents: SOUL.md and memory.md
+
+SWARM.md is the run's script. Who each agent is lives apart from it, in a folder of the agent's own on your host, `~/.pi/agent/agents/<id>/` (under `$PI_CODING_AGENT_DIR` when it is set). A member id names an agent, so the same id brings the same agent back in any project.
+
+| File        | Holds                                                                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SOUL.md`   | Who the agent is and what its duty is, in any team and any project. Without one, or with an empty one, the agent has its role's default ([src/souls](../src/souls)) |
+| `memory.md` | The notes the agent kept, one a line (`- <date>: <note>`), added with its `remember` tool                                                                           |
+
+- Each agent's own process loads both when it starts and adds them to its system prompt, each as a section of its own, next to the project's instructions. A SOUL.md of your own replaces the role's default whole, so it should say the duty too. memory.md goes in whole up to 16 KiB, and past that its newest notes; a note is at most 1000 characters. A note kept during a run is in the prompt from the next run on.
+- The project's instructions are its AGENTS.md files, the same for every agent. Members read only AGENTS.md, never a CLAUDE.md.
+- The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt, and its `remember` tool is active, while a swarm runs.
+- Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. While a swarm runs, the coordinator is held to the same for the members' folders and sessions. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script that bash runs is not checked.
+- An id with no folder yet is a new agent. The plan's Start choice names the new agents it makes, and their folders, each with an empty memory.md, are made only when you choose Start. The monitor is not an agent and has no folder.
 
 ## Settings
 

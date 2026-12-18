@@ -6,6 +6,7 @@ import { CombinedAutocompleteProvider, Editor, type SlashCommand, type TUI } fro
 import { describe, expect, it } from "vitest";
 import { memberCard } from "../src/card.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
+import { makeHome } from "../src/home.ts";
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
 import { Registry } from "../src/registry.ts";
 import { FixtureSource } from "../src/source.ts";
@@ -286,7 +287,13 @@ describe("extension wiring", () => {
 		expect([...f.commands.keys()]).toEqual(["swarm"]);
 		expect([...f.shortcuts.keys()].sort()).toEqual(["alt+s", "alt+t", "alt+w"]);
 		expect(f.renderers).toEqual(new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents"]));
-		expect([...f.tools.keys()].sort()).toEqual(["post_message", "read_board", "swarm_finish", "swarm_plan"]);
+		expect([...f.tools.keys()].sort()).toEqual([
+			"post_message",
+			"read_board",
+			"remember",
+			"swarm_finish",
+			"swarm_plan",
+		]);
 		expect(f.active()).toEqual(["read", "bash"]);
 	});
 
@@ -370,6 +377,26 @@ describe("extension wiring", () => {
 			await swarm("agents a b c");
 			expect(f.notes.at(-1)).toContain("Usage: /swarm agents [<attr>=<value>]");
 			await registry.unregister("run-1");
+		} finally {
+			if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = saved;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("Start names the agents the plan makes: those with no folder of their own yet", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "swarm-new-agents-"));
+		const saved = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = dir;
+		try {
+			makeHome("verifier", { PI_CODING_AGENT_DIR: dir });
+			const f = fakePi();
+			await f.swarmPlan();
+			const made = /, makes (?:a new agent|\d+ new agents) \(([^)]*)\)$/.exec(f.selects[0]![0]!)?.[1]?.split(", ");
+			expect(made).toContain("@coordinator");
+			expect(made?.some((a) => a.startsWith("@worker"))).toBe(true);
+			expect(made).not.toContain("@verifier");
+			expect(made).not.toContain("@monitor");
 		} finally {
 			if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = saved;

@@ -123,12 +123,19 @@ export function planLines(
 	return lines.map((l) => clip(l, width));
 }
 
-export function startChoices(plan: SwarmPlan): string[] {
+/**
+ * The plan dialog's choices; the first, Start, is the user's go-ahead. `newAgents` are the plan's
+ * agents that do not exist on this host yet: Start makes them (home.ts), so it names them.
+ */
+export function startChoices(plan: SwarmPlan, newAgents: readonly string[] = []): string[] {
 	const spawned = plan.members.filter((m) => m.role === "worker" || m.role === "verifier").length;
 	const worktrees = plan.members.filter((m) => m.workspace.kind === "worktree").length;
 	const shared = plan.members.some((m) => m.workspace.kind === "shared");
+	const agents = newAgents.length
+		? `, makes ${newAgents.length === 1 ? "a new agent" : `${newAgents.length} new agents`} (${newAgents.map((id) => `@${id}`).join(", ")})`
+		: "";
 	return [
-		`Start  · spawns ${spawned} Pi members (pi --mode rpc) on ${fullModelId(plan.model)}${worktrees ? `, creates ${worktrees} worktrees` : ""}`,
+		`Start  · spawns ${spawned} Pi members (pi --mode rpc) on ${fullModelId(plan.model)}${worktrees ? `, creates ${worktrees} worktrees` : ""}${agents}`,
 		"Edit a brief",
 		// Without git there are no worktrees to switch from; without a commit, no checkout to share.
 		...(plan.noGit || plan.snapshot

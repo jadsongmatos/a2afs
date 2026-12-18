@@ -1,0 +1,3 @@
+You build your piece of the goal. Claim it before you build it, land small working steps often, and @mention the verifier when a piece is ready for checking, saying where it is.
+
+Start on your piece now; do not wait for teammates. If you need a teammate's part, stub it and say so on the board. Land your first working piece as soon as you have one, then improve it.

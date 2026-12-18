@@ -3,7 +3,7 @@
 // controller spawns the members. `/swarm demo <scene>` drives the same screens from fixtures.
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
-import { basename, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
@@ -20,9 +20,21 @@ import { Type } from "typebox";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
-import { parseBash } from "./guard.ts";
-import { formatEntry, formatPage, postedText } from "./member.ts";
+import { othersRefusal, parseBash } from "./guard.ts";
+import {
+	hasHome,
+	loadMemory,
+	loadSoul,
+	type Memory,
+	memorySection,
+	othersFiles,
+	remember,
+	type Soul,
+	soulSection,
+} from "./home.ts";
+import { formatEntry, formatPage, postedText, REMEMBER } from "./member.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
+import { toolPath } from "./paths.ts";
 import {
 	buildPlan,
 	hostedModelFrom,
@@ -56,7 +68,9 @@ import { TriageView } from "./ui/triage.ts";
 
 const WIDGET = "swarm-tray";
 const STATUS = "swarm";
-const COORDINATOR_TOOLS = ["post_message", "read_board", "swarm_finish"];
+const COORDINATOR_TOOLS = ["post_message", "read_board", "swarm_finish", "remember"];
+/** Pi's tools that take a file or folder in `path`. */
+const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
 export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
@@ -131,7 +145,7 @@ export interface LiveSwarm extends SwarmSource {
 	recent(id: MemberId): string[];
 	setCoordinatorBusy(busy: boolean): void;
 	recordCoordinatorUsage(delta: Usage): void;
-	/** The coordinator's SWARM.md prompt (team, board, role: coordinator). */
+	/** The coordinator's SWARM.md prompt (team and board). Its soul comes in a section of its own. */
 	coordinatorPrompt?(): string;
 	/** SWARM.md's `wake: coordinator` (the finish rule and the next action), sent with its board posts. */
 	coordinatorWake?(): string;
@@ -296,6 +310,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		let policy: SwarmPolicy = { ...DEFAULT_POLICY };
 		const fixture = new FixtureSource();
 		let live: LiveSwarm | undefined;
+		/**
+		 * The coordinator's own SOUL.md (or its role's default) and memory.md (home.ts), read once when
+		 * a swarm starts: in the system prompt of this session while the swarm runs, and no longer after.
+		 */
+		let coordinatorSelf: { soul?: Soul; memory?: Memory } | undefined;
 		const startedCards = new Set<string>();
 		let trayHidden = false;
 		let trayTui: TUI | undefined;
@@ -406,10 +425,25 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// their whole batch sequential: the calls after the one that ended the turn are refused at once.
 		// While a swarm runs, a bash command that sleeps is a wait for members' posts: it is refused, and
 		// counts toward the turn's waits.
-		pi.on("tool_call", (event) => {
+		pi.on("tool_call", (event, ctx) => {
 			if (turnEnd) return { block: true, reason: `${TURN_OVER} ${turnEnd}`, terminate: true };
 			const command = event.toolName === "bash" ? (event.input as { command?: unknown }).command : undefined;
-			if (typeof command !== "string" || !isSleep(command) || !running()) return undefined;
+			// While a swarm runs, the coordinator does not read the members' own files (home.ts).
+			const swarm = running();
+			if (swarm) {
+				const others = othersFiles("coordinator", {
+					sessions: { root: join(ctx.cwd, swarm.snapshot().plan.boardPath, "sessions") },
+				});
+				const path = (event.input as { path?: unknown }).path;
+				const why =
+					typeof command === "string"
+						? othersRefusal(command, ctx.cwd, others)
+						: PATH_TOOLS.has(event.toolName) && typeof path === "string"
+							? others(toolPath(path, ctx.cwd))
+							: undefined;
+				if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
+			}
+			if (typeof command !== "string" || !isSleep(command) || !swarm) return undefined;
 			const w = waited("Not run: sleeping does not bring members' posts sooner.");
 			return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
 		});
@@ -577,7 +611,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			for (;;) {
 				const cardId = `${plan.id}-${randomUUID().slice(0, 8)}`;
 				show(plan, cardId);
-				const choices = startChoices(plan);
+				// Agents the plan names that do not exist yet: Start makes them, so the user confirms them.
+				const choices = startChoices(
+					plan,
+					plan.members.filter((m) => m.role !== "monitor" && !hasHome(m.id)).map((m) => m.id),
+				);
 				const choice = await ctx.ui.select(`Start swarm ${plan.id}?`, choices, { blockedKind: "permission" });
 				if (choice === choices[0]) return { plan, cardId };
 				if (choice === choices[1]) {
@@ -696,6 +734,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			swarm.setCoordinatorBusy(coordinatorActive);
 			swarm.recordCoordinatorUsage(turnUsage);
 			await swarm.start();
+			try {
+				coordinatorSelf = { soul: loadSoul("coordinator", "coordinator"), memory: loadMemory("coordinator") };
+			} catch {
+				coordinatorSelf = undefined;
+			}
 			startedCards.add(cardId);
 			pi.setActiveTools([...new Set([...pi.getActiveTools(), ...COORDINATOR_TOOLS])]);
 			trayHidden = false;
@@ -704,8 +747,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const snap = swarm.snapshot();
 			const briefs = snap.posts.filter((p) => p.kind === "brief").map((p) => p.seq);
 			const prompt = swarm.coordinatorPrompt?.() ?? "";
-			// One finish rule, from the controller: SWARM.md's {{finish}}, or stated here when a custom
-			// coordinator section leaves it out.
+			// One finish rule, from the controller: the coordinator's prompt ends with it, or it is stated
+			// here when a controller's prompt leaves it out.
 			const rule = swarm.finishRule?.() ?? "Call swarm_finish once @verifier has signed off.";
 			return [
 				...(prompt ? [prompt, "\n\n"] : []),
@@ -732,7 +775,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				goal: Type.String({ description: "The goal, in one or two sentences" }),
 				members: Type.Array(
 					Type.Object({
-						id: Type.String({ description: "e.g. worker-1, verifier" }),
+						id: Type.String({
+							description:
+								"e.g. worker-1, verifier. An id is an agent: one that exists keeps its SOUL.md and memory.md from run to run, and a new id makes a new agent, which the user confirms by starting the plan",
+						}),
 						role: Type.Union([Type.Literal("worker"), Type.Literal("verifier")]),
 						brief: Type.String({
 							description:
@@ -858,6 +904,30 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					...(failed ? { isError: true } : {}),
 					...(after.endTurn ? { terminate: true } : {}),
 				};
+			},
+		});
+
+		pi.on("before_agent_start", (event) => {
+			if (!running() || !coordinatorSelf) return;
+			const { soul, memory } = coordinatorSelf;
+			const options = event.systemPromptOptions;
+			options.sections = {
+				...options.sections,
+				...(soul ? { soul: soulSection(soul) } : {}),
+				...(memory ? { memory: memorySection(memory) } : {}),
+			};
+		});
+
+		pi.registerTool({
+			name: "remember",
+			label: "Remember",
+			description: REMEMBER.description,
+			promptSnippet: REMEMBER.snippet,
+			defaultActive: false,
+			parameters: Type.Object({ note: Type.String({ description: REMEMBER.note }) }),
+			async execute(_id, params) {
+				const line = remember("coordinator", params.note);
+				return { content: [{ type: "text", text: `Kept in your memory.md: ${line}` }], details: {} };
 			},
 		});
 

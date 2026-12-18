@@ -9,6 +9,7 @@ import type { AgentCard } from "../a2a.ts";
 import { type BoardHandler, swarmFiles } from "../board/files.ts";
 import { LocalBoard } from "../board/store.ts";
 import { memberCard, writesSpecs } from "../card.ts";
+import { makeHome } from "../home.ts";
 import { formatEntry } from "../member.ts";
 import { Server } from "../ninep/server.ts";
 import type { SwarmPolicy } from "../policy.ts";
@@ -363,7 +364,7 @@ const names = (ids: MemberId[]): string => {
 const stuckNote = (text: string) =>
 	`${text}\n\nTell the user this in plain words, then end your turn. Do not call swarm tools again: the run is over.`;
 
-/** A member's appended system prompt, from the SWARM.md team, board and role sections. */
+/** A member's appended system prompt, from the SWARM.md team and board sections. */
 export function memberPrompt(
 	plan: SwarmPlan,
 	m: PlanMember,
@@ -372,7 +373,7 @@ export function memberPrompt(
 	branch: string,
 	noGit = false,
 ): string {
-	return memberSystemPrompt(noGit ? withoutGit(prompts) : prompts, m.role, promptVars(plan, m, cwd, branch, noGit));
+	return memberSystemPrompt(noGit ? withoutGit(prompts) : prompts, promptVars(plan, m, cwd, branch, noGit));
 }
 
 /** The user name the run's files show as their owner. */
@@ -773,6 +774,9 @@ export class SwarmController implements SwarmSource {
 		if (this.noGit) this.prompts = withoutGit(this.prompts);
 		if (root && this.commit) await git(root, "branch", this.branch, this.commit);
 		if (this.opts.policy.timeLimitMinutes) this.deadline = this.mono() + this.opts.policy.timeLimitMinutes * 60_000;
+		// Each agent of the plan gets its own folder (home.ts) if it has none: the user started the
+		// plan that names it. The controller never reads what is in them.
+		for (const m of plan.members) if (m.role !== "monitor") makeHome(m.id, { ...process.env, ...this.opts.env });
 		// Keep run files (board, sessions, worktrees) out of the user's git status.
 		const ignore = join(this.opts.cwd, ".pi", "swarms", ".gitignore");
 		if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
@@ -990,7 +994,7 @@ export class SwarmController implements SwarmSource {
 			m.sessionDir,
 			"--append-system-prompt",
 			// {{finish}} is the run's live rule, timed or not, in every section the controller renders.
-			memberSystemPrompt(this.prompts, m.plan.role, {
+			memberSystemPrompt(this.prompts, {
 				...promptVars(plan, m.plan, m.cwd, this.branch, this.noGit, this.root, this.specWriters()),
 				...this.finishVars(),
 			}),
@@ -1009,6 +1013,9 @@ export class SwarmController implements SwarmSource {
 				...this.opts.env,
 				SWARMFS_ADDR: addr,
 				SWARMFS_MEMBER: m.plan.id,
+				// Its default soul is its role's; its session is its own, and its teammates' are private.
+				SWARMFS_ROLE: m.plan.role,
+				SWARMFS_SESSION: m.sessionDir,
 				SWARMFS_TOOLS: join(this.runDir, "tools.json"),
 				// A private temp folder: the member may write there and nowhere else outside its workspace.
 				SWARMFS_SCRATCH: scratch,
@@ -1220,9 +1227,12 @@ export class SwarmController implements SwarmSource {
 		return { ...vars, ...this.finishVars() };
 	}
 
-	/** The coordinator's prompt from SWARM.md (team, board, role: coordinator), for the user's session. */
+	/**
+	 * The coordinator's prompt for the user's session: SWARM.md's team and board, then the run's finish
+	 * rule ({{finish}}), which no longer has a role section to ride in. Its soul comes apart.
+	 */
 	coordinatorPrompt(): string {
-		return memberSystemPrompt(this.prompts, "coordinator", this.coordinatorVars());
+		return [memberSystemPrompt(this.prompts, this.coordinatorVars()), this.finishRule()].filter(Boolean).join("\n\n");
 	}
 
 	/**

@@ -149,6 +149,35 @@ Em 18 de dezembro de 2026, uma execução com o GLM 5.3 Flash, pela API da NVIDI
 - Os dois erros registrados foram `ECONNRESET` da API da NVIDIA, não do swarmfs.
 - A próxima execução usa uma tarefa do SmallMath, do projeto smolswarm, corrigida pelo avaliador da própria tarefa.
 
+## Agentes: SOUL.md e memory.md
+
+Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O SWARM.md ficou só com o roteiro da execução: equipe, quadro, acordar, avisos de tempo e ferramentas.
+
+- **SOUL.md**: quem o agente é e qual é o seu dever, em qualquer equipe e qualquer projeto. Entra no prompt de sistema junto com o do Pi.
+  - Sem um SOUL.md próprio, o agente usa o padrão do papel, em `src/souls/<papel>.md`. O padrão tem o texto das antigas seções `role:` do SWARM.md, sem nada de git nem de pastas.
+  - Um SWARM.md de projeto com uma seção `## role:` é recusado, com uma mensagem que diz para onde o texto vai agora.
+- **memory.md**: as notas do agente, uma por linha, com a data. Só o próprio agente escreve, quando quiser, com a ferramenta `remember`. O swarmfs carrega o arquivo no início, numa seção separada do SOUL.md.
+- **AGENTS.md**: as instruções do projeto, iguais para todos os agentes.
+- **Só o próprio agente** lê e muda a sua pasta.
+  - As ferramentas de arquivo e os comandos de bash que citam a pasta de outro agente são recusados.
+  - Também são recusadas as sessões dos colegas, porque o Pi guarda nelas o prompt de sistema, com o SOUL.md e o memory.md. Para os membros, também as sessões do Pi, onde está a do coordenador.
+  - O coordenador segue a mesma regra enquanto uma execução roda.
+- **Agente novo só com a sua confirmação**: um id sem pasta é um agente novo. O coordenador pode sugerir agentes novos no plano, e a opção Start diz quais o plano cria. As pastas só são feitas depois que você escolhe Start.
+
+Escolhas pequenas de implementação, que dá para mudar:
+
+- O SOUL.md padrão não é copiado para a pasta. Assim, uma melhora no padrão chega a todos os agentes que não têm um próprio.
+- O memory.md entra inteiro no prompt até 16 KiB; passando disso, entram as notas mais novas. Cada nota tem no máximo 1000 caracteres.
+- O memory.md é lido uma vez, quando o processo do agente começa. Uma nota guardada durante a execução aparece a partir da execução seguinte.
+- O agente pode escrever na própria pasta, também pelo bash, então pode mudar o próprio SOUL.md.
+- O SOUL.md e o memory.md do coordenador entram no prompt da sua sessão só enquanto uma execução roda, e o `remember` dele só fica ativo nesse tempo.
+- O monitor não é um agente e não tem pasta.
+
+Limites:
+
+- É uma proteção contra erros do modelo, não um isolamento: todos os agentes rodam com o seu usuário Unix. Um comando que procura numa pasta acima (`grep -r ~/.pi`) e um script que o bash roda não são verificados.
+- Ainda não dá para criar um agente no meio de uma execução.
+
 ## Fases 2 a 5
 
 Não iniciadas.

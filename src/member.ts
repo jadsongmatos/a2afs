@@ -4,16 +4,27 @@
 // parks the member).
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { BoardFiles } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
+import {
+	homeOf,
+	loadMemory,
+	loadSoul,
+	type Memory,
+	memorySection,
+	othersFiles,
+	remember,
+	type Soul,
+	soulSection,
+} from "./home.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
-import type { BoardEntry } from "./types.ts";
+import type { BoardEntry, MemberRole } from "./types.ts";
 
 export { landsAt, toolPath };
 
@@ -21,6 +32,10 @@ export const ENV = {
 	/** The dial string of the run's file server (unix!/path). */
 	addr: "SWARMFS_ADDR",
 	member: "SWARMFS_MEMBER",
+	/** The member's role, for its default soul when it has no SOUL.md of its own. */
+	role: "SWARMFS_ROLE",
+	/** The member's own Pi session folder; its teammates' are next to it. */
+	session: "SWARMFS_SESSION",
 	/** JSON file of SWARM.md tool texts, written by the controller. */
 	tools: "SWARMFS_TOOLS",
 	/** The member's private scratch folder, the one place besides its workspace it may write. */
@@ -98,18 +113,31 @@ const withNote = (t: string, note?: string) => (note ? `${t}\n\n${note}` : t);
  * changed between this check and the write is not caught. It is a guardrail against model
  * mistakes, not a sandbox.
  */
-export function outsideWorkspace(path: string, cwd: string, scratch?: string): string | undefined {
+export function outsideWorkspace(path: string, cwd: string, scratch?: string, home?: string): string | undefined {
 	const target = landsAt(toolPath(path, cwd));
-	const roots = [cwd, ...(scratch ? [scratch] : [])].map((r) => landsAt(r) ?? r);
+	const roots = [cwd, ...(scratch ? [scratch] : []), ...(home ? [home] : [])].map((r) => landsAt(r) ?? r);
 	if (target && roots.some((r) => inside(r, target))) {
 		const st = lstatSync(target, { throwIfNoEntry: false });
 		if (st?.isFile() && st.nlink > 1)
 			return `${path} has other hard links, so writing it would change files outside your workspace too. Write a new file instead.`;
 		return undefined;
 	}
-	const where = scratch ? `your workspace (${cwd}) or your scratch folder (${scratch})` : `your workspace (${cwd})`;
-	return `${path} is outside ${where}${target ? "" : ", or goes through a broken symbolic link"}. Write only there, and name files by their path relative to your workspace.`;
+	const where = [`your workspace (${cwd})`, ...(scratch ? [`your scratch folder (${scratch})`] : [])];
+	if (home) where.push(`your own folder (${home})`);
+	const list = where.length > 1 ? `${where.slice(0, -1).join(", ")} or ${where.at(-1)}` : where[0];
+	return `${path} is outside ${list}${target ? "" : ", or goes through a broken symbolic link"}. Write only there, and name files by their path relative to your workspace.`;
 }
+
+/** Pi's tools that take a file or folder in `path`. */
+const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
+
+/** The remember tool's description, for members and the coordinator. */
+export const REMEMBER = {
+	description:
+		"Keep a note in your memory.md, for your later runs: each run starts with your notes. Keep only what will help you later, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. Not this run's progress: post that on the board.",
+	snippet: "Keep a note in your memory.md for your later runs",
+	note: "One note, in a sentence or two",
+} as const;
 
 export default function memberExtension(pi: ExtensionAPI): void {
 	const addr = process.env[ENV.addr];
@@ -117,10 +145,33 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	if (!addr || !member) return;
 	const board = new BoardFiles(addr, member);
 	pi.on("session_shutdown", () => board.close());
-	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no CLAUDE.md.
+	// The member's own folder (home.ts): its SOUL.md, or its role's default, and its memory.md. Both
+	// are read once, when the member starts, so its system prompt stays the same all run: a note it
+	// keeps now is for its later runs. No other agent reads them, and this member reads no one else's.
+	const home = homeOf(member);
+	let soul: Soul | undefined;
+	let memory: Memory | undefined;
+	try {
+		soul = loadSoul(member, (process.env[ENV.role] || "worker") as MemberRole);
+		memory = loadMemory(member);
+	} catch {
+		// A role without a default soul, or a folder it cannot read: the member works without them.
+	}
+	const session = process.env[ENV.session];
+	const others = othersFiles(member, {
+		...(session ? { sessions: { root: dirname(session), own: session } } : {}),
+		piSessions: true,
+	});
+	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no
+	// CLAUDE.md. Its soul and memory come after them, each in a section of its own.
 	pi.on("before_agent_start", (event) => {
 		const options = event.systemPromptOptions;
 		options.contextFiles = onlyAgentsMd(options.contextFiles);
+		options.sections = {
+			...options.sections,
+			...(soul ? { soul: soulSection(soul) } : {}),
+			...(memory ? { memory: memorySection(memory) } : {}),
+		};
 	});
 	// Outside git, the verifier reports with each post its folder just before its last bash command
 	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in
@@ -142,14 +193,19 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				own: env[ENV.own] || undefined,
 				team: env[ENV.team] || undefined,
 				branches: env[ENV.branches]?.split(" ").filter(Boolean),
+				home,
+				others,
 			});
 			if (why) return { block: true, reason: why };
 			if (byFolder) snapshots.set(event.toolCallId, snapshot());
 			return undefined;
 		}
-		if (event.toolName !== "write" && event.toolName !== "edit") return;
 		const path = (event.input as { path?: unknown }).path;
-		const why = typeof path === "string" ? outsideWorkspace(path, process.cwd(), env[ENV.scratch]) : undefined;
+		if (typeof path !== "string" || !PATH_TOOLS.has(event.toolName)) return;
+		const theirs = others(toolPath(path, process.cwd()));
+		if (theirs) return { block: true, reason: `Refused: ${theirs}` };
+		if (event.toolName !== "write" && event.toolName !== "edit") return;
+		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home);
 		return why ? { block: true, reason: why } : undefined;
 	});
 	// The verifier, in any git workspace (a detached checkout of its own, a worktree on its own
@@ -219,6 +275,17 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				...(byFolder && ran ? { ran } : {}),
 			});
 			return { content: text(withNote(postedText(entry), note)), details: { seq: entry.seq } };
+		},
+	});
+
+	pi.registerTool({
+		name: "remember",
+		label: "Remember",
+		description: REMEMBER.description,
+		promptSnippet: REMEMBER.snippet,
+		parameters: Type.Object({ note: Type.String({ description: REMEMBER.note }) }),
+		async execute(_id, params) {
+			return { content: text(`Kept in your memory.md: ${remember(member, params.note)}`), details: {} };
 		},
 	});
 

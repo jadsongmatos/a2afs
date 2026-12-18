@@ -46,6 +46,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - Keeping members to their own folder is a guardrail, not a sandbox. File edits, `cd` and writes outside it, and git commands that would switch a checkout, move a teammate's branch or one outside the run, or change git's config or remotes are refused when Pi can see them in the command; a script or program run by bash is not confined. If your checkout changed during a run anyway, the board and the end-of-run message say what changed.
 - The verifier checks the work, and the coordinator ends the run with `swarm_finish` once the verifier has signed off.
 - A brief is a request, not an order: a member refuses one it would have to guess at, says what it lacks and recommends the fix, and whoever asked answers with a corrected request. Members read only the project's AGENTS.md files, never a CLAUDE.md.
+- Each member id is an agent on your host, with a folder of its own, `~/.pi/agent/agents/<id>/`. Its `SOUL.md` says who it is and what its duty is (without one, its role's default), and its `memory.md` holds the notes it kept with the `remember` tool. Only that agent reads them. When a plan names an agent your host does not have yet, its Start choice says so, and the folder is made only when you start it.
 - A monitor flags members that stall. Each run's board and files stay in `.pi/swarms/<run-id>/`.
 - While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and a shell can read them. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [the run as files](docs/files.md).
 
@@ -63,7 +64,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 
 - [Quickstart](docs/quickstart-llama-cpp-mac.md): a first swarm on a 32 GB Mac in four steps.
 - [llama.cpp guide](docs/llama-cpp.md): the model, its memory use, checking the server, troubleshooting and teardown.
-- [SWARM.md and settings](docs/swarm-md.md): the members' prompts, and settings such as turns at once, a budget or a time limit.
+- [SWARM.md, agents and settings](docs/swarm-md.md): the members' prompts, each agent's SOUL.md and memory.md, and settings such as turns at once, a budget or a time limit.
 - [The run as files](docs/files.md): the files a run serves, their formats, and the host's registry of agents.
 - [A run from your shell](docs/shell.md): reading the board from a shell or a mount, and how posting as you would work.
 

@@ -416,6 +416,58 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 120_000);
 
+	it("gives each agent its own soul and memory, keeps what it remembers, and keeps others' private", async () => {
+		const cwd = repo();
+		const agents = join(home, ".pi", "agent", "agents");
+		const own = join(agents, "worker-1");
+		mkdirSync(own, { recursive: true });
+		writeFileSync(join(own, "SOUL.md"), "SOUL-MARK: you write parsers, and you test them first.\n");
+		writeFileSync(join(own, "memory.md"), "- 2026-12-01: MEMORY-MARK the tests run with make test\n");
+		const theirs = join(agents, "verifier", "memory.md");
+		const from = stub.requests.length;
+		const mine = () => stub.requests.slice(from);
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			if (r.turn === 0 && r.step === 0)
+				return { tool: "remember", args: { note: "REMEMBER-MARK the parser is reader.py" } };
+			if (r.turn === 0 && r.step === 1) return { tool: "read", args: { path: theirs } };
+			return r.step === 2 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const c = controller(cwd);
+		try {
+			await c.start();
+			// Starting the plan made a folder for each agent it names, but the monitor.
+			for (const id of ["coordinator", "worker-1", "verifier"])
+				expect(existsSync(join(agents, id, "memory.md"))).toBe(true);
+			expect(existsSync(join(agents, "monitor"))).toBe(false);
+			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 2);
+			await until(() => read() !== undefined, 30_000, "worker-1 read the verifier's memory");
+			// An agent's own soul and memory are in its system prompt, and no other agent's are.
+			const worker = mine().find((r) => r.member === "worker-1")!.system;
+			expect(worker).toContain(`This is your SOUL.md, at ${join(own, "SOUL.md")}`);
+			expect(worker).toContain("SOUL-MARK");
+			expect(worker).toContain("MEMORY-MARK");
+			const verifier = mine().find((r) => r.member === "verifier")!.system;
+			expect(verifier).toContain("This is your role's default SOUL.md");
+			expect(verifier).toContain("you never change the program");
+			expect(verifier).toContain("No notes yet.");
+			expect(verifier).not.toContain("SOUL-MARK");
+			expect(verifier).not.toContain("MEMORY-MARK");
+			// remember keeps a dated note in the agent's memory.md, and another agent's is refused.
+			expect(readFileSync(join(own, "memory.md"), "utf8")).toMatch(
+				/MEMORY-MARK.*\n- \d{4}-\d\d-\d\d: REMEMBER-MARK the parser is reader\.py\n$/s,
+			);
+			expect(JSON.stringify(read()!.messages)).toContain(
+				`${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md.`,
+			);
+		} finally {
+			hook = undefined;
+			rmSync(own, { recursive: true, force: true });
+			await c.stop();
+		}
+	}, 120_000);
+
 	it("a mention that races with parking is handed over instead of parked", async () => {
 		const cwd = repo();
 		const c = controller(cwd);
@@ -1337,7 +1389,7 @@ describe("SwarmController with real Pi children", () => {
 			await c.start();
 			expect(c.timeLeftMs()).toBeUndefined();
 			// In kernels-pilot-3 the coordinator checked the shared branch out, and members' pushes to it were refused.
-			expect(c.coordinatorPrompt()).toContain("never check it out where members push");
+			expect(c.coordinatorPrompt()).toContain("never checks it out where members push");
 			expect(c.coordinatorPrompt()).toContain(
 				`Call swarm_finish when @verifier has signed off on a commit of \`${c.branch}\`, saying which commit.`,
 			);

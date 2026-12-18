@@ -101,6 +101,13 @@ describe("screen text", () => {
 		expect(toggleWorkspaces(shared).members).toEqual(plan.members);
 	});
 
+	it("start choices name the new agents that Start makes", () => {
+		const plan = fixturePlan();
+		expect(startChoices(plan)[0]).not.toContain("new agent");
+		expect(startChoices(plan, ["worker-1"])[0]).toMatch(/, makes a new agent \(@worker-1\)$/);
+		expect(startChoices(plan, ["worker-1", "verifier"])[0]).toMatch(/, makes 2 new agents \(@worker-1, @verifier\)$/);
+	});
+
 	it("in a repository with no commits, the card says so and offers no shared checkout", () => {
 		const plan = { ...fixturePlan(), snapshot: true };
 		const text = plain(planLines(plainKit, plan, policy, { expanded: true, started: false }, 148));
