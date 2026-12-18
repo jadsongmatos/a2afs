@@ -48,6 +48,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - A brief is a request, not an order: a member refuses one it would have to guess at, says what it lacks and recommends the fix, and whoever asked answers with a corrected request. Members read only the project's AGENTS.md files, never a CLAUDE.md.
 - Each member id is an agent on your host, with a folder of its own, `~/.pi/agent/agents/<id>/`. Its `SOUL.md` says who it is and what its duty is (without one, its role's default), and its `memory.md` holds the notes it kept with the `remember` tool. Only that agent reads them. When a plan names an agent your host does not have yet, its Start choice says so, and the folder is made only when you start it.
 - A monitor flags members that stall. Each run's board and files stay in `.pi/swarms/<run-id>/`.
+- When the model's API fails, Pi tries again for about 14 seconds, and swarmfs does not try a failed turn again. For a hosted model, raise [Pi's retry](docs/swarm-md.md#pis-retry).
 - While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and a shell can read them. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [the run as files](docs/files.md).
 
 | Command                          | Does                                                                                   |

@@ -219,6 +219,10 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
   - **B.** O controlador retoma o membro ou o coordenador na mesma sessão, com esperas crescentes (30 s, 1, 2 e 4 min), e avisa no quadro e na tela. Não repete em 401 nem em falta de cota. Leva de 1 a 2 dias. É a recomendação do subagente.
   - **C.** Um vigia que aborta um turno parado há N minutos e segue pelo caminho de B.
   - **D.** Só mostrar: corrigir o falso erro e avisar no quadro.
+- **Escolhida a opção A**, em 18 de dezembro de 2026: `"retry": { "maxRetries": 6, "baseDelayMs": 5000 }` no `~/.pi/agent/settings.json`, documentado em `docs/swarm-md.md` e apontado no README.
+  - O Pi espera 5, 10, 20, 40, 60 e 60 s, cerca de 3 min. Cada espera para em 60 s, o padrão de `retry.maxAgentDelayMs`.
+  - Testado com o Pi de verdade e um modelo falso que respondia 503 quatro vezes: o padrão desistiu aos 14 s, e o novo valor se recuperou aos 75 s.
+  - B, C e D continuam em aberto.
 
 ## Fases 2 a 5
 
