@@ -1,0 +1,21 @@
+{
+	"formato": 1,
+	"teste": "tarefa: o modelo pede a análise, responde à pergunta e lê os artefatos",
+	"resultado": "passou",
+	"falha": null,
+	"pi": "1.10.0",
+	"a2afs": {
+		"commit": "b182d017c50170266fb0661d7b54d83db5be4932",
+		"alterado": false
+	},
+	"codigo": 0,
+	"sinal": null,
+	"estourou": false,
+	"erros": [],
+	"falhas_do_provedor": [],
+	"erros_de_ferramenta": [],
+	"binario": 0,
+	"imagens": 0,
+	"stderr": "",
+	"segredos_ocultos": 0
+}
