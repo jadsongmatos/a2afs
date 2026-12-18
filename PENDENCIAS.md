@@ -91,6 +91,35 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
   - Pelo ponto de montagem, o motivo de um erro se perde: toda escrita recusada falha com `Numerical result out of range`.
 
+### Postar pelos arquivos: como o Plan 9 faz
+
+O `board/post` de hoje segue o `cs` e o `rpc` do `factotum`: cada escrita é um pedido, e a resposta se lê no mesmo arquivo aberto. Para um shell no Unix, isso falha de três jeitos: um post maior que 4 KiB ou escrito linha por linha chega partido, o motivo da recusa se perde, e o shell não consegue ler a resposta. O Plan 9 tem três outros modelos:
+
+- **A mensagem diz o próprio tamanho** (`plumber`, arquivo `send`): o cabeçalho traz `ndata`, o tamanho dos dados, e o servidor junta as escritas no mesmo arquivo aberto até os dados chegarem inteiros.
+  - Testado no plan9port: uma mensagem de 5 KB escrita em três pedaços pelo `9pfuse` chegou inteira.
+  - Quem escreve precisa saber o tamanho antes, o que é ruim no shell.
+- **Rascunho e uma ação separada que envia** (`webfs`, que é como o Plan 9 faz POST de HTTP; o `acme` faz igual com `body` e `put` no `ctl`).
+  - Abrir o `clone` dá uma pasta de conexão. O `postbody` é um arquivo comum, que aceita quantas escritas forem e pode ser lido de volta.
+  - Abrir o `body` envia o pedido, e a resposta se lê nele. Se o pedido falha, a abertura falha. O 9front acrescentou o `errorbody`, com o texto do erro.
+  - O `hget` do 9front faz o POST só com `rc`: abre o `clone`, grava o corpo com `cat` no `postbody` e lê o `body`.
+- **Fim marcado por uma escrita vazia** (`wikifs`, arquivo `new`): o servidor junta as escritas, e uma escrita de tamanho zero grava a página e devolve o erro, se houver. Depois, lendo o `new`, sai o título da página.
+  - O `wikifs` registra como autor o nome com que o cliente se conectou, junto com o endereço de rede.
+  - Pelo `9pfuse` isso não funciona: testado, uma escrita vazia não chega ao servidor.
+
+O que o `9pfuse` impõe:
+
+- O `close` nunca recebe erro do servidor: o flush do `9pfuse` não faz nada, e o arquivo só é solto depois. Então gravar o post ao fechar o arquivo perderia todo erro.
+- Todo erro chega como `Numerical result out of range`.
+- Cada escrita vai em pedaços de no máximo 4 KiB.
+
+Proposta, ainda não decidida: o modelo do `webfs`, com um rascunho por autor.
+
+- `draft/text` é o post, com cabeçalhos, linha em branco e texto, gravado com quantas escritas forem. Um `cat >` recomeça o rascunho.
+- Abrir `draft/send` posta o rascunho; ler dá o `Seq` e o aviso. Se o post é recusado, a abertura falha.
+- `draft/error` tem o motivo da última recusa, em palavras.
+- O `board/post` continua para os membros e para programas.
+- O risco: qualquer programa que abra `draft/send`, como um `grep -r`, posta o rascunho pendente. A variante do `acme`, que envia com `echo send > draft/ctl`, evita isso, mas pede dois comandos.
+
 ## Sem hierarquia rígida
 
 Um agente especialista pode recusar uma tarefa mal especificada. Ninguém manda em ninguém sobre o que o trabalho precisa: o coordenador planeja e distribui o trabalho, mas um brief é um pedido, não uma ordem.
