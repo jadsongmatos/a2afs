@@ -222,6 +222,14 @@ As respostas que o provedor não deu, como um 502 ou uma conexão que caiu, não
 
 O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e senhas, só passa a do provedor: `<PROVEDOR>_API_KEY`, ou a que `A2A_CHAVE` indicar. O próprio prompt do Pi convida o modelo a olhar as variáveis `PI_*`, e um `env` mostraria todas; um token não deve chegar assim a um provedor de terceiros. Se ainda assim o valor de uma dessas variáveis aparecer numa sessão, ele vira `«NOME»` antes de ir para o trace, e o `.json` conta quantas vezes isso aconteceu.
 
+**Licenças.** As respostas dos traces com modelo de verdade vieram da API de teste da NVIDIA, regida pelos [NVIDIA API Trial Terms of Service](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf), na versão de 7 de outubro de 2025. As licenças dos modelos não limitam as respostas: o GLM 5.3 Flash é MIT, e o Nemotron 3 Ultra é OpenMDW-1.1, que não impõe "any restrictions or obligations with respect to any use, modification, or sharing of any outputs". Os termos da NVIDIA limitam:
+
+- a API de teste e o que ela gera servem só para teste e avaliação internos, não para produção (§1.2 e §1.4);
+- o que ela gera não pode ser usado para desenvolver produtos ou serviços que concorram com a API (§4.12);
+- a NVIDIA pode usar os pedidos e as respostas para melhorar os produtos dela, inclusive modelos (§3.3).
+
+Pela leitura dos textos, treinar com estes traces um modelo para avaliação parece caber nos termos, e usar esse modelo em produção não. Isto não é uma orientação jurídica. Para um dataset sem essa limitação, gere os traces com uma assinatura paga da NVIDIA ou com os pesos abertos do GLM 5.3 Flash, fora da API de teste.
+
 ## Achados no caminho
 
 - **O lib9p do plan9port recusa todo Twstat vindo da rede em 64 bits.**
