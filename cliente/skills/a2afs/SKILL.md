@@ -9,6 +9,10 @@ Cada agente aparece como um diretório, por exemplo `/n/agents/pesquisador`. Nã
 
 Cada receita é um comando só do bash. Use-a inteira, sem quebrá-la em passos: cada comando a menos é uma rodada a menos de conversa.
 
+## A quem mandar
+
+Mande o pedido ao coordenador, em `/n/agents/coordenador`, a menos que o pedido cite outro agente. O coordenador escolhe os agentes pelos tipos que eles aceitam: manda cada parte a quem sabe fazê-la, ou a tarefa inteira a um agente só, e devolve o que eles produzem. Mande direto a outro agente só quando o pedido disser qual. Cada agente trabalha com um arquivo por tarefa, então vários arquivos do mesmo tipo vão em tarefas separadas, uma por arquivo.
+
 ## Descobrir o agente
 
 Se o pedido já diz o que pedir ao agente, pule esta parte e vá direto à tarefa. Para saber o que o agente faz, este comando lê tudo sem mudar nada:
@@ -43,7 +47,7 @@ Escreva o pedido inteiro na mensagem, porque o agente não vê esta conversa. Ci
 ## Estados
 
 - `completed`: o agente terminou, e o comando já mostrou os artefatos.
-- `rejected` e `failed`: o agente recusou o pedido ou falhou. Isso não é uma pergunta, então não responda "sim" nem "não". O motivo é a última fala do agente.
+- `rejected` e `failed`: o agente recusou o pedido ou falhou. Isso não é uma pergunta, então não responda "sim" nem "não". O motivo é a última fala do agente. Um agente recusa o pedido mal especificado, sem o que ele precisa para trabalhar. Conte o motivo a quem pediu, e não tente adivinhar o que faltou nem mande o pedido a outro agente, a menos que o pedido diga o que fazer depois de uma recusa.
 - `canceled`: alguém cancelou a tarefa.
 - `auth-required`: o agente precisa de uma credencial. Não a escreva na tarefa; avise quem pediu o trabalho.
 

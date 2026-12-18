@@ -119,6 +119,8 @@ Analise o código e desenhe o gráfico.' | a2a/marshal     # → /n/agents/coord
                                                         └─ 9P ─ a2afs :5642 ─ graficos
 ```
 
+O coordenador é a porta de entrada. Pela skill, um modelo manda a ele todo pedido que não cite outro agente, e manda direto a um agente só quando o pedido diz qual.
+
 A especificação do A2A não tem uma operação de encaminhar nem de dividir: um agente que delega vira cliente dos outros. No a2afs, isso não exigiu nada novo no protocolo:
 
 - **A ligação:** o `rodar` faz `srv` do pesquisador e do graficos no namespace do coordenador. Eles viram serviços ali, como depois de um `import` no Plan 9, e só o coordenador os vê. Quem pediu a tarefa não sabe que ela foi dividida.
@@ -298,7 +300,7 @@ Pela leitura dos textos, treinar com estes traces um modelo para avaliação par
 | `cliente/a2a/seetask` | 29 | `events` → plumber (porta `seetask`) |
 | `cliente/a2a/faces` | 25 | os avisos da porta `seetask` no terminal |
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
-| `cliente/skills/a2afs/SKILL.md` | 95 | a skill que ensina o a2afs a um modelo |
+| `cliente/skills/a2afs/SKILL.md` | 99 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
 | `testes/pi/a2afs.test.mjs` | 516 | os dezessete testes de ponta a ponta no Pi |
 | `testes/pi/modelo.test.mjs` | 176 | os testes com um modelo de verdade |
