@@ -318,3 +318,4 @@ Pela leitura dos textos, treinar com estes traces um modelo para avaliação par
 | `testes/pi/traces.test.mjs` | 122 | confere que as falhas do provedor saem da sessão, que nenhum trace guardado as tem e que o `.json` de cada um conta os defeitos |
 | `testes/pi/traces/` | | as sessões do Pi de cada teste, para SFT |
 | `PENDENCIAS.md` | | onde cada trabalho parou e o que falta |
+| `DESCOBERTA.md` | | a descoberta dos agentes a partir do `ndb`, do `cs` e do `dns` do Plan 9 |
