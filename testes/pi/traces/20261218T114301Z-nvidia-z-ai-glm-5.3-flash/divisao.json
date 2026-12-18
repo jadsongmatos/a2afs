@@ -1,0 +1,21 @@
+{
+	"formato": 1,
+	"teste": "divisão: o modelo manda o .c e o CSV ao coordenador e responde a cada agente",
+	"resultado": "passou",
+	"falha": null,
+	"pi": "1.10.0",
+	"a2afs": {
+		"commit": "49e49a65c9b62bbad1e85f8a61bb36fde6778475",
+		"alterado": false
+	},
+	"codigo": 0,
+	"sinal": null,
+	"estourou": false,
+	"erros": [],
+	"falhas_do_provedor": [],
+	"erros_de_ferramenta": [],
+	"binario": 0,
+	"imagens": 0,
+	"stderr": "",
+	"segredos_ocultos": 0
+}
