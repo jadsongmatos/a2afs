@@ -13,5 +13,11 @@
 	"estourou": false,
 	"erros": [],
 	"stderr": "",
-	"segredos_ocultos": 0
+	"segredos_ocultos": 0,
+	"erros_de_ferramenta": [
+		"write: ERANGE: result too large, write",
+		"bash: Command exited with code 1"
+	],
+	"binario": 0,
+	"imagens": 0
 }

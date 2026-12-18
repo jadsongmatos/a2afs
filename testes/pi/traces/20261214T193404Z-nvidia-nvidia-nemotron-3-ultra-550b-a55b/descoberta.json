@@ -13,5 +13,10 @@
 	"estourou": false,
 	"erros": [],
 	"stderr": "",
-	"segredos_ocultos": 0
+	"segredos_ocultos": 0,
+	"erros_de_ferramenta": [
+		"read: ENOENT: no such file or directory, access '/n/agents/pesquisador/skills/analise_codigo/card'"
+	],
+	"binario": 0,
+	"imagens": 0
 }

@@ -13,6 +13,9 @@
 	"estourou": false,
 	"erros": [],
 	"falhas_do_provedor": [],
+	"erros_de_ferramenta": [],
+	"binario": 0,
+	"imagens": 0,
 	"stderr": "",
 	"segredos_ocultos": 0
 }

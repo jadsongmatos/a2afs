@@ -171,6 +171,47 @@ export function semFalhas(sessao) {
 	return [saida.join("\n"), falhas];
 }
 
+// o que pesa contra um trace no dataset de SFT, contado na sessão já
+// sem as falhas do provedor: as chamadas de ferramenta que deram erro,
+// cada uma com a ferramenta e a última linha do que ela devolveu;
+// quantos caracteres da conversa não são texto (de controle, fora o
+// \t, o \n e o \r, ou U+FFFD, o que sobra de bytes que não eram
+// UTF-8), como os de um PNG lido com cat; e quantas imagens a conversa
+// leva, como a de um PNG lido com o read
+const naoTexto = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]/g;
+export function defeitos(sessao) {
+	const erros = [];
+	let binario = 0;
+	let imagens = 0;
+	for (const linha of sessao.split("\n")) {
+		let e;
+		try {
+			e = JSON.parse(linha);
+		} catch {
+			continue;
+		}
+		if (e?.type !== "message")
+			continue;
+		const m = e.message;
+		const blocos = typeof m.content === "string" ? [{ type: "text", text: m.content }] : (m.content ?? []);
+		const textos = [];
+		for (const b of blocos) {
+			if (b.type === "image")
+				imagens++;
+			for (const v of [b.text, b.thinking, ...Object.values(b.arguments ?? {})])
+				if (typeof v === "string")
+					textos.push(v);
+		}
+		for (const x of textos)
+			binario += x.match(naoTexto)?.length ?? 0;
+		if (m.role === "toolResult" && m.isError === true) {
+			const ultima = textos.join("").trim().split("\n").at(-1) ?? "";
+			erros.push(`${m.toolName}: ${ultima}`.slice(0, 300));
+		}
+	}
+	return { erros_de_ferramenta: erros, binario, imagens };
+}
+
 // a versão do Pi e o commit do a2afs: cada trace diz de onde veio
 let _versoes;
 function versoes() {
@@ -384,6 +425,7 @@ export async function rodarPi(nome, { prazo = 90_000, aoEvento, modelo, pedido }
 		estourou,
 		erros,
 		falhas_do_provedor: falhasDoProvedor,
+		...defeitos(sessao ?? ""),
 		stderr,
 		segredos_ocultos: 0,
 	}, sessao);

@@ -13,5 +13,8 @@
 	"estourou": false,
 	"erros": [],
 	"stderr": "",
-	"segredos_ocultos": 0
+	"segredos_ocultos": 0,
+	"erros_de_ferramenta": [],
+	"binario": 0,
+	"imagens": 1
 }

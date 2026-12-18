@@ -15,6 +15,9 @@
 	"falhas_do_provedor": [
 		"Connection error.: other side closed (UND_ERR_SOCKET)"
 	],
+	"erros_de_ferramenta": [],
+	"binario": 0,
+	"imagens": 0,
 	"stderr": "",
 	"segredos_ocultos": 0
 }

@@ -1,8 +1,10 @@
 // traces.test.mjs — os traces não levam as respostas que o provedor não
 // deu. Uma sessão do Pi com uma falha de conexão repetida, depois de
 // passar pelo semFalhas, não tem mais a falha nem o context_edit dela, e
-// o Pi monta com ela o mesmo contexto para o modelo. Não sobe o
-// protótipo nem roda o pi.
+// o Pi monta com ela o mesmo contexto para o modelo. O .json de cada
+// trace conta o que pesa contra ele no dataset: os erros de ferramenta,
+// os caracteres que não são texto e as imagens. Não sobe o protótipo
+// nem roda o pi.
 //
 // usage: node --test traces.test.mjs	(também roda no npm test)
 
@@ -10,8 +12,9 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { buildSessionContext, parseSessionEntries } from "@earendil-works/pi-coding-agent";
-import { aqui, semFalhas } from "./apoio.mjs";
+import { aqui, defeitos, semFalhas } from "./apoio.mjs";
 
 // uma sessão no formato do Pi (docs/session-format.md), uma entrada por linha
 const sessao = (...entradas) => `${entradas.map((e) => JSON.stringify(e)).join("\n")}\n`;
@@ -85,4 +88,35 @@ test("os traces guardados não têm falhas do provedor", async () => {
 			comFalha.push(`${f}: ${falhas.join("; ")}`);
 	}
 	assert.deepEqual(comFalha, []);
+});
+
+test("os defeitos contam os erros de ferramenta, os caracteres que não são texto e as imagens", () => {
+	const ferramenta = (id, parentId, toolName, content, isError) =>
+		msg(id, parentId, { role: "toolResult", toolCallId: `c${id}`, toolName, content, isError, timestamp: 1 });
+	// um PNG lido com cat: o \x89 que não é UTF-8 vira U+FFFD, e o \r e o
+	// \n contam como texto
+	const png = "\ufffdPNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+	const bruta = sessao(cabecalho,
+		msg("u1", null, { role: "user", content: "Analise /x/a.c", timestamp: 1 }),
+		chamada,
+		ferramenta("r1", "a1", "bash", [{ type: "text", text: "cat: /x/b.c: No such file\nCommand exited with code 1" }], true),
+		ferramenta("r2", "r1", "bash", [{ type: "text", text: png }], false),
+		ferramenta("r3", "r2", "read", [{ type: "text", text: "Read image file [image/png]" }, { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }], false),
+		resposta("r3"));
+	assert.deepEqual(defeitos(bruta), { erros_de_ferramenta: ["bash: Command exited with code 1"], binario: 5, imagens: 1 });
+	assert.deepEqual(defeitos(sessao(cabecalho, usuario, chamada, resultado, resposta("r1"))), { erros_de_ferramenta: [], binario: 0, imagens: 0 });
+});
+
+test("o .json de cada trace guardado traz os defeitos da sessão", async () => {
+	const pasta = join(aqui, "traces");
+	const arquivos = (await readdir(pasta, { recursive: true })).filter((f) => f.endsWith(".jsonl"));
+	assert.ok(arquivos.length > 0);
+	const errados = [];
+	for (const f of arquivos) {
+		const meta = JSON.parse(await readFile(join(pasta, f.replace(/\.jsonl$/, ".json")), "utf8"));
+		const tem = { erros_de_ferramenta: meta.erros_de_ferramenta, binario: meta.binario, imagens: meta.imagens };
+		if (!isDeepStrictEqual(tem, defeitos(await readFile(join(pasta, f), "utf8"))))
+			errados.push(f);
+	}
+	assert.deepEqual(errados, []);
 });

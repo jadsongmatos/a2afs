@@ -214,9 +214,18 @@ Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o
 Cada execução do `pi` nos testes, com o roteiro ou com um modelo, fica guardada para virar dados de SFT. A pasta `testes/pi/traces/<início>-<origem>/`, em que a origem é `roteiro` ou o modelo, recebe dois arquivos por teste:
 
 - `<cenário>.jsonl`: a sessão que o próprio Pi grava, no formato descrito em `testes/pi/node_modules/@earendil-works/pi-coding-agent/docs/session-format.md`. Ela traz a mensagem de sistema com o prompt e as ferramentas, cada mensagem da conversa, o modelo e o uso de tokens.
-- `<cenário>.json`: só o que a sessão não tem. São o nome do teste, se ele passou e a falha, quando falhou, além da versão do Pi, do commit do a2afs, de como o `pi` saiu e das falhas do provedor que saíram da sessão.
+- `<cenário>.json`: só o que a sessão não tem. São o nome do teste, se ele passou e a falha, quando falhou, além da versão do Pi, do commit do a2afs, de como o `pi` saiu e das falhas do provedor que saíram da sessão. Ele também conta o que pesa contra o trace num dataset: `erros_de_ferramenta`, com a ferramenta e a última linha de cada chamada que deu erro; `binario`, os caracteres da conversa que não são texto, como os de um PNG lido com `cat`; e `imagens`, as imagens que a conversa leva, como a de um PNG lido com o `read`.
 
 As respostas que o provedor não deu, como um 502 ou uma conexão que caiu, não entram no trace. Na sessão do Pi, cada uma é uma mensagem do assistente com `stopReason` `"error"`, e o Pi, quando repete a chamada, grava um `context_edit` que a tira do contexto. As duas entradas saem, e a entrada seguinte passa a descender da que vinha antes da falha: o modelo vê a mesma conversa, sem a falha. As mensagens de erro ficam no `.json`, em `falhas_do_provedor`. O `npm test` confere esse filtro e se algum trace guardado ainda tem uma dessas falhas.
+
+Para montar um dataset, escolha os traces pelo `.json`. Por exemplo, os que passaram, vieram de um modelo e não têm erro de ferramenta, binário nem imagem:
+
+```sh
+cd testes/pi/traces
+jq -r 'select(.resultado == "passou" and (.erros_de_ferramenta | length) == 0 and .binario == 0 and .imagens == 0) | input_filename' */*.json | grep -v roteiro
+```
+
+O `npm test` também confere se o `.json` de cada trace guardado conta os defeitos da sessão dele.
 
 `A2A_TRACES` muda a pasta; vazia, nada é gravado. Os traces não estão no `.gitignore`: os que forem para o dataset entram num commit.
 
@@ -291,7 +300,7 @@ Pela leitura dos textos, treinar com estes traces um modelo para avaliação par
 | `testes/pi/modelo.test.mjs` | 176 | os testes com um modelo de verdade |
 | `testes/pi/cenarios.mjs` | 380 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
-| `testes/pi/apoio.mjs` | 391 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor |
-| `testes/pi/traces.test.mjs` | 88 | confere que as falhas do provedor saem da sessão e que nenhum trace guardado as tem |
+| `testes/pi/apoio.mjs` | 433 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor e com os defeitos contados |
+| `testes/pi/traces.test.mjs` | 122 | confere que as falhas do provedor saem da sessão, que nenhum trace guardado as tem e que o `.json` de cada um conta os defeitos |
 | `testes/pi/traces/` | | as sessões do Pi de cada teste, para SFT |
 | `PENDENCIAS.md` | | onde cada trabalho parou e o que falta |
