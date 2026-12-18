@@ -15,9 +15,8 @@ As pendências da branch `pi-swarm` estão no `PENDENCIAS.md` daquela branch.
 
 ## Por fazer
 
-- **Coordenador com modelo de verdade:** os testes com modelo de verdade só usam o pesquisador.
 - **Resposta direta, sem tarefa:** o A2A permite que o agente responda só com uma mensagem, sem criar tarefa (§3.1.1 da especificação). O a2afs ainda não tem isso.
 - **Dataset de SFT:**
-  - só 4 pedidos foram rodados com modelo de verdade; faltam muitos pedidos variados, cada um rodado várias vezes;
+  - só 5 pedidos foram rodados com modelo de verdade; faltam muitos pedidos variados, cada um rodado várias vezes;
   - o filtro dos traces só tira as falhas do provedor; faltam filtros para erros de ferramenta e para bytes binários na conversa;
   - falta conferir se os termos da API da NVIDIA e as licenças dos modelos permitem treinar com as respostas.

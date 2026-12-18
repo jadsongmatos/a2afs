@@ -202,9 +202,10 @@ Sem `A2A_MODELO`, os testes são pulados. Um modelo não repete os mesmos passos
 1. **descoberta**: a resposta cita o agente e a habilidade `analise_codigo`, e nenhuma tarefa foi criada;
 2. **tarefa**: uma tarefa `completed`, com o pedido, o "sim" à pergunta, os três artefatos e o número de funções na resposta;
 3. **anexo**: o anexo tem os bytes de `echo.c`, e o "não" deixa a listagem de fora do relatório;
-4. **continuação**: depois de uma tarefa `rejected`, a análise termina numa tarefa nova, no mesmo `context`.
+4. **continuação**: depois de uma tarefa `rejected`, a análise termina numa tarefa nova, no mesmo `context`;
+5. **divisão**: uma tarefa só no coordenador, com os bytes de `echo.c` e de um CSV; o pesquisador recebe o "não", o graficos recebe a coluna `funcoes`, e a resposta cita os quatro artefatos.
 
-O modelo recebe um `bash` na máquina que roda os testes, então rode este modo num contêiner ou numa VM. `A2A_PRAZO` muda o prazo de cada pedido, em segundos (o padrão é 300). Numa fila lenta, aumente o prazo: na fila gratuita da NVIDIA, cada resposta do GLM 5.3 Flash levou de 85 a 160 s, e dois dos quatro testes passaram de 600 s; com `A2A_PRAZO=1200`, os quatro passaram.
+O modelo recebe um `bash` na máquina que roda os testes, então rode este modo num contêiner ou numa VM. `A2A_PRAZO` muda o prazo de cada pedido, em segundos (o padrão é 300). Numa fila lenta, aumente o prazo: na fila gratuita da NVIDIA, cada resposta do GLM 5.3 Flash levou de 85 a 160 s, e dois dos quatro primeiros testes passaram de 600 s; com `A2A_PRAZO=1200`, os quatro passaram. A divisão, com uma pergunta de cada agente, levou 741 s.
 
 Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o Pi repete a chamada até três vezes. O teste só falha se a última resposta também falhar. As falhas repetidas aparecem no relatório, mas saem do trace (veja abaixo). Numa fila gratuita congestionada, os testes podem falhar assim, com 429 Too Many Requests, sem que o a2afs tenha errado nada.
 
@@ -279,7 +280,7 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `cliente/skills/a2afs/SKILL.md` | 95 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
 | `testes/pi/a2afs.test.mjs` | 476 | os quinze testes de ponta a ponta no Pi |
-| `testes/pi/modelo.test.mjs` | 150 | os testes com um modelo de verdade |
+| `testes/pi/modelo.test.mjs` | 176 | os testes com um modelo de verdade |
 | `testes/pi/cenarios.mjs` | 380 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
 | `testes/pi/apoio.mjs` | 391 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor |

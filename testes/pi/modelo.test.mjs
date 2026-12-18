@@ -12,10 +12,12 @@
 // muda o prazo de cada pedido, em segundos (padrão 300).
 
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, before, beforeEach, test } from "node:test";
-import { depois, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { cmnt, depois, gmnt, mnt, requisitos, rodarPi, subir } from "./apoio.mjs";
+import { tabelas } from "./cenarios.mjs";
 
 const modelo = process.env.A2A_MODELO;
 const prazo = Number(process.env.A2A_PRAZO || 300) * 1000;
@@ -30,14 +32,13 @@ if (modelo) {
 	afterEach(depois);
 }
 
-const ler = (...p) => readFile(join(mnt, ...p));
-const linha = async (...p) => (await ler(...p)).toString("utf8").trim();
-const numerados = async (...p) =>
-	(await readdir(join(mnt, ...p))).filter((n) => /^\d+$/.test(n)).sort((a, b) => a - b);
-
-// o a2afs depois do pi: cada tarefa com o estado, o contexto, as
-// mensagens e os artefatos
-async function tarefas() {
+// o a2afs montado em base, depois do pi: cada tarefa com o estado, o
+// contexto, as mensagens e os artefatos
+async function tarefas(base = mnt) {
+	const ler = (...p) => readFile(join(base, ...p));
+	const linha = async (...p) => (await ler(...p)).toString("utf8").trim();
+	const numerados = async (...p) =>
+		(await readdir(join(base, ...p))).filter((n) => /^\d+$/.test(n)).sort((a, b) => a - b);
 	const lista = [];
 	for (const n of await numerados("tasks")) {
 		const t = {
@@ -147,4 +148,29 @@ test("continuação: depois de uma recusa, o modelo segue no mesmo contexto", op
 	assert.ok(recusada && feita, situacao(ts));
 	assert.match(texto(doUsuario(recusada)[0]), /sentido da vida/i);
 	assert.equal(feita.context, recusada.context, "a análise segue no contexto da recusa");
+});
+
+test("divisão: o modelo manda o .c e o CSV ao coordenador e responde a cada agente", opcoes, async (t) => {
+	const csv = join(await mkdtemp(join(tmpdir(), "a2afs-modelo-")), "medidas.csv");
+	await writeFile(csv, tabelas.duas);
+	const fonte = await readFile("/usr/local/plan9/src/cmd/echo.c");
+	const r = await rodar(t, "divisao",
+		`Mande ao agente em /n/agents/coordenador uma tarefa só, com dois anexos que levem os bytes dos arquivos, e não só os caminhos: /usr/local/plan9/src/cmd/echo.c e ${csv}. Peça a análise do código e um gráfico de barras da tabela. Se o pesquisador perguntar alguma coisa, responda que não; se o graficos perguntar qual coluna desenhar, responda funcoes. No fim, diga o nome de cada artefato.`);
+	const ts = await tarefas(cmnt);
+	const feitas = ts.filter((x) => x.estado === "completed");
+	assert.equal(feitas.length, 1, situacao(ts));
+	const [x] = feitas;
+	const partes = doUsuario(x)[0].partes;
+	assert.ok(partes.some((p) => p.type === "text/x-csrc" && p.body.equals(fonte)), "o echo.c, com os mesmos bytes");
+	assert.ok(partes.some((p) => p.type === "text/csv" && p.body.toString("utf8") === tabelas.duas), "o CSV, com os mesmos bytes");
+	// o que cada agente recebeu: o pesquisador, o não; o graficos, a coluna
+	const [p] = await tarefas(mnt);
+	const [g] = await tarefas(gmnt);
+	assert.match(texto(doUsuario(p).at(-1)), /\bn[ãa]o\b/i);
+	assert.match(texto(doUsuario(g).at(-1)), /funcoes/);
+	assert.match(texto(g.mensagens.at(-1)), /gráfico de funcoes/);
+	const nomes = x.artefatos.map((a) => a.name);
+	assert.deepEqual([...nomes].sort(), ["graficos-grafico", "pesquisador-funcoes", "pesquisador-relatorio", "pesquisador-tamanhos"]);
+	for (const nome of nomes)
+		assert.ok(r.fala.includes(nome), `a resposta cita ${nome}`);
 });
