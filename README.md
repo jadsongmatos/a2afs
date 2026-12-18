@@ -285,3 +285,4 @@ O `pi` não recebe os segredos do ambiente. Das variáveis de chaves, tokens e s
 | `testes/pi/apoio.mjs` | 391 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor |
 | `testes/pi/traces.test.mjs` | 88 | confere que as falhas do provedor saem da sessão e que nenhum trace guardado as tem |
 | `testes/pi/traces/` | | as sessões do Pi de cada teste, para SFT |
+| `PENDENCIAS.md` | | onde cada trabalho parou e o que falta |
