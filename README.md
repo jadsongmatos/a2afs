@@ -278,7 +278,7 @@ Pela leitura dos textos, treinar com estes traces um modelo para avaliação par
 - Não há persistência: as tarefas vivem na memória do a2afs, e a memória do agente fica em `/tmp/pesquisador/<taskId>`.
 - Uma tarefa aberta pelo `clone` e nunca enviada não é liberada, e os números de tarefa nunca são reutilizados.
 - Cada artefato tem uma parte só, e não há partes `data` (JSON estruturado).
-- O coordenador escolhe só pelo tipo das partes, e não pelo texto do pedido: um texto sem anexo vai sempre ao agente padrão, e cada anexo vai a um agente só. O card dele é fixo e não acompanha os agentes que entram ou saem do namespace dele.
+- O coordenador escolhe só pelo tipo das partes, e não pelo texto do pedido: um texto sem anexo vai sempre ao agente padrão, e cada anexo vai a um agente só. Dois anexos do mesmo tipo vão juntos ao mesmo agente, que recusa a tarefa, porque o coordenador não os divide em duas. O card dele é fixo e não acompanha os agentes que entram ou saem do namespace dele.
 - O `events` global e a porta `seetask` pressupõem um cliente conectado; não há caixa de entrada para clientes desligados.
 - O código C é lib9p comum, mas levá-lo ao 9front exige alguns ajustes:
   - postar em `/srv` e exportar com `listen1` + `exportfs`;
