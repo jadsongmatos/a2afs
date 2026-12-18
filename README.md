@@ -101,6 +101,8 @@ O `rodar` sobe mais dois agentes, cada um com o seu a2afs e o seu namespace:
 - o `graficos` (`tcp!127.0.0.1!5642`), que lê uma tabela CSV anexada e devolve um gráfico de barras em PNG. Se a tabela tem mais de uma coluna numérica, ele pergunta qual desenhar;
 - o `coordenador` (`tcp!127.0.0.1!5641`), que não faz o trabalho: divide cada tarefa entre os agentes que sabem fazê-lo e devolve o que eles produzem.
 
+Os agentes não escolhem no lugar de quem pediu. O pesquisador analisa um arquivo `.c` por tarefa: recusa o pedido sem arquivo, com mais de um ou com um caminho que não existe, e diz por quê na última fala. O graficos faz o mesmo com as tabelas. Se a resposta a uma pergunta não for sim nem não, ou citar mais de uma coluna, o agente pergunta de novo.
+
 Para o cliente, o coordenador é um agente como outro qualquer, montado em `/n/agents/coordenador`:
 
 ```rc
@@ -185,7 +187,9 @@ npm test                        # cerca de dois minutos e meio
 12. **divisão**: o `.c` vai ao pesquisador e o CSV ao graficos, cada um com o texto. O gráfico chega inteiro com a pergunta do pesquisador aberta, e ela volta a ser a última fala. Os quatro artefatos voltam com o nome do agente na frente, o mesmo id e os mesmos bytes;
 13. **duas perguntas**: as duas aparecem juntas, uma por linha. A resposta sem o nome do agente volta como pergunta, e `graficos: funcoes` chega ao graficos como `funcoes`;
 14. **recusas**: um PDF, que nenhum agente aceita, é recusado sem abrir tarefa lá. Se o graficos recusa a tabela e o pesquisador completa, a tarefa termina `failed`;
-15. **cancelamento dividido**: um `cancel` cancela as duas tarefas de lá, e o graficos para no pedaço seguinte.
+15. **cancelamento dividido**: um `cancel` cancela as duas tarefas de lá, e o graficos para no pedaço seguinte;
+16. **recusa**: o pesquisador recusa dois anexos `.c`, dois caminhos numa frase só e um caminho que não existe, e o graficos recusa duas tabelas, cada um dizendo por quê. Pelo coordenador, os dois `.c` vão juntos ao pesquisador, e a recusa de lá chega como está;
+17. **pergunta de novo**: "talvez" ao pesquisador e "linhas e funcoes" ao graficos voltam como pergunta; com "não" e com "funcoes", os dois terminam.
 
 ### Com um modelo de verdade
 
@@ -283,9 +287,9 @@ Pela leitura dos textos, treinar com estes traces um modelo para avaliação par
 | `src/lib9psrv.c` | 917 | `srv.c` do lib9p com o wstat corrigido |
 | `src/barras.c` | 212 | gráfico de barras em image(6) com a libmemdraw; `-t` dá nome à medida |
 | `src/plumbcat.c` | 33 | escuta uma porta do plumber, uma linha por mensagem |
-| `agente/pesquisador` | 193 | o agente: fila, `analise_codigo`, `ask`, artefatos em streaming |
+| `agente/pesquisador` | 221 | o agente: fila, `analise_codigo`, `ask`, artefatos em streaming |
 | `agente/pesquisador.ndb` | | o AgentCard |
-| `agente/graficos` | 159 | o segundo agente: o gráfico de barras de uma tabela CSV, com `ask` se a tabela tiver mais de uma coluna numérica |
+| `agente/graficos` | 175 | o segundo agente: o gráfico de barras de uma tabela CSV, com `ask` se a tabela tiver mais de uma coluna numérica |
 | `agente/graficos.ndb` | | o AgentCard do graficos |
 | `agente/coordenador` | 519 | o terceiro agente: divide cada tarefa pelo AgentCard dos outros e repassa, sem que um espere pelo outro, as perguntas, os artefatos, o fim e o cancel |
 | `agente/coordenador.ndb` | | o AgentCard do coordenador |
@@ -296,9 +300,9 @@ Pela leitura dos textos, treinar com estes traces um modelo para avaliação par
 | `cliente/plumbing` | 19 | `seetask`, `showtask` e o `basic` |
 | `cliente/skills/a2afs/SKILL.md` | 95 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
-| `testes/pi/a2afs.test.mjs` | 476 | os quinze testes de ponta a ponta no Pi |
+| `testes/pi/a2afs.test.mjs` | 516 | os dezessete testes de ponta a ponta no Pi |
 | `testes/pi/modelo.test.mjs` | 176 | os testes com um modelo de verdade |
-| `testes/pi/cenarios.mjs` | 380 | os roteiros que fazem o papel do modelo |
+| `testes/pi/cenarios.mjs` | 429 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
 | `testes/pi/apoio.mjs` | 433 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor e com os defeitos contados |
 | `testes/pi/traces.test.mjs` | 122 | confere que as falhas do provedor saem da sessão, que nenhum trace guardado as tem e que o `.json` de cada um conta os defeitos |

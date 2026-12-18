@@ -14,6 +14,10 @@
 #	funcoes		text/csv
 #	tamanhos	image/png	desenhado pelo barras
 #
+# Analisa um arquivo por tarefa e não escolhe no lugar de quem pediu:
+# recusa o pedido sem arquivo .c, com mais de um ou com um caminho que
+# não existe aqui, e pergunta de novo se a resposta não for sim nem não.
+#
 # usage: pesquisador [-s serviço]
 
 if(~ $#PLAN9 0)
@@ -62,39 +66,56 @@ fn tabela {
 	awk -F, '{ print "| " $1 " | " $2 " | " $3 " |" }'
 }
 
+# a tarefa está mal especificada: a fala diz por quê, e o agente recusa
+fn recusar {
+	log recusada: $*
+	ctl 'say '$"*
+	ctl state rejected
+	exit
+}
+
 fn analisar {
-	nome=()
-	# 1. um anexo .c na última mensagem, a do usuário que pôs a tarefa na fila
+	# o arquivo: os anexos .c da última mensagem, a do usuário que pôs a
+	# tarefa na fila; sem anexo, os caminhos .c citados no texto, no
+	# namespace do próprio agente, sem as aspas, os parênteses e a
+	# pontuação da frase em volta: "Analise (/x/cat.c)." cita /x/cat.c
 	k=`{9p ls $srv/tasks/$n/history | sort -n | tail -1}
+	ps=()
+	nomes=()
 	for(p in `{9p ls $srv/tasks/$n/history/$k | grep '^[0-9]+$'}){
 		f=`{rd history/$k/$p/filename}
-		if(~ $#nome 0 && ~ $f *.c){
-			rd history/$k/$p/body >$d/fonte.c
-			nome=$f
+		if(~ $f *.c){
+			ps=($ps $p)
+			nomes=($nomes $f)
 		}
 	}
-	# 2. ou um caminho citado no texto, no namespace do próprio agente,
-	# sem as aspas, os parênteses e a pontuação da frase em volta dele:
-	# "Analise (/x/cat.c)." cita /x/cat.c
-	if(~ $#nome 0){
-		f=`{rd in | awk '{
+	if(~ $#ps 0)
+		nomes=`{rd in | awk '{
 			for(i = 1; i <= NF; i++){
 				w = $i
 				sub(/^[([{<"''`*«“‘]+/, "", w)
 				sub(/[).,;:!?\]}>"''`*»”’]+$/, "", w)
-				if(w ~ /^\/.*\.c$/){ print w; exit }
+				if(w ~ /^\/.*\.c$/ && !(w in visto)){ visto[w] = 1; print w }
 			}
 		}'}
-		if(~ $#f 1 && test -f $f){
-			cp $f $d/fonte.c
-			nome=`{basename $f}
-		}
+	if(~ $#nomes 0)
+		recusar 'Não encontrei nenhum arquivo .c: anexe um ou cite o caminho completo.'
+	if(! ~ $#nomes 1){
+		lista=`{echo $nomes | sed 's/ /, /g'}
+		de='O pedido cita '
+		if(! ~ $#ps 0)
+			de='Recebi '
+		recusar $de^$#nomes' arquivos .c ('$"lista'), e analiso um por tarefa: mande cada um numa tarefa.'
 	}
-	if(~ $#nome 0){
-		log nenhum arquivo .c
-		ctl 'say Não encontrei nenhum arquivo .c: anexe um ou cite o caminho completo.'
-		ctl state rejected
-		exit
+	if(~ $#ps 1){
+		rd history/$k/$ps/body >$d/fonte.c
+		nome=$nomes
+	}
+	if not {
+		if(! test -f $nomes)
+			recusar 'Não encontrei '$nomes' aqui: anexe o arquivo à mensagem.'
+		cp $nomes $d/fonte.c
+		nome=`{basename $nomes}
 	}
 	echo $nome >$d/nome
 	awk '
@@ -116,11 +137,18 @@ fn analisar {
 fn responder {
 	nome=`{cat $d/nome}
 	c=`{cat $d/contagem}
+	# a resposta é sim ou não; com outra, pergunto de novo em vez de
+	# escolher por quem pediu
 	r=`{rd in | tr A-Z a-z | tr -d '.,!?;:'}
-	incluir=não
 	switch($r(1)){
 	case sim s yes y claro pode
 		incluir=sim
+	case não nao n no
+		incluir=não
+	case *
+		log resposta $r(1): pergunto de novo
+		ctl 'ask Não entendi a resposta. Incluo a listagem completa no relatório? Responda sim ou não.'
+		exit
 	}
 	log resposta $r(1), listagem: $incluir
 

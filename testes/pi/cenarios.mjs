@@ -378,3 +378,52 @@ export const cancelamento_dividido = {
 		return diz(`A tarefa ${n} do coordenador terminou ${estado}.`);
 	},
 };
+
+// pedidos mal especificados: o agente trabalha com um arquivo por
+// tarefa e, em vez de escolher um, recusa e diz por quê
+const cat = ["text/x-csrc", "cat.c", "cat /usr/local/plan9/src/cmd/cat.c"];
+
+export const recusas = {
+	pedido: "Mande ao pesquisador o cat.c e o echo.c numa tarefa só; depois, cite os dois caminhos numa frase só; depois, cite um caminho que não existe. Mande ao graficos duas tabelas numa tarefa só, e ao coordenador os dois .c numa tarefa só. Diga o que cada um respondeu.",
+	*roteiro() {
+		const pedidos = [
+			[mnt, "Analise os dois arquivos.", [cat, echo]],
+			[mnt, "Analise /usr/local/plan9/src/cmd/cat.c e /usr/local/plan9/src/cmd/echo.c.", []],
+			[mnt, "Analise /usr/local/plan9/src/cmd/naoexiste.c.", []],
+			[gmnt, "Desenhe o gráfico.", [tabela("a.csv", "uma"), tabela("b.csv", "uma")]],
+			[cmnt, "Analise os dois arquivos.", [cat, echo]],
+		];
+		const respostas = [];
+		for (const [m, texto, anexos] of pedidos) {
+			const n = yield* clone(m);
+			yield* mandar(n, texto, anexos, m);
+			const estado = yield* esperar(n, m);
+			const motivo = (yield read(tarefa(n, "history/2/1/body", m))).texto.trim();
+			respostas.push(`${m.split("/").pop()} ${n} ${estado}: ${motivo}`);
+		}
+		return diz(respostas.join("\n"));
+	},
+};
+
+// respostas que não respondem à pergunta: o agente pergunta de novo
+export const respostas_vagas = {
+	pedido: "Peça ao pesquisador a análise do cat.c e responda talvez; depois, não. Mande ao graficos a tabela medidas.csv e responda linhas e funcoes; depois, só funcoes. Diga o que cada um perguntou.",
+	*roteiro() {
+		const perguntas = [];
+		function* conversa(m, n, respostas) {
+			for (const resposta of respostas) {
+				yield* esperar(n, m);
+				perguntas.push((yield read(tarefa(n, "statusmsg", m))).texto.trim());
+				yield* enviar(n, resposta, m);
+			}
+			return yield* esperar(n, m);
+		}
+		const a = yield* clone();
+		yield* enviar(a, "Analise /usr/local/plan9/src/cmd/cat.c.");
+		const ea = yield* conversa(mnt, a, ["talvez", "não"]);
+		const b = yield* clone(gmnt);
+		yield* mandar(b, "Desenhe o gráfico.", [tabela("medidas.csv", "duas")], gmnt);
+		const eb = yield* conversa(gmnt, b, ["linhas e funcoes", "funcoes"]);
+		return diz([...perguntas, `pesquisador ${a} ${ea}; graficos ${b} ${eb}`].join("\n"));
+	},
+};

@@ -7,7 +7,7 @@ name=pesquisador
 
 skill=analise_codigo
 	name="Análise de código C"
-	description="Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções"
+	description="Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções; um arquivo por tarefa"
 	tags="plan9 c codigo"
 	examples="Analise /usr/local/plan9/src/cmd/cat.c"
 	inputmodes="text/x-csrc text/plain"

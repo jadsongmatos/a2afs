@@ -9,7 +9,10 @@
 #	grafico		image/png	desenhado pelo barras e enviado em
 #					três pedaços (streaming)
 # Com mais de uma coluna numérica, pergunta qual desenhar
-# (input-required). Sem tabela, ou sem coluna numérica, recusa.
+# (input-required). Desenha uma tabela por tarefa e não escolhe no
+# lugar de quem pediu: recusa o pedido sem tabela, com mais de uma ou
+# sem coluna numérica, e pergunta de novo se a resposta não citar uma
+# coluna só.
 #
 # usage: graficos [-s serviço]
 
@@ -57,32 +60,40 @@ fn numericas {
 	' $d/tabela.csv
 }
 
+# a tarefa está mal especificada: a fala diz por quê, e o agente recusa
+fn recusar {
+	log recusada: $*
+	ctl 'say '$"*
+	ctl state rejected
+	exit
+}
+
 fn analisar {
-	# a tabela: a primeira parte text/csv da última mensagem
-	nome=()
+	# a tabela: a parte text/csv da última mensagem
 	k=`{9p ls $srv/tasks/$n/history | sort -n | tail -1}
+	ps=()
+	nomes=()
 	for(p in `{9p ls $srv/tasks/$n/history/$k | grep '^[0-9]+$'}){
-		if(~ $#nome 0 && ~ `{rd history/$k/$p/type} text/csv){
-			rd history/$k/$p/body | tr -d '\015' >$d/tabela.csv
-			nome=`{rd history/$k/$p/filename}
-			if(~ $#nome 0)
-				nome=tabela.csv
+		if(~ `{rd history/$k/$p/type} text/csv){
+			f=`{rd history/$k/$p/filename}
+			if(~ $#f 0)
+				f=tabela.csv
+			ps=($ps $p)
+			nomes=($nomes $f)
 		}
 	}
-	if(~ $#nome 0){
-		log nenhuma tabela
-		ctl 'say Não encontrei nenhuma tabela CSV: anexe uma.'
-		ctl state rejected
-		exit
+	if(~ $#ps 0)
+		recusar 'Não encontrei nenhuma tabela CSV: anexe uma.'
+	if(! ~ $#ps 1){
+		lista=`{echo $nomes | sed 's/ /, /g'}
+		recusar 'Recebi '$#ps' tabelas CSV ('$"lista'), e desenho uma por tarefa: mande cada uma numa tarefa.'
 	}
+	rd history/$k/$ps/body | tr -d '\015' >$d/tabela.csv
+	nome=$nomes
 	echo $nome >$d/nome
 	cols=`{numericas}
-	if(~ $#cols 0){
-		log $nome sem coluna numérica
-		ctl 'say A tabela '$nome' não tem nenhuma coluna numérica para desenhar.'
-		ctl state rejected
-		exit
-	}
+	if(~ $#cols 0)
+		recusar 'A tabela '$nome' não tem nenhuma coluna numérica para desenhar.'
 	if(~ $#cols 1){
 		desenhar $cols
 		exit
@@ -94,16 +105,21 @@ fn analisar {
 
 fn responder {
 	cols=`{cat $d/colunas}
-	# a primeira palavra da resposta que é o nome de uma coluna
+	# as colunas que a resposta cita; com nenhuma, ou com mais de uma,
+	# pergunto de novo em vez de escolher por quem pediu
 	esc=()
 	for(w in `{rd in | tr A-Z a-z | tr -d '.,!?;:'}){
 		for(c in $cols)
-			if(~ $#esc 0 && ~ $w `{echo $c | tr A-Z a-z})
-				esc=$c
+			if(~ $w `{echo $c | tr A-Z a-z} && ! ~ $c $esc)
+				esc=($esc $c)
 	}
+	lista=`{echo $cols | sed 's/ /, /g'}
 	if(~ $#esc 0){
-		lista=`{echo $cols | sed 's/ /, /g'}
 		ctl 'ask Não entendi qual coluna. Responda com uma destas: '$"lista'.'
+		exit
+	}
+	if(! ~ $#esc 1){
+		ctl 'ask A resposta cita mais de uma coluna. Responda com uma só destas: '$"lista'.'
 		exit
 	}
 	desenhar $esc

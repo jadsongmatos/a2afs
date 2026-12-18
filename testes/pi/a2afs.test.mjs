@@ -64,7 +64,7 @@ test("descoberta: o AgentCard e as skills são arquivos", limite, async () => {
 	assert.equal(passo(r, "ls", "/skills").texto, "analise_codigo/");
 	assert.deepEqual(passo(r, "ls", "/skills/analise_codigo").texto.split("\n").sort(), ["description", "examples", "inputmodes", "name", "outputmodes", "tags"]);
 	assert.equal(passo(r, "read", "/examples").texto, "Analise /usr/local/plan9/src/cmd/cat.c\n");
-	assert.equal(r.fala, "É o pesquisador. A skill analise_codigo: Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções. Exemplo: Analise /usr/local/plan9/src/cmd/cat.c");
+	assert.equal(r.fala, "É o pesquisador. A skill analise_codigo: Lê um arquivo C e produz um relatório em Markdown e uma listagem CSV das funções; um arquivo por tarefa. Exemplo: Analise /usr/local/plan9/src/cmd/cat.c");
 });
 
 test("tarefa: clone, pergunta (input-required), resposta e três artefatos; o PNG chega como imagem", limite, async () => {
@@ -473,4 +473,44 @@ test("divisão: um cancel na tarefa dividida cancela as duas de lá, e o grafico
 	const dela = await readFile(`${g(1)}/artifacts/1/body`);
 	assert.ok(daqui.length > 0 && dela.subarray(0, daqui.length).equals(daqui), `${daqui.length} bytes aqui, ${dela.length} lá`);
 	assert.equal(r.fala, `A tarefa ${n} do coordenador terminou canceled.`);
+});
+
+test("recusa: o agente trabalha com um arquivo por tarefa; com dois, ou com um caminho que não existe, recusa e diz por quê, também pelo coordenador", limite, async () => {
+	const r = await rodarPi("recusas");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	assert.deepEqual(textos(passos(r, "read", "/wait")), Array(5).fill("rejected\n"));
+	const dois = "Recebi 2 arquivos .c (cat.c, meu-echo.c), e analiso um por tarefa: mande cada um numa tarefa.";
+	assert.deepEqual(textos(passos(r, "read", "/history/2/1/body")).map((s) => s.trim()), [
+		dois,
+		"O pedido cita 2 arquivos .c (/usr/local/plan9/src/cmd/cat.c, /usr/local/plan9/src/cmd/echo.c), e analiso um por tarefa: mande cada um numa tarefa.",
+		"Não encontrei /usr/local/plan9/src/cmd/naoexiste.c aqui: anexe o arquivo à mensagem.",
+		"Recebi 2 tabelas CSV (a.csv, b.csv), e desenho uma por tarefa: mande cada uma numa tarefa.",
+		dois,
+	]);
+	// pelo coordenador, os dois .c foram juntos à quarta tarefa do
+	// pesquisador, e a recusa de lá chegou sem o nome dele; o graficos
+	// só recebeu a tarefa que lhe foi mandada direto
+	assert.match(await ler(`${la(4)}/status`), /^state rejected$/m);
+	assert.deepEqual(numeros(await readdir(`${gmnt}/tasks`)), ["1"]);
+	assert.equal(r.fala.split("\n").length, 5);
+});
+
+test("pergunta de novo: a resposta que não é sim nem não, ou que cita duas colunas, volta como pergunta, e o agente não escolhe por quem pediu", limite, async () => {
+	const r = await rodarPi("respostas_vagas");
+	terminou(r);
+	assert.deepEqual(falhas(r), []);
+	assert.deepEqual(textos(passos(r, "read", "/wait")), [
+		"input-required\n", "input-required\n", "completed\n",
+		"input-required\n", "input-required\n", "completed\n",
+	]);
+	assert.deepEqual(textos(passos(r, "read", "/statusmsg")).map((s) => s.trim()).slice(1), [
+		"Não entendi a resposta. Incluo a listagem completa no relatório? Responda sim ou não.",
+		"A tabela medidas.csv tem 2 colunas numéricas: linhas, funcoes. Qual eu desenho?",
+		"A resposta cita mais de uma coluna. Responda com uma só destas: linhas, funcoes.",
+	]);
+	// "não" valeu como não: o relatório não tem a listagem completa
+	assert.doesNotMatch(await ler(`${la(1)}/artifacts/1/body`), /## Todas as funções/);
+	assert.match(await ler(`${g(1)}/history/6/1/body`), /^Pronto: o gráfico de funcoes da tabela medidas\.csv, com 3 barras, está em artifacts\/\.$/m);
+	assert.match(r.fala, /^pesquisador 1 completed; graficos 1 completed$/m);
 });

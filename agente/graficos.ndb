@@ -7,7 +7,7 @@ name=graficos
 
 skill=desenhar_barras
 	name="Gráfico de barras de uma tabela"
-	description="Lê uma tabela CSV anexada, com uma coluna de nomes e colunas numéricas, e devolve um gráfico de barras em PNG; se houver mais de uma coluna numérica, pergunta qual desenhar"
+	description="Lê uma tabela CSV anexada, com uma coluna de nomes e colunas numéricas, e devolve um gráfico de barras em PNG; se houver mais de uma coluna numérica, pergunta qual desenhar; uma tabela por tarefa"
 	tags="csv tabela grafico barras"
 	examples="Desenhe o gráfico do anexo dados.csv"
 	inputmodes="text/csv text/plain"
