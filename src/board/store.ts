@@ -1,5 +1,5 @@
 // The local board. The controller is its only writer: it appends to board.jsonl and keeps
-// plan.json, members.json and results.json beside it. Members reach it through the socket server.
+// plan.json, members.json and results.json beside it. Members reach it through the run's files (files.ts).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BoardRules } from "../policy.ts";

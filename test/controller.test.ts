@@ -1,5 +1,5 @@
 // End-to-end tests of the controller with real Pi children and a scripted stub model.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	cpSync,
@@ -13,7 +13,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { cardFromNdb } from "../src/card.ts";
 import {
 	COORDINATOR_POSTS_PER_TURN,
 	type FinishRefusal,
@@ -21,6 +23,9 @@ import {
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
+import { parseEntry } from "../src/message.ts";
+import { parseNdb } from "../src/ndb.ts";
+import { Client } from "../src/ninep/client.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { type BoardEntry, type HostedModel, type SwarmPlan, type Usage, ZERO_USAGE } from "../src/types.ts";
@@ -303,6 +308,42 @@ describe("SwarmController with real Pi children", () => {
 				.members.filter((m) => m.role === "worker")
 				.every((m) => m.state === "stopped"),
 		).toBe(true);
+	}, 120_000);
+
+	it("serves the run as files: the members' cards at the run's address, their status and the board", async () => {
+		const cwd = repo();
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, {}, mentions);
+		await c.start();
+		const addr = c.addr;
+		expect(addr).toMatch(/^unix!\/.+\/swarm$/);
+		const fs = await Client.dial(addr, { uname: "observer" });
+		try {
+			await until(() => mentions.length > 0, 20_000, "coordinator mention");
+			expect((await fs.readdir("agents")).map((d) => d.name)).toEqual(["coordinator", "worker-1", "verifier"]);
+			const { id, card } = cardFromNdb(parseNdb(await fs.readText("agents/worker-1/card"))[0]!);
+			expect(id).toBe("worker-1");
+			expect(card.supportedInterfaces[0]).toMatchObject({ protocolBinding: "9P2000", tenant: "worker-1" });
+			expect(card.skills.map((s) => s.id)).toEqual(["worker"]);
+			expect(await fs.readText("agents/verifier/status")).toMatch(/^agent=verifier role=verifier state=\w+ /);
+			expect(parseEntry(await fs.readText("board/1"))).toMatchObject({ from: "coordinator", kind: "brief" });
+			// The log does not end while the run is on: read what is there, once.
+			const log = await fs.withOpen("board/log", 0, async (fid) => Buffer.from(await fs.read(fid, 0)).toString());
+			expect(log).toMatch(/^1 coordinator brief worker-1\n/);
+			const ninep = join(process.env.PLAN9 ?? "/usr/local/plan9", "bin", "9p");
+			if (existsSync(ninep)) {
+				const run = promisify(execFile);
+				const ls = await run(ninep, ["-a", addr, "ls", "agents"], { encoding: "utf8", timeout: 10_000 });
+				expect(ls.stdout.split("\n").filter(Boolean)).toEqual(["coordinator", "verifier", "worker-1"]);
+				const card9 = await run(ninep, ["-a", addr, "-A", "verifier", "read", "card"], { encoding: "utf8" });
+				expect(card9.stdout).toMatch(/^agent=verifier /);
+			}
+		} finally {
+			fs.close();
+			land(c, cwd);
+			await c.finish("All done");
+		}
+		await expect(Client.dial(addr, { uname: "observer" })).rejects.toThrow();
 	}, 120_000);
 
 	it("a mention that races with parking is handed over instead of parked", async () => {

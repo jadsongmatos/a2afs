@@ -2,11 +2,15 @@
 // owns the board, wakes members on @mentions, and keeps turns within the policy's limits.
 // The coordinator is the user's own Pi session; its mentions are handed to the extension.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { type BoardHandler, BoardServer } from "../board/socket.ts";
+import type { AgentCard } from "../a2a.ts";
+import { type BoardHandler, swarmFiles } from "../board/files.ts";
 import { LocalBoard } from "../board/store.ts";
+import { memberCard } from "../card.ts";
 import { formatEntry } from "../member.ts";
+import { Server } from "../ninep/server.ts";
 import type { SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import type { SwarmSource } from "../source.ts";
@@ -25,6 +29,7 @@ import {
 	type Usage,
 	ZERO_USAGE,
 } from "../types.ts";
+import { VERSION } from "../version.ts";
 import { type Collected, collectFolder, folderFiles, folderState, hasFiles } from "./folders.ts";
 import {
 	addScratchWorktree,
@@ -343,12 +348,26 @@ export function memberPrompt(
 	return memberSystemPrompt(noGit ? withoutGit(prompts) : prompts, m.role, promptVars(plan, m, cwd, branch, noGit));
 }
 
+/** The user name the run's files show as their owner. */
+function ownerName(): string {
+	try {
+		return userInfo().username;
+	} catch {
+		return "none";
+	}
+}
+
 export class SwarmController implements SwarmSource {
 	readonly runId: string;
 	readonly runDir: string;
 	readonly plan: SwarmPlan;
 	readonly board: LocalBoard;
-	private server: BoardServer;
+	/** The run's file server (board/files.ts), and the private folder its socket is in. */
+	private server: Server;
+	private files: ReturnType<typeof swarmFiles>;
+	private serverDir: string | undefined;
+	/** The dial string of the run's file server, once it is up: `unix!<private folder>/swarm`. */
+	addr = "";
 	private members = new Map<MemberId, Member>();
 	private queue: MemberId[] = [];
 	private listeners = new Set<() => void>();
@@ -456,7 +475,14 @@ export class SwarmController implements SwarmSource {
 		if (!roster.includes("coordinator")) roster.unshift("coordinator");
 		if (opts.plan.members.some((m) => m.role === "monitor")) roster.push("monitor");
 		this.board = new LocalBoard(this.runDir, roster, this.clock, opts.policy.board ?? { wake: ["mention"] });
-		this.server = new BoardServer(this.handle);
+		this.files = swarmFiles({
+			board: this.board,
+			handle: this.handle,
+			goal: this.plan.goal,
+			views: () => this.snapshot().members,
+			card: (id) => this.cardOf(id),
+		});
+		this.server = new Server({ owner: ownerName(), attach: (uname, aname) => this.files.attach(uname, aname) });
 		this.board.subscribe((e) => this.onPost(e));
 	}
 
@@ -727,7 +753,9 @@ export class SwarmController implements SwarmSource {
 			prompts: { sources: this.prompts.sources, hash: this.prompts.hash },
 		});
 		writeFileSync(join(this.runDir, "tools.json"), JSON.stringify(this.prompts.tools));
-		const socket = await this.server.listen();
+		// Only this user may enter the folder, so only this user's processes reach the files.
+		this.serverDir = mkdtempSync(join(tmpdir(), "pi-swarm-"));
+		this.addr = await this.server.announce(`unix!${join(this.serverDir, "swarm")}`);
 
 		const spawned: Member[] = [];
 		try {
@@ -777,7 +805,7 @@ export class SwarmController implements SwarmSource {
 				this.members.set(pm.id, m);
 				spawned.push(m);
 			}
-			const results = await Promise.allSettled(spawned.map((m) => this.spawnChild(m, socket)));
+			const results = await Promise.allSettled(spawned.map((m) => this.spawnChild(m, this.addr)));
 			const failed = results
 				.map((r, i) => ({ r, m: spawned[i]! }))
 				.filter((x) => x.r.status === "rejected")
@@ -787,7 +815,7 @@ export class SwarmController implements SwarmSource {
 			await Promise.allSettled(spawned.map((m) => m.child?.stop(2000)));
 			const trees = spawned.flatMap((m) => (m.worktree ? [m.worktree] : []));
 			if (trees.length) await cleanupWorktrees(this.root, trees);
-			await this.server.close();
+			await this.closeFiles();
 			this.phase = "stopped";
 			this.board.postSync("system", { kind: "system", text: `Start failed: ${(err as Error).message}` });
 			this.writeResults("failed", (err as Error).message);
@@ -847,7 +875,24 @@ export class SwarmController implements SwarmSource {
 		};
 	}
 
-	private async spawnChild(m: Member, socket: string): Promise<void> {
+	/** A member's AgentCard: its role and brief, reached at the run's address with its id as attach name. */
+	private cardOf(id: MemberId): AgentCard | undefined {
+		const pm = this.plan.members.find((m) => m.id === id);
+		if (!pm || pm.role === "monitor") return undefined;
+		return memberCard(
+			{ id, role: pm.role, brief: pm.brief },
+			{ version: VERSION, ...(this.addr ? { addr: this.addr } : {}) },
+		);
+	}
+
+	/** End the board's log, stop serving the files and remove the socket's folder. */
+	private async closeFiles(): Promise<void> {
+		this.files.end();
+		await this.server.close();
+		if (this.serverDir) rmSync(this.serverDir, { recursive: true, force: true });
+	}
+
+	private async spawnChild(m: Member, addr: string): Promise<void> {
 		const plan = this.plan;
 		const pi = typeof this.opts.pi === "function" ? this.opts.pi(m.plan) : this.opts.pi;
 		const args = [
@@ -885,7 +930,7 @@ export class SwarmController implements SwarmSource {
 			env: {
 				...process.env,
 				...this.opts.env,
-				PI_SWARM_SOCKET: socket,
+				PI_SWARM_ADDR: addr,
 				PI_SWARM_MEMBER: m.plan.id,
 				PI_SWARM_TOOLS: join(this.runDir, "tools.json"),
 				// A private temp folder: the member may write there and nowhere else outside its workspace.
@@ -1753,7 +1798,7 @@ export class SwarmController implements SwarmSource {
 		m.turnActive = false;
 		m.failedCalls = [];
 		m.sessionDir = join(this.runDir, "sessions", `${id}-${m.generation}`);
-		await this.spawnChild(m, this.server.path);
+		await this.spawnChild(m, this.addr);
 		this.board.markRead(id, 0);
 		this.board.cursors.set(id, 0);
 		this.clearStall();
@@ -1964,7 +2009,7 @@ export class SwarmController implements SwarmSource {
 			m.state = "stopped";
 			m.activity = outcome === "done" ? "done" : "stopped";
 		}
-		await this.server.close();
+		await this.closeFiles();
 		const trees = ms.flatMap((m) => (m.worktree ? [m.worktree] : []));
 		const cleaned = trees.length ? await cleanupWorktrees(this.root, trees) : { removed: [], kept: [] };
 		if (this.commit) this.branchHead = await git(this.root, "rev-parse", this.branch).catch(() => undefined);

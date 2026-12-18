@@ -1,11 +1,12 @@
 // The extension each swarm member's Pi child loads (`pi --mode rpc -e src/member.ts`).
-// It gives the member three board tools, all served by the controller over a Unix socket:
-// post_message, read_board and swarm_wait (a terminating call that parks the member).
+// It gives the member three board tools, each a few file operations on the run's file server
+// (board/files.ts, over 9P): post_message, read_board and swarm_wait (a terminating call that
+// parks the member).
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { BoardClient } from "./board/socket.ts";
+import { BoardFiles } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
@@ -16,7 +17,8 @@ import type { BoardEntry } from "./types.ts";
 export { landsAt, toolPath };
 
 export const ENV = {
-	socket: "PI_SWARM_SOCKET",
+	/** The dial string of the run's file server (unix!/path). */
+	addr: "PI_SWARM_ADDR",
 	member: "PI_SWARM_MEMBER",
 	/** JSON file of SWARM.md tool texts, written by the controller. */
 	tools: "PI_SWARM_TOOLS",
@@ -99,10 +101,10 @@ export function outsideWorkspace(path: string, cwd: string, scratch?: string): s
 }
 
 export default function memberExtension(pi: ExtensionAPI): void {
-	const socket = process.env[ENV.socket];
+	const addr = process.env[ENV.addr];
 	const member = process.env[ENV.member];
-	if (!socket || !member) return;
-	const board = new BoardClient(socket, member);
+	if (!addr || !member) return;
+	const board = new BoardFiles(addr, member);
 	pi.on("session_shutdown", () => board.close());
 	// Outside git, the verifier reports with each post its folder just before its last bash command
 	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in
@@ -189,9 +191,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		// (and `tested` says where) before the post is made.
 		executionMode: "sequential",
 		async execute(_id, params) {
-			const { entry, note } = await board.request<{ entry: BoardEntry; note?: string }>({
-				op: "post",
-				draft: params,
+			const { entry, note } = await board.post({
+				text: params.text,
+				...(params.to ? { to: params.to } : {}),
+				...(params.kind ? { kind: params.kind } : {}),
+				...(params.ref ? { ref: params.ref } : {}),
 				...(follows && tested ? { tested } : {}),
 				...(byFolder && ran ? { ran } : {}),
 			});
@@ -212,11 +216,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			limit: Type.Optional(Type.Number({ description: "At most this many posts (default 50)" })),
 		}),
 		async execute(_id, params) {
-			const { page, note } = await board.request<{ page: BoardPage; note?: string }>({
-				op: "read",
-				since: params.after,
-				limit: params.limit,
-			});
+			const { page, note } = await board.read(params.after, params.limit);
 			return { content: text(withNote(formatPage(page), note)), details: { last: page.last } };
 		},
 	});
@@ -239,10 +239,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		// same batch runs in it. A sequential tool makes Pi run its whole batch one call at a time.
 		executionMode: "sequential",
 		async execute(_id, params) {
-			const reply = await board.request<{ parked: boolean; unread: BoardEntry[]; note?: string }>({
-				op: "park",
-				reason: params.reason,
-			});
+			const reply = await board.park(params.reason);
 			if (!reply.parked) {
 				// A mention landed while we were finishing: hand it over instead of parking.
 				return {

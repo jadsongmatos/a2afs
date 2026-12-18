@@ -39,6 +39,7 @@ export class Client {
 	private lastTag = 0;
 	private lastFid = 0;
 	private closed: Error | undefined;
+	private hangups = new Set<() => void>();
 	msize = 8192 + IOHDRSZ;
 	/** The fid of the attached root. */
 	readonly root = 0;
@@ -96,8 +97,18 @@ export class Client {
 		}
 	}
 
+	/** Call `fn` once when the connection is gone. */
+	onHangup(fn: () => void): void {
+		if (this.closed) fn();
+		else this.hangups.add(fn);
+	}
+
 	private shut(err: Error): void {
-		this.closed ??= err;
+		if (!this.closed) {
+			this.closed = err;
+			for (const fn of this.hangups) fn();
+			this.hangups.clear();
+		}
 		for (const w of this.waiters.values()) w.rej(this.closed);
 		this.waiters.clear();
 	}

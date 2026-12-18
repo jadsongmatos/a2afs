@@ -1,11 +1,15 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { BoardFiles, type BoardHandler, swarmFiles } from "../src/board/files.ts";
 import { parseMentions } from "../src/board/mentions.ts";
-import { BoardClient, BoardServer } from "../src/board/socket.ts";
-import { type BoardPage, LocalBoard } from "../src/board/store.ts";
-import type { BoardEntry } from "../src/types.ts";
+import { LocalBoard } from "../src/board/store.ts";
+import { memberCard } from "../src/card.ts";
+import { parseEntry } from "../src/message.ts";
+import { Client } from "../src/ninep/client.ts";
+import { Server } from "../src/ninep/server.ts";
+import type { BoardEntry, MemberView } from "../src/types.ts";
 
 const ROSTER = ["coordinator", "worker-1", "worker-2", "verifier"];
 const tmp = () => mkdtempSync(join(tmpdir(), "swarm-board-"));
@@ -88,26 +92,142 @@ describe("LocalBoard", () => {
 	});
 });
 
-describe("board socket", () => {
-	it("serves post, read and park, and reports handler errors", async () => {
-		const board = new LocalBoard(tmp(), ROSTER);
-		const server = new BoardServer((member, req) => {
-			if (req.op === "post") return { entry: board.postSync(member, req.draft) };
-			if (req.op === "read") return { page: board.readSync(req.since ?? 0, member, req.limit) };
-			return { parked: true, unread: [] };
-		});
-		const path = await server.listen();
-		const client = new BoardClient(path, "worker-1");
+/** A board served as files, with a handler like the controller's for post, read and park. */
+async function servedBoard() {
+	const board = new LocalBoard(tmp(), ROSTER);
+	const handle: BoardHandler = (member, req) => {
+		if (!ROSTER.includes(member)) throw new Error(`@${member} is not a member of this swarm`);
+		if (req.op === "post") {
+			const entry = board.postSync(member, req.draft);
+			return req.tested ? { entry, note: `tested at ${req.tested}` } : { entry };
+		}
+		if (req.op === "read")
+			return { page: board.readSync(req.since ?? board.cursors.get(member) ?? 0, member, req.limit) };
+		const unread = board.unreadFor(member);
+		if (unread.length) {
+			board.markRead(member, unread.at(-1)!);
+			return { parked: false, unread: board.entries.filter((e) => unread.includes(e.seq)) };
+		}
+		return { parked: true, unread: [], ...(req.reason ? { note: `waiting: ${req.reason}` } : {}) };
+	};
+	const views = ROSTER.map(
+		(id): MemberView => ({
+			id,
+			role: id === "coordinator" ? "coordinator" : id === "verifier" ? "verifier" : "worker",
+			state: "waiting",
+			activity: 'parked "until" an @mention',
+			workspace: { kind: "none" },
+			brief: `brief of ${id}`,
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.5 },
+			contextTokens: 10,
+			readCursor: board.cursors.get(id) ?? 0,
+			wakes: 1,
+			toolErrors: 0,
+		}),
+	);
+	const dir = mkdtempSync(join(tmpdir(), "swarm-files-"));
+	const addr = `unix!${join(dir, "swarm")}`;
+	const files = swarmFiles({
+		board,
+		handle,
+		goal: "Build a CSV parser",
+		views: () => views,
+		card: (id) => {
+			const v = views.find((x) => x.id === id);
+			return v && memberCard({ id, role: v.role, brief: v.brief }, { version: "0.1.0", addr });
+		},
+	});
+	const server = new Server({ owner: "swarm", attach: (u, a) => files.attach(u, a) });
+	await server.announce(addr);
+	const close = async () => {
+		files.end();
+		await server.close();
+		rmSync(dir, { recursive: true, force: true });
+	};
+	return { board, files, addr, close };
+}
+
+describe("board files", () => {
+	it("serves post, read and park to a member, and reports handler errors", async () => {
+		const { addr, close } = await servedBoard();
+		const worker = new BoardFiles(addr, "worker-1");
+		const verifier = new BoardFiles(addr, "verifier");
 		try {
-			const { entry } = await client.request<{ entry: BoardEntry }>({ op: "post", draft: { text: "@verifier ready" } });
-			expect(entry).toMatchObject({ seq: 1, from: "worker-1", to: ["verifier"] });
-			const { page } = await client.request<{ page: BoardPage }>({ op: "read" });
+			const { entry, note } = await worker.post({ text: "@verifier ready", tested: "abc123" });
+			expect(entry).toMatchObject({ seq: 1, from: "worker-1", to: ["verifier"], text: "@verifier ready" });
+			expect(note).toBe("tested at abc123");
+			const { page } = await worker.read();
 			expect(page.last).toBe(1);
-			await expect(client.request({ op: "post", draft: { to: ["ghost"], text: "x" } })).rejects.toThrow(/ghost/);
-			expect(await client.request({ op: "park" })).toEqual({ parked: true, unread: [] });
+			expect(page.entries.map((e) => e.text)).toEqual(["@verifier ready"]);
+			expect((await worker.read(0, 1)).page.entries).toHaveLength(1);
+			expect((await worker.read(undefined, 5)).page.entries).toEqual([]);
+			await expect(worker.post({ to: ["ghost"], text: "x" })).rejects.toThrow(/ghost/);
+			expect(await worker.park("review")).toEqual({ parked: true, unread: [], note: "waiting: review" });
+			const handed = await verifier.park();
+			expect(handed.parked).toBe(false);
+			expect(handed.unread.map((e) => e.seq)).toEqual([1]);
+			const outsider = new BoardFiles(addr, "mallory");
+			await expect(outsider.post({ text: "hi" })).rejects.toThrow(/not a member/);
+			outsider.close();
 		} finally {
-			client.close();
-			await server.close();
+			worker.close();
+			verifier.close();
+			await close();
+		}
+	});
+
+	it("is a tree of text files any 9P client can read", async () => {
+		const { board, addr, close } = await servedBoard();
+		const c = await Client.dial(addr, { uname: "jadson" });
+		try {
+			board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Parse CSV" });
+			expect((await c.readdir("/")).map((d) => d.name)).toEqual(["ndb", "goal", "board", "agents"]);
+			expect(await c.readText("goal")).toBe("Build a CSV parser\n");
+			expect((await c.readdir("agents")).map((d) => d.name)).toEqual(ROSTER);
+			expect((await c.readdir("board")).map((d) => d.name)).toEqual(["log", "post", "1"]);
+			expect(parseEntry(await c.readText("board/1"))).toMatchObject({ from: "coordinator", to: ["worker-1"] });
+			const card = await c.readText("agents/worker-1/card");
+			expect(card.split("\n")[0]).toBe("agent=worker-1 name=worker-1 version=0.1.0");
+			expect(card).toContain(`addr=${addr} tenant=worker-1 binding=9P2000 protocol=1.0`);
+			expect(await c.readText("agents/worker-1/status")).toBe(
+				"agent=worker-1 role=worker state=waiting cursor=0 wakes=1 errors=0 tokens=10 cost=0.5000 activity=\"parked 'until' an @mention\"\n",
+			);
+			expect((await c.readText("ndb")).match(/^agent=/gm)).toHaveLength(ROSTER.length);
+			await expect(c.ask("agents/worker-1/ctl", "read")).rejects.toThrow(/only @worker-1/);
+			await expect(c.ask("board/post", "hello")).rejects.toThrow(/not a member/);
+			const own = await Client.dial(addr, { uname: "worker-1", aname: "worker-1" });
+			try {
+				expect((await own.readdir("/")).map((d) => d.name)).toEqual(["card", "status", "ctl"]);
+				expect(await own.ask("ctl", "read - 10")).toBe("Last: 1\nPosts: 1\n\n");
+				await expect(own.ask("ctl", "read x")).rejects.toThrow(/usage/);
+				await expect(own.ask("ctl", "jump")).rejects.toThrow(/unknown request/);
+			} finally {
+				own.close();
+			}
+			await expect(Client.dial(addr, { uname: "x", aname: "ghost" })).rejects.toThrow(/no agent ghost/);
+		} finally {
+			c.close();
+			await close();
+		}
+	});
+
+	it("follows the board in its log, which ends with the run", async () => {
+		const { board, files, addr, close } = await servedBoard();
+		const c = await Client.dial(addr, { uname: "jadson" });
+		try {
+			board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "go" });
+			const fid = await c.walk("board/log");
+			await c.open(fid, 0);
+			expect(Buffer.from(await c.read(fid, 0)).toString()).toBe("1 coordinator brief worker-1\n");
+			const next = c.read(fid, 29);
+			board.postSync("worker-1", { text: "@verifier done", kind: "result" });
+			expect(Buffer.from(await next).toString()).toBe("2 worker-1 result verifier\n");
+			const last = c.read(fid, 56);
+			files.end();
+			expect((await last).length).toBe(0);
+		} finally {
+			c.close();
+			await close();
 		}
 	});
 });
