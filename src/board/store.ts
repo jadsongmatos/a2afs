@@ -125,6 +125,21 @@ export class LocalBoard implements BoardBackend {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
 		const unknown = to.filter((t) => !this.roster.includes(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
+		if (draft.kind === "reject") {
+			// A refusal names the request it refuses, and goes to whoever made it, whatever their role.
+			const asked = draft.ref ? this.entries.find((e) => e.seq === draft.ref) : undefined;
+			if (!asked)
+				throw new Error(
+					"Post not sent: a reject refuses one request. Set ref to the number of the post you refuse, and post again.",
+				);
+			if (asked.from === author)
+				throw new Error(`Post not sent: #${asked.seq} is your own post; you cannot refuse it.`);
+			if (asked.from === "system" || asked.kind === "system" || asked.kind === "alert")
+				throw new Error(
+					`Post not sent: #${asked.seq} is a ${asked.kind} post, not a request. Refuse a brief or a teammate's request.`,
+				);
+			if (asked.from !== "user" && !to.includes(asked.from)) to.push(asked.from);
+		}
 		const entry: BoardEntry = {
 			seq: this.last + 1,
 			ts: this.clock(),

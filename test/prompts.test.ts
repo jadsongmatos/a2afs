@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LocalBoard } from "../src/board/store.ts";
-import { finishNow, memberPrompt, promptVars } from "../src/controller/controller.ts";
-import { outsideWorkspace, postedText, toolText } from "../src/member.ts";
+import { finishNow, memberPrompt, promptVars, specsText } from "../src/controller/controller.ts";
+import { onlyAgentsMd, outsideWorkspace, postedText, toolText } from "../src/member.ts";
 import { buildPlan, type PlanInput, planningPrompt, relativeBriefs } from "../src/plan.ts";
 import { loadPrompts, NO_GIT, parseSwarmMd, render, SECTIONS, section, TOOLS, withoutGit } from "../src/prompts.ts";
 import type { HostedModel } from "../src/types.ts";
@@ -380,6 +380,37 @@ describe("SWARM.md: starting and finishing reliably", () => {
 			);
 	});
 
+	it("says who adjusts a refused request: whoever writes specs, by their card, else whoever asked", () => {
+		expect(specsText("worker-1", ["coordinator"])).toBe(
+			"@coordinator writes the team's specs (its card lists the skill spec). When you refuse a teammate's request, recommend that they have @coordinator adjust it; when a request of yours is refused, fix it or ask @coordinator to, with ref set to the refusal.",
+		);
+		expect(specsText("coordinator", ["coordinator"])).toMatch(
+			/^You write the team's specs \(your card lists the skill spec\): when a member asks you to adjust a request that was refused, post the corrected request to whoever refused it, with ref set to the refusal\.$/,
+		);
+		expect(specsText("coordinator", ["coordinator", "editor"])).toMatch(/ @editor write specs too\.$/);
+		expect(specsText("worker-1", ["coordinator", "editor"])).toContain(
+			"@coordinator and @editor write the team's specs (their cards list the skill spec)",
+		);
+		expect(specsText("worker-1", [])).toBe(
+			"No one on the team writes specs for the others (no card lists the skill spec): whoever made a refused request fixes it.",
+		);
+		// The default: the coordinator, as the cards made from the plan say.
+		expect(String(promptVars(plan, plan.members[1]!, "/x", "b").specs)).toMatch(
+			/^@coordinator writes the team's specs/,
+		);
+	});
+
+	it("keeps only AGENTS.md among the context files Pi found", () => {
+		const files = [
+			{ path: "/home/u/.pi/agent/CLAUDE.md", content: "global" },
+			{ path: "/repo/AGENTS.md", content: "project" },
+			{ path: "/repo/sub/AGENTS.override.md", content: "override" },
+			{ path: "/repo/lib/CLAUDE.MD", content: "lib" },
+			{ path: "/repo/web/AGENTS.MD", content: "web" },
+		];
+		expect(onlyAgentsMd(files).map((f) => f.content)).toEqual(["project", "override", "web"]);
+	});
+
 	it("wake: coordinator states the finish rule and the next action, with and without git", () => {
 		const [git, noGit] = both();
 		const vars = {
@@ -389,11 +420,11 @@ describe("SWARM.md: starting and finishing reliably", () => {
 			branch: "swarm/run/main",
 		};
 		expect(section(git, "wake: coordinator", vars)).toBe(
-			"FINISH-RULE. If a post above is @checker's sign-off on the latest commit of `swarm/run/main`, call swarm_finish now. If it lists failures, @mention their owner with them. Otherwise answer what is addressed to you, then end your turn.",
+			"FINISH-RULE. If a post above refuses a request of yours (kind reject), answer it first: a corrected brief with kind brief and ref set to the refusal, or why that work is dropped. If a post above is @checker's sign-off on the latest commit of `swarm/run/main`, call swarm_finish now. If it lists failures, @mention their owner with them. Otherwise answer what is addressed to you, then end your turn.",
 		);
 		const folder = section(noGit, "wake: coordinator", vars)!;
 		expect(folder).toMatch(
-			/^FINISH-RULE\. If a post above is @checker's sign-off after the workers' last changes, call swarm_finish now\./,
+			/^FINISH-RULE\. If a post above refuses a request of yours \(kind reject\), answer it first: .+ If a post above is @checker's sign-off after the workers' last changes, call swarm_finish now\./,
 		);
 		expect(folder).toContain("If it lists failures, @mention their owner with them.");
 		expect(folder).not.toMatch(/commit|swarm\/run\/main/);

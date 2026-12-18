@@ -4,6 +4,7 @@
 // parks the member).
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { BoardFiles } from "./board/files.ts";
@@ -58,6 +59,16 @@ function readTools(): SwarmPrompts["tools"] {
 	}
 }
 
+/**
+ * The context files a member reads: AGENTS.md, in either case, and AGENTS.override.md, which stands
+ * in for the AGENTS.md of its folder. Pi would also take a CLAUDE.md where a folder has no AGENTS.md.
+ */
+export const AGENTS_FILES: ReadonlySet<string> = new Set(["AGENTS.md", "AGENTS.MD", "AGENTS.override.md"]);
+
+/** Only the AGENTS.md files among Pi's context files, in the order Pi found them. */
+export const onlyAgentsMd = <T extends { path: string }>(files: readonly T[]): T[] =>
+	files.filter((f) => AGENTS_FILES.has(basename(f.path)));
+
 export const formatEntry = (e: BoardEntry): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
 	const ref = e.ref ? ` (re #${e.ref})` : "";
@@ -106,6 +117,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	if (!addr || !member) return;
 	const board = new BoardFiles(addr, member);
 	pi.on("session_shutdown", () => board.close());
+	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no CLAUDE.md.
+	pi.on("before_agent_start", (event) => {
+		const options = event.systemPromptOptions;
+		options.contextFiles = onlyAgentsMd(options.contextFiles);
+	});
 	// Outside git, the verifier reports with each post its folder just before its last bash command
 	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in
 	// its folder, unchanged, the whole time that command ran, so a copy made by the command itself
@@ -183,9 +199,12 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			text: Type.String({ description: "The message. @mention members who should act on it." }),
 			to: Type.Optional(Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier" })),
 			kind: Type.Optional(
-				Type.Union([Type.Literal("message"), Type.Literal("result")], { description: "result for finished work" }),
+				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject")], {
+					description:
+						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix",
+				}),
 			),
-			ref: Type.Optional(Type.Number({ description: "Post number this replies to" })),
+			ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
 		}),
 		// One at a time with the member's other calls: a bash command in the same batch has ended
 		// (and `tested` says where) before the post is made.

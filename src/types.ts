@@ -98,7 +98,11 @@ export interface MemberView {
 	flagged?: boolean;
 }
 
-export type PostKind = "brief" | "result" | "message" | "system" | "alert";
+/**
+ * What a post is. `reject` refuses the request it refs (A2A's rejected): it says what the request
+ * lacks and recommends the fix, and goes to whoever asked.
+ */
+export type PostKind = "brief" | "result" | "message" | "reject" | "system" | "alert";
 
 export interface BoardEntry {
 	seq: number;

@@ -332,6 +332,8 @@ describe("SwarmController with real Pi children", () => {
 			expect(readFileSync(presence, "utf8")).toContain(`run=${c.runId} pid=${process.pid}`);
 			expect(await fs.ask("cs", "a2a!worker-1")).toContain(`${addr} worker-1\n`);
 			expect(await fs.ask("cs", "!skill=verifier")).toContain(`agent=verifier addr=${addr} tenant=verifier\n`);
+			// Whoever writes the team's specs is found by that skill: the coordinator, which writes the briefs.
+			expect(await fs.ask("cs", "!skill=spec")).toContain(`agent=coordinator addr=${addr} tenant=coordinator\n`);
 			await expect(fs.ask("cs", "a2a!nobody")).rejects.toThrow(/no such agent is up/);
 			// The log does not end while the run is on: read what is there, once.
 			const log = await fs.withOpen("board/log", 0, async (fid) => Buffer.from(await fs.read(fid, 0)).toString());
@@ -351,6 +353,67 @@ describe("SwarmController with real Pi children", () => {
 		}
 		await expect(Client.dial(addr, { uname: "observer" })).rejects.toThrow();
 		expect(readFileSync(join(home, ".pi", "agent", "ndb", "presence"), "utf8")).not.toContain(`run=${c.runId}`);
+	}, 120_000);
+
+	it("lets a member refuse its brief, and holds the finish until the coordinator answers", async () => {
+		const cwd = repo();
+		// The project's instructions are its AGENTS.md, for every agent; a CLAUDE.md is not read by members.
+		writeFileSync(join(cwd, "AGENTS.md"), "AGENTS-MARK: run the tests with make test\n");
+		execFileSync("git", ["add", "AGENTS.md"], { cwd });
+		execFileSync("git", ["commit", "-qm", "AGENTS.md"], { cwd });
+		const claude = join(home, ".pi", "agent", "CLAUDE.md");
+		writeFileSync(claude, "CLAUDE-MARK: not for swarm members\n");
+		const from = stub.requests.length;
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			if (r.turn === 0 && r.step === 0)
+				return {
+					tool: "post_message",
+					args: {
+						kind: "reject",
+						ref: 1,
+						text: "Build reader.py from what? Say the input format and when it is done.",
+					},
+				};
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, {}, mentions);
+		const parked = () => c.snapshot().members.every((m) => m.state !== "working" && m.state !== "tool");
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.kind === "reject"), 30_000, "refusal");
+			const refusal = c.board.entries.find((e) => e.kind === "reject")!;
+			expect(refusal).toMatchObject({ from: "worker-1", ref: 1, to: ["coordinator"] });
+			await until(() => mentions.some((e) => e.seq === refusal.seq), 20_000, "coordinator woken");
+			await until(parked, 20_000, "park");
+			land(c, cwd);
+			const unanswered = `@worker-1 refused #1 in #${refusal.seq}, and @coordinator has not answered it`;
+			expect((await c.finishCheck(0)).join("\n")).toContain(unanswered);
+			// A post that does not answer it changes nothing.
+			c.post({ text: "@verifier how is it going?" });
+			await until(parked, 20_000, "park 2");
+			expect((await c.finishCheck(0)).join("\n")).toContain(unanswered);
+			c.post({
+				to: ["worker-1"],
+				kind: "brief",
+				ref: refusal.seq,
+				text: "reader.py reads CSV on stdin and prints each row as a JSON array; done when make test passes.",
+			});
+			await until(() => c.snapshot().members.find((m) => m.id === "worker-1")!.wakes >= 2, 20_000, "rebriefed");
+			await until(parked, 20_000, "park 3");
+			expect((await c.finishCheck(0)).join("\n")).not.toContain("refused");
+			// The member's prompt: the project's AGENTS.md and no CLAUDE.md, and who adjusts a refused request.
+			const system = stub.requests.slice(from).find((r) => r.member === "worker-1")!.system;
+			expect(system).toContain("AGENTS-MARK");
+			expect(system).not.toContain("CLAUDE-MARK");
+			expect(system).toContain("@coordinator writes the team's specs");
+		} finally {
+			hook = undefined;
+			rmSync(claude, { force: true });
+			await c.stop();
+		}
 	}, 120_000);
 
 	it("a mention that races with parking is handed over instead of parked", async () => {

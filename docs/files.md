@@ -69,7 +69,7 @@ agent=worker-1 name=worker-1 version=0.1.0
   - `tenant`: the attach name;
   - `binding`: the protocol;
   - `protocol`: the A2A version.
-- **One line per skill.**
+- **One line per skill.** A member's card has its role as a skill. The coordinator's has a second one, `spec`: it writes the team's specs. A member that refuses a teammate's badly specified request recommends having it adjusted by an agent with that skill, and `!skill=spec` in `cs` finds them. It is a capability, not a rank: a persistent card in the registry decides for its own id.
 
 Values that contain spaces are quoted. A value can't contain a double quote or a line break: in a card made from a member's brief, each double quote becomes a single quote, and line breaks become spaces.
 
@@ -107,11 +107,13 @@ To post, write to `board/post`:
 
 - **Optional headers first:**
   - `To:` the member ids, separated by spaces;
-  - `Kind:` `message` or `result`;
-  - `Ref:` the post you answer.
+  - `Kind:` `message`, `result` or `reject`;
+  - `Ref:` the post you answer, or the one you refuse.
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
 
 A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
+
+A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it says what the request lacks and recommends the fix. No role outranks another on what the work needs, so any member, the coordinator included, may refuse a request it would have to guess at. The refusal goes to whoever made the request, whatever their role, besides anyone in `To:`. A refusal needs a `Ref`, and nobody can refuse their own post or a system post. `swarm_finish` waits until the coordinator has answered each refusal of its own requests: with a later post whose `Ref` is the refusal, or a later brief to that member.
 
 ### ctl
 

@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
 import { type BoardHandler, swarmFiles } from "../board/files.ts";
 import { LocalBoard } from "../board/store.ts";
-import { memberCard } from "../card.ts";
+import { memberCard, writesSpecs } from "../card.ts";
 import { formatEntry } from "../member.ts";
 import { Server } from "../ninep/server.ts";
 import type { SwarmPolicy } from "../policy.ts";
@@ -232,7 +232,26 @@ export function workspaceText(m: PlanMember, cwd: string, noGit = false, root = 
 	}
 }
 
-/** Values for SWARM.md placeholders, for one member of a plan. */
+/**
+ * Who adjusts a request a member refused ({{specs}}), said to member `id`: the members whose card
+ * lists the skill of writing specs (card.ts), by default the coordinator, which writes the briefs.
+ * Without one, whoever made the request fixes it.
+ */
+export function specsText(id: MemberId, writers: readonly MemberId[]): string {
+	const others = writers.filter((w) => w !== id);
+	const all = others.map((w) => `@${w}`).join(" and ");
+	const any = others.map((w) => `@${w}`).join(" or ");
+	if (writers.includes(id))
+		return `You write the team's specs (your card lists the skill spec): when a member asks you to adjust a request that was refused, post the corrected request to whoever refused it, with ref set to the refusal.${others.length ? ` ${all} write specs too.` : ""}`;
+	if (!others.length)
+		return "No one on the team writes specs for the others (no card lists the skill spec): whoever made a refused request fixes it.";
+	return `${all} write${others.length > 1 ? "" : "s"} the team's specs (${others.length > 1 ? "their cards list" : "its card lists"} the skill spec). When you refuse a teammate's request, recommend that they have ${any} adjust it; when a request of yours is refused, fix it or ask ${any} to, with ref set to the refusal.`;
+}
+
+/**
+ * Values for SWARM.md placeholders, for one member of a plan. `specWriters` are the members whose
+ * card lists the skill of writing specs; by default the coordinator, as the cards made from the plan say.
+ */
 export function promptVars(
 	plan: SwarmPlan,
 	m: PlanMember,
@@ -240,6 +259,7 @@ export function promptVars(
 	branch: string,
 	noGit = false,
 	root = cwd,
+	specWriters?: readonly MemberId[],
 ): Vars {
 	const team = plan.members.filter((x) => x.role !== "monitor");
 	const others = team.filter((x) => x.id !== m.id);
@@ -262,6 +282,7 @@ export function promptVars(
 			.join(", "),
 		finish: finishRule(ofRole("verifier")[0] ?? "coordinator", noGit ? undefined : branch),
 		finish_now: finishNow(),
+		specs: specsText(m.id, specWriters ?? ofRole("coordinator")),
 	};
 }
 
@@ -375,6 +396,8 @@ export class SwarmController implements SwarmSource {
 	/** The dial string of the run's file server, once it is up: `unix!<private folder>/swarm`. */
 	addr = "";
 	private registry: Registry | undefined;
+	/** The members whose card lists the skill of writing specs, once looked up (specWriters). */
+	private writers: MemberId[] | undefined;
 	private members = new Map<MemberId, Member>();
 	private queue: MemberId[] = [];
 	private listeners = new Set<() => void>();
@@ -911,6 +934,16 @@ export class SwarmController implements SwarmSource {
 		return kept ? { ...kept, supportedInterfaces: [...made.supportedInterfaces, ...kept.supportedInterfaces] } : made;
 	}
 
+	/**
+	 * Who adjusts a refused request ({{specs}}): the members whose card lists the skill of writing
+	 * specs, in the plan's order. The coordinator's made card has it; a persistent card decides for
+	 * its own id. Looked up once, since cards do not change during a run.
+	 */
+	private specWriters(): MemberId[] {
+		this.writers ??= this.plan.members.filter((m) => writesSpecs(this.cardOf(m.id))).map((m) => m.id);
+		return this.writers;
+	}
+
 	/** List the run's agents in the host's registry; a failure is said on the board, and the run goes on. */
 	private async register(): Promise<void> {
 		if (!this.registry) return;
@@ -958,7 +991,7 @@ export class SwarmController implements SwarmSource {
 			"--append-system-prompt",
 			// {{finish}} is the run's live rule, timed or not, in every section the controller renders.
 			memberSystemPrompt(this.prompts, m.plan.role, {
-				...promptVars(plan, m.plan, m.cwd, this.branch, this.noGit, this.root),
+				...promptVars(plan, m.plan, m.cwd, this.branch, this.noGit, this.root, this.specWriters()),
 				...this.finishVars(),
 			}),
 			// Read-only members cannot edit files; their commands run in a scratch checkout.
@@ -1175,7 +1208,15 @@ export class SwarmController implements SwarmSource {
 			workspace: { kind: "session" as const },
 			brief: "",
 		};
-		const vars = promptVars(this.plan, pm, this.root || this.opts.cwd, this.branch, this.noGit, this.root);
+		const vars = promptVars(
+			this.plan,
+			pm,
+			this.root || this.opts.cwd,
+			this.branch,
+			this.noGit,
+			this.root,
+			this.specWriters(),
+		);
 		return { ...vars, ...this.finishVars() };
 	}
 
@@ -1223,7 +1264,7 @@ export class SwarmController implements SwarmSource {
 	private runVars(minutes?: number): Vars {
 		const pm = this.plan.members.find((m) => m.role === "coordinator");
 		const base = pm
-			? promptVars(this.plan, pm, this.root, this.branch, this.noGit, this.root)
+			? promptVars(this.plan, pm, this.root, this.branch, this.noGit, this.root, this.specWriters())
 			: { branch: this.branch, goal: this.plan.goal };
 		return {
 			...base,
@@ -1505,7 +1546,7 @@ export class SwarmController implements SwarmSource {
 		const unread = this.board.unreadFor(m.plan.id);
 		const which = unread.length ? `#${unread.join(", #")}` : "the board";
 		const wake = section(this.prompts, "wake", {
-			...promptVars(this.plan, m.plan, m.cwd, this.branch, this.noGit, this.root),
+			...promptVars(this.plan, m.plan, m.cwd, this.branch, this.noGit, this.root, this.specWriters()),
 			...this.finishVars(),
 		});
 		return [`New posts for you on the swarm board: ${which}.`, this.checkoutNote(latest), wake]
@@ -1893,6 +1934,23 @@ export class SwarmController implements SwarmSource {
 				text: `${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} still working (a turn is in progress).`,
 				who: [],
 			});
+		// A member that refused a request of the coordinator's waits for its answer: a corrected request
+		// (a post that refs the refusal, or a later brief to that member) or why the work is dropped.
+		for (const r of this.board.entries) {
+			const asked = r.kind === "reject" ? this.board.entries.find((e) => e.seq === r.ref) : undefined;
+			if (asked?.from !== "coordinator") continue;
+			const answered = this.board.entries.some(
+				(e) =>
+					e.seq > r.seq &&
+					e.from === "coordinator" &&
+					(e.ref === r.seq || (e.kind === "brief" && e.to.includes(r.from as MemberId))),
+			);
+			if (!answered)
+				unmet.push({
+					text: `@${r.from} refused #${asked.seq} in #${r.seq}, and @coordinator has not answered it: post a corrected brief to @${r.from} with ref ${r.seq}, or say there why that work is dropped.`,
+					who: [],
+				});
+		}
 		const verifier = this.plan.members.find((m) => m.role === "verifier")?.id;
 		// Only a verifier's result post to the coordinator is a report: status updates and questions,
 		// even ones naming a commit, are not.

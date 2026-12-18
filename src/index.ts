@@ -110,7 +110,12 @@ export interface LiveSwarm extends SwarmSource {
 	/** The coordinator's swarm_finish rule, with the time left in a timed run. */
 	finishRule?(): string;
 	stopMember(id: MemberId): Promise<string>;
-	post(draft: { to?: string[]; text: string; kind?: "message" | "result"; ref?: number }): BoardEntry;
+	post(draft: {
+		to?: string[];
+		text: string;
+		kind?: "message" | "result" | "reject" | "brief";
+		ref?: number;
+	}): BoardEntry;
 	/**
 	 * After a coordinator post, or an attempt the board refused (`failed`): a note for the coordinator
 	 * and whether its turn ends (it has posted many times this turn with no reply, has no posts left,
@@ -820,8 +825,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			parameters: Type.Object({
 				text: Type.String(),
 				to: Type.Optional(Type.Array(Type.String())),
-				kind: Type.Optional(Type.Union([Type.Literal("message"), Type.Literal("result")])),
-				ref: Type.Optional(Type.Number()),
+				kind: Type.Optional(
+					Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {
+						description:
+							"brief for a corrected brief that answers a member's refusal (set ref to it); reject to refuse a member's badly specified request in ref",
+					}),
+				),
+				ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, params) {

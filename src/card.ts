@@ -152,8 +152,31 @@ const clip = (s: string, max: number) => {
 };
 
 /**
- * The card of a swarm member: one skill, its role, described by its brief. `addr` is the dial
- * string of the swarm's 9P server; the member's own tree is reached with its id as attach name.
+ * The skill of writing the team's specs: a member refuses a badly specified request and recommends
+ * that whoever asked have an agent with this skill adjust it. A capability on a card, not a rank: the
+ * coordinator's card has it because the coordinator writes the briefs, and a persistent card in the
+ * registry can give it to another agent or leave it out.
+ */
+export const SPEC_SKILL = "spec";
+
+const specSkill: AgentSkill = {
+	id: SPEC_SKILL,
+	name: SPEC_SKILL,
+	description:
+		"Writes the team's specs: turns a request into one a member can do without guessing (the goal, the inputs, what must hold, and how to tell it is done), and adjusts a request a member refused.",
+	tags: ["swarmfs", SPEC_SKILL],
+	inputModes: ["text/plain"],
+	outputModes: ["text/plain"],
+};
+
+/** Whether a card lists the skill of writing specs. */
+export const writesSpecs = (card: AgentCard | undefined): boolean =>
+	Boolean(card?.skills.some((s) => s.id === SPEC_SKILL));
+
+/**
+ * The card of a swarm member: its role as a skill, described by its brief, and for the coordinator
+ * the skill of writing specs too. `addr` is the dial string of the swarm's 9P server; the member's
+ * own tree is reached with its id as attach name.
  */
 export function memberCard(
 	m: { id: AgentId; role: string; brief: string },
@@ -179,6 +202,7 @@ export function memberCard(
 				inputModes: ["text/plain"],
 				outputModes: ["text/plain"],
 			},
+			...(m.role === "coordinator" ? [specSkill] : []),
 		],
 	};
 }

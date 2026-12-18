@@ -81,6 +81,38 @@ describe("LocalBoard", () => {
 		expect(board.unreadFor("worker-1")).toEqual([late.seq]);
 	});
 
+	it("sends a refusal to whoever made the request it refuses, whatever their role", () => {
+		const board = new LocalBoard(tmp(), ROSTER);
+		const brief = board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Do the thing" });
+		const no = board.postSync("worker-1", { kind: "reject", ref: brief.seq, text: "Which thing? Name the file." });
+		expect(no).toMatchObject({ kind: "reject", ref: 1, to: ["coordinator"] });
+		// A teammate's request is refused the same way, and an explicit recipient is kept.
+		const ask = board.postSync("worker-2", { text: "@verifier check it" });
+		expect(
+			board.postSync("verifier", { kind: "reject", ref: ask.seq, to: ["coordinator"], text: "Check what?" }).to,
+		).toEqual(["coordinator", "worker-2"]);
+		// The coordinator may refuse a member's request too: no one outranks anyone on what the work needs.
+		expect(board.postSync("coordinator", { kind: "reject", ref: ask.seq, text: "Say which file" }).to).toEqual([
+			"worker-2",
+		]);
+		// The user's posts are not on the roster: the refusal goes on the board for everyone.
+		const user = board.postSync("user", { text: "make it better" });
+		expect(board.postSync("worker-1", { kind: "reject", ref: user.seq, text: "Better how?" }).to).toEqual([]);
+	});
+
+	it("refuses a refusal of nothing, of your own post, or of the system's", () => {
+		const board = new LocalBoard(tmp(), ROSTER);
+		const own = board.postSync("worker-1", { text: "I take parse.py" });
+		const system = board.postSync("system", { kind: "system", text: "@worker-1 started" });
+		expect(() => board.postSync("worker-1", { kind: "reject", text: "no" })).toThrow(/Set ref to the number/);
+		expect(() => board.postSync("worker-1", { kind: "reject", ref: 99, text: "no" })).toThrow(/Set ref to the number/);
+		expect(() => board.postSync("worker-1", { kind: "reject", ref: own.seq, text: "no" })).toThrow(/your own post/);
+		expect(() => board.postSync("worker-2", { kind: "reject", ref: system.seq, text: "no" })).toThrow(
+			/is a system post, not a request/,
+		);
+		expect(board.last).toBe(2);
+	});
+
 	it("notifies subscribers of each post", () => {
 		const board = new LocalBoard(tmp(), ROSTER);
 		const seen: BoardEntry[] = [];
@@ -169,6 +201,10 @@ describe("board files", () => {
 			const outsider = new BoardFiles(addr, "mallory");
 			await expect(outsider.post({ text: "hi" })).rejects.toThrow(/not a member/);
 			outsider.close();
+			// A refusal goes through the files like any post, to whoever asked.
+			const refused = await verifier.post({ kind: "reject", ref: 1, text: "Ready how? Name the commit." });
+			expect(refused.entry).toMatchObject({ kind: "reject", ref: 1, to: ["worker-1"] });
+			await expect(verifier.post({ kind: "reject", text: "no" })).rejects.toThrow(/Set ref/);
 		} finally {
 			worker.close();
 			verifier.close();

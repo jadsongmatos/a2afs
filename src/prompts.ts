@@ -53,6 +53,7 @@ export const PLACEHOLDERS = [
 	"minutes",
 	"finish",
 	"finish_now",
+	"specs",
 ] as const;
 export type Vars = Partial<Record<(typeof PLACEHOLDERS)[number], string | number>>;
 

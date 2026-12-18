@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 308 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 313 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -84,6 +84,28 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - Não há autenticação: o que protege a árvore é a permissão do socket Unix.
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
 - **Montar a árvore com `9pfuse`:** não foi testado, porque este ambiente não tem FUSE.
+
+## Sem hierarquia rígida
+
+Um agente especialista pode recusar uma tarefa mal especificada. Ninguém manda em ninguém sobre o que o trabalho precisa: o coordenador planeja e distribui o trabalho, mas um brief é um pedido, não uma ordem.
+
+- **A recusa é um post do tipo `reject`** (o `rejected` do A2A), com `Ref` apontando o pedido recusado. Ela diz o que falta e recomenda a correção.
+  - Vai para quem fez o pedido, qualquer que seja o papel. O coordenador também pode recusar o pedido de um membro.
+  - Ninguém recusa o próprio post nem um post do sistema.
+- **Quem ajusta a especificação** é quem tem a skill `spec` no cartão. O cartão do coordenador a tem, porque é ele quem escreve os briefs.
+  - A regra é uma capacidade, não um cargo: um cartão persistente em `~/.pi/agent/ndb/local` decide pelo próprio id.
+  - Quem recusa o pedido de um colega recomenda que ele peça o ajuste a quem tem a skill. Sem ninguém com a skill, quem pediu corrige o próprio pedido.
+  - O `cs` acha essa pessoa: `!skill=spec`.
+- **O `swarm_finish` espera** o coordenador responder a cada recusa de um pedido dele. Conta como resposta um post dele com `Ref` na recusa, ou um brief novo para aquele membro.
+- **Os membros leem só AGENTS.md** entre os arquivos de contexto do Pi. Um CLAUDE.md é descartado, mesmo numa pasta sem AGENTS.md.
+
+### Execução com modelo de verdade
+
+Em 18 de dezembro de 2026, uma execução com o GLM 5.3 Flash, pela API da NVIDIA, terminou em 29 minutos com `swarm_finish` aceito. Isso foi antes da recusa existir.
+
+- O coordenador montou a equipe: dois workers e um verificador. Os membros postaram pelos arquivos 9P, e o `9p` do plan9port leu o quadro e os status durante a execução.
+- Os dois erros registrados foram `ECONNRESET` da API da NVIDIA, não do swarmfs.
+- A próxima execução usa uma tarefa do SmallMath, do projeto smolswarm, corrigida pelo avaliador da própria tarefa.
 
 ## Fases 2 a 5
 

@@ -17,7 +17,7 @@ import type { BoardEntry, MemberId, PostKind } from "./types.ts";
 export interface Draft {
 	text: string;
 	to?: MemberId[];
-	kind?: "message" | "result";
+	kind?: "message" | "result" | "reject";
 	ref?: number;
 	/** The commit the member's checkout was at when its last bash command ended. */
 	tested?: string;
@@ -27,7 +27,7 @@ export interface Draft {
 
 const ENTRY_HEADERS = ["seq", "date", "from", "to", "kind", "ref", "wake"] as const;
 const DRAFT_HEADERS = ["to", "kind", "ref", "tested", "ran"] as const;
-const KINDS: PostKind[] = ["brief", "result", "message", "system", "alert"];
+const KINDS: PostKind[] = ["brief", "result", "message", "reject", "system", "alert"];
 
 /**
  * Headers and body. Headers are the leading lines of the form `Name: value` whose name is one of
@@ -124,7 +124,8 @@ export function parseDraft(text: string): Draft {
 	if (to.length) d.to = to;
 	const kind = h.get("kind");
 	if (kind !== undefined) {
-		if (kind !== "message" && kind !== "result") throw new Error(`Kind must be message or result, not ${kind}`);
+		if (kind !== "message" && kind !== "result" && kind !== "reject")
+			throw new Error(`Kind must be message, result or reject, not ${kind}`);
 		d.kind = kind;
 	}
 	const ref = h.get("ref");
