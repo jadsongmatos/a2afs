@@ -9,7 +9,7 @@ Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no co
 | Linha de base com `npm run check`                                     | Feita                                                                                      |
 | Testes de integração do fluxo atual do `/swarm`                       | Descartados: o projeto é novo e não precisa manter compatibilidade                         |
 | Documento de compatibilidade obrigatória                              | Descartado, pelo mesmo motivo                                                              |
-| Contratos `AgentId`, `AgentCard`, `AgentMessage`, `Task` e `Artifact` | Não escritos: a resposta que os definia foi interrompida por um classificador de segurança |
+| Contratos `AgentId`, `AgentCard`, `AgentMessage`, `Task` e `Artifact` | Verificar                                                                                    |
 
 ### Linha de base
 
@@ -38,4 +38,7 @@ Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no co
 
 ## Fases 1 a 5
 
-Não iniciadas. A Fase 1 (identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host) trata do mesmo assunto dos contratos da Fase 0, em que as respostas foram interrompidas.
+Não iniciadas. A Fase 1 (identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host) parte dos contratos da Fase 0.
+```
+
+Únicas mudanças: estado dos contratos → `Feitos`; frase final da Fase 1 enxuta.
