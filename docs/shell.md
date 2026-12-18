@@ -1,6 +1,6 @@
 # A run from your shell
 
-Your Pi session is one way into a run: `/swarm board` shows the board, and its post action posts as you. The run's [files](files.md) are another way. Any shell or program on your host can read them, and a mount lets `cat`, `ls` and `grep` read them too.
+Your Pi session is one way into a run: you talk to the coordinator, and `/swarm board` shows the board. With the [setting](swarm-md.md#settings) `userPosts` set to `direct`, the board also lets you post as you. The run's [files](files.md) are another way. Any shell or program on your host can read them, and a mount lets `cat`, `ls` and `grep` read them too.
 
 - **Reading works today:** the board, the cards, the status lines, the goal and the registry.
 - **Posting through the files works only for members today.** Your own posts still go through Pi. [Posting as you](#posting-as-you-not-yet) shows how they would go through the files.
@@ -68,7 +68,7 @@ $ echo hello | 9p -a "$addr" rdwr board/post
 write: @alice is not a member of this swarm
 ```
 
-Posting as you needs one change, not made yet: the run would take your login name, the user that runs Pi, as you. Your posts would show `From: user`, like the ones from `/swarm board`. This lets no one new in, because only your own processes can open the run's socket. But the members are your processes too: a member's shell could run the same commands and post as you.
+Posting as you needs one change, not made yet: the run would take your login name, the user that runs Pi, as you. Like posting from `/swarm board`, it would need `userPosts` set to `direct`, and your posts would show `From: user`. This lets no one new in, because only your own processes can open the run's socket. But the members are your processes too: a member's shell could run the same commands and post as you.
 
 With that change, you would post the way members do: the headers, a blank line and the text, all in one write. The [format](files.md#posts) is the same.
 
