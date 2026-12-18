@@ -7,6 +7,7 @@ As pendências da branch `pi-swarm` estão no `PENDENCIAS.md` daquela branch.
 ## Parado
 
 - **Descoberta dos agentes por uma pasta comum.** O pedido era cada agente se anunciar como `agent.<nome>` na pasta padrão do plan9port, com o coordenador procurando lá também, e testar isso no Pi. Parou antes de qualquer mudança no código: a resposta que fazia a mudança foi interrompida por um classificador de segurança.
+- **Resposta direta, sem tarefa.** O A2A permite que o agente responda só com uma mensagem, sem criar tarefa (§3.1.1 da especificação). A ideia era um arquivo de pergunta e resposta por descritor, como o `/net/cs`. Parou no desenho, antes de qualquer mudança no código: a resposta que fazia o desenho foi interrompida por um classificador de segurança.
 
 ## Esperando outras pessoas
 
@@ -15,7 +16,6 @@ As pendências da branch `pi-swarm` estão no `PENDENCIAS.md` daquela branch.
 
 ## Por fazer
 
-- **Resposta direta, sem tarefa:** o A2A permite que o agente responda só com uma mensagem, sem criar tarefa (§3.1.1 da especificação). O a2afs ainda não tem isso.
 - **Dataset de SFT:**
   - só 5 pedidos foram rodados com modelo de verdade; faltam muitos pedidos variados, cada um rodado várias vezes;
   - o filtro dos traces só tira as falhas do provedor; faltam filtros para erros de ferramenta e para bytes binários na conversa;
