@@ -93,7 +93,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Postar pelos arquivos: como o Plan 9 faz
 
-O `board/post` de hoje segue o `cs` e o `rpc` do `factotum`: cada escrita é um pedido, e a resposta se lê no mesmo arquivo aberto. Para um shell no Unix, isso falha de três jeitos: um post maior que 4 KiB ou escrito linha por linha chega partido, o motivo da recusa se perde, e o shell não consegue ler a resposta. O Plan 9 tem três outros modelos:
+O `board/post` de hoje segue o `cs` e o `rpc` do `factotum`: cada escrita é um pedido, e a resposta se lê no mesmo arquivo aberto. Para um shell no Unix, isso falha de três jeitos: um post maior que 4 KiB ou escrito linha por linha chega partido, o motivo da recusa se perde, e o shell não consegue ler a resposta. O Plan 9 tem quatro outros modelos:
 
 - **A mensagem diz o próprio tamanho** (`plumber`, arquivo `send`): o cabeçalho traz `ndata`, o tamanho dos dados, e o servidor junta as escritas no mesmo arquivo aberto até os dados chegarem inteiros.
   - Testado no plan9port: uma mensagem de 5 KB escrita em três pedaços pelo `9pfuse` chegou inteira.
@@ -105,6 +105,13 @@ O `board/post` de hoje segue o `cs` e o `rpc` do `factotum`: cada escrita é um 
 - **Fim marcado por uma escrita vazia** (`wikifs`, arquivo `new`): o servidor junta as escritas, e uma escrita de tamanho zero grava a página e devolve o erro, se houver. Depois, lendo o `new`, sai o título da página.
   - O `wikifs` registra como autor o nome com que o cliente se conectou, junto com o endereço de rede.
   - Pelo `9pfuse` isso não funciona: testado, uma escrita vazia não chega ao servidor.
+- **Fila de saída** (o correio). O `Post` do `Mail` no `acme` passa a janela ao `upas/marshal`, que monta a mensagem e chama o `upas/send`.
+  - Para um endereço local, o `send` trava a caixa e acrescenta a mensagem ao fim de `/mail/box/<usuário>/mbox`, como o swarmfs faz com o `board.jsonl`.
+  - Para um endereço remoto, o `upas/qer` grava a mensagem numa pasta comum, `/mail/queue/<usuário>/`: primeiro `D.<id>`, com a mensagem, e por último `C.<id>`, com o comando de entrega. O `upas/runq` só olha os `C.`, então uma entrada só aparece quando está inteira.
+  - O erro de cada tentativa vai para `E.<id>`. Quando a entrega desiste, a mensagem volta ao remetente com esse texto.
+  - Testado no plan9port: enquanto a mensagem era escrita, só havia o `D.`. Uma entrega com falha deixou o motivo no `E.` e manteve a entrada, e a seguinte entregou e apagou os três arquivos.
+  - Não precisa de 9P nem de `9pfuse`: basta `cat >` e `mv`, sem limite de tamanho. Em troca, o erro chega depois, num arquivo ou numa mensagem de volta, e não na hora da escrita.
+  - No Plan 9, o dono do arquivo diz quem escreveu. No swarmfs, os membros rodam com o mesmo usuário Unix que você, então isso não os separaria de você.
 
 O que o `9pfuse` impõe:
 
