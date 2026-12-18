@@ -28,7 +28,13 @@ Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no co
   - minimatch: a `main` do pi já fixa o 11.0.13. A troca sai quando uma versão do pi trouxer isso e o pi-swarm passar a usá-la.
   - semver: a `main` do pi ainda fixa o 7.8.5, em `packages/coding-agent` e em `apps/p4`. A troca fica até o pi atualizar.
 - **Por que não um fork do pi-coding-agent:** ele fica dentro do monorepo `earendil-works/pi`, e o npm não instala um pacote de dentro de um monorepo direto do git. O fork teria de ser publicado no npm com outro nome e atualizado a cada versão do pi. Além disso, o pi-swarm declara o pi-coding-agent como `peerDependency`: quem usa o pi-swarm roda o pi que tem instalado, então o fork só mudaria o ambiente de desenvolvimento.
-- **Pedir a troca do semver ao pi:** o `CONTRIBUTING.md` do pi fecha automaticamente issues e PRs de quem não está em `.github/APPROVED_CONTRIBUTORS`, só aceita PR depois de um `lgtm` de um mantenedor e pede que a issue seja escrita pela própria pessoa, sem texto gerado por IA. Quem ignora essas regras duas vezes tem a conta bloqueada. Por isso não há PR preparado: o caminho é uma issue curta, escrita pelo dono da conta, num dos modelos do repositório.
+- **Verificar depois se o pi já resolveu:** não foi aberta issue nem PR no pi. Para ver se a versão mais nova do pi-coding-agent já traz o minimatch 11.0.13 ou mais novo e o semver 7.8.6 ou mais novo:
+
+  ```sh
+  npm view @earendil-works/pi-coding-agent@latest version dependencies.minimatch dependencies.semver
+  ```
+
+  Em 18 de dezembro de 2026, a mais nova era a 1.10.0, ainda com minimatch 11.0.9 e semver 7.8.5. Quando uma versão trouxer as duas correções e tiver pelo menos 3 dias de publicada, por causa do `check:lockfile`, atualizar o pi-coding-agent do pi-swarm para ela e tirar o `overrides`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
 
 ## Fases 1 a 5
 
