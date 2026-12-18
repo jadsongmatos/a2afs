@@ -1,7 +1,7 @@
 {
-	"name": "@huggingface/pi-swarm",
+	"name": "swarmfs",
 	"version": "0.1.0",
-	"description": "Pi extension that runs a coordinator, workers and a verifier on a local board",
+	"description": "Pi extension that runs a coordinator, workers and a verifier on a board served as files over 9P",
 	"type": "module",
 	"license": "Apache-2.0",
 	"private": true,
@@ -9,11 +9,14 @@
 		"pi-package",
 		"pi-extension",
 		"swarm",
-		"multi-agent"
+		"multi-agent",
+		"9p",
+		"plan9",
+		"a2a"
 	],
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/huggingface/pi-swarm.git"
+		"url": "git+https://github.com/jadsongmatos/a2afs.git"
 	},
 	"engines": {
 		"node": ">=22.19.0"

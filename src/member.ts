@@ -18,24 +18,24 @@ export { landsAt, toolPath };
 
 export const ENV = {
 	/** The dial string of the run's file server (unix!/path). */
-	addr: "PI_SWARM_ADDR",
-	member: "PI_SWARM_MEMBER",
+	addr: "SWARMFS_ADDR",
+	member: "SWARMFS_MEMBER",
 	/** JSON file of SWARM.md tool texts, written by the controller. */
-	tools: "PI_SWARM_TOOLS",
+	tools: "SWARMFS_TOOLS",
 	/** The member's private scratch folder, the one place besides its workspace it may write. */
-	scratch: "PI_SWARM_SCRATCH",
+	scratch: "SWARMFS_SCRATCH",
 	/** The run's branch namespace (`swarm/<run-id>/`), for a member with a worktree of its own. */
-	refs: "PI_SWARM_REFS",
+	refs: "SWARMFS_REFS",
 	/** The member's own branch (unset for a read-only member, whose checkout stays detached). */
-	own: "PI_SWARM_OWN_BRANCH",
+	own: "SWARMFS_OWN_BRANCH",
 	/** The run's team branch. */
-	team: "PI_SWARM_TEAM_BRANCH",
+	team: "SWARMFS_TEAM_BRANCH",
 	/** Every member's own branch, space-separated: only its owner may move it. */
-	branches: "PI_SWARM_BRANCHES",
+	branches: "SWARMFS_BRANCHES",
 	/** "1" for a verifier in a git repository: report with each post where its last command ran. */
-	reportHead: "PI_SWARM_REPORT_HEAD",
+	reportHead: "SWARMFS_REPORT_HEAD",
 	/** "1" for a verifier outside git: report with each post its folder before and after its last command. */
-	reportFolder: "PI_SWARM_REPORT_FOLDER",
+	reportFolder: "SWARMFS_REPORT_FOLDER",
 } as const;
 
 /** A tool's description, snippet and guidelines: SWARM.md's text over the built-in one. */

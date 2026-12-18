@@ -4,7 +4,7 @@ While a run runs, the controller serves it as a tree of text files over 9P2000, 
 
 ## Where the files are
 
-Each run serves its files on a Unix socket, `unix!<folder>/swarm`. The folder is a new one in the system's temporary folder, and only you can enter it. Members get this address in `PI_SWARM_ADDR`. The folder goes away when the run ends.
+Each run serves its files on a Unix socket, `unix!<folder>/swarm`. The folder is a new one in the system's temporary folder, and only you can enter it. Members get this address in `SWARMFS_ADDR`. The folder goes away when the run ends.
 
 To find a running member's address, run `/swarm agents`, or ask the host's [registry](#the-registry) from a shell. These examples use [plan9port](https://github.com/9fans/plan9port)'s `ndbquery` and `9p`:
 
@@ -55,10 +55,10 @@ A card is one ndb entry. The first line is at the margin, and the other lines st
 
 ```text
 agent=worker-1 name=worker-1 version=0.1.0
-	description="The worker of a pi-swarm team: Write wordcount.py with count(text) returning (lines, words, chars)."
+	description="The worker of a swarmfs team: Write wordcount.py with count(text) returning (lines, words, chars)."
 	inputmode=text/plain outputmode=text/plain streaming=no
-	addr=unix!/tmp/pi-swarm-Ab12Cd/swarm tenant=worker-1 binding=9P2000 protocol=1.0
-	skill=worker name=worker description="Write wordcount.py with count(text) returning (lines, words, chars)." tag=pi-swarm tag=worker inputmode=text/plain outputmode=text/plain
+	addr=unix!/tmp/swarmfs-Ab12Cd/swarm tenant=worker-1 binding=9P2000 protocol=1.0
+	skill=worker name=worker description="Write wordcount.py with count(text) returning (lines, words, chars)." tag=swarmfs tag=worker inputmode=text/plain outputmode=text/plain
 ```
 
 - **First line:** the id, the name and the version.

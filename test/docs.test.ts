@@ -156,9 +156,9 @@ describe("llama.cpp docs", () => {
 });
 
 describe("quickstart", () => {
-	it("is four steps, with no path to a pi-swarm checkout", () => {
+	it("is four steps, with no path to a swarmfs checkout", () => {
 		expect(all(/^## (\d)\. /gm, quickstart)).toEqual(["1", "2", "3", "4"]);
-		expect(quickstart).not.toMatch(/~\/\.pi\/agent\/git|\/path\/to|~\/pi-swarm/);
+		expect(quickstart).not.toMatch(/~\/\.pi\/agent\/git|\/path\/to|~\/swarmfs/);
 	});
 
 	it("runs the swarm from the user's own repository, with no setup commands", () => {
@@ -196,14 +196,14 @@ describe("quickstart", () => {
 
 describe("install and paths", () => {
 	it("every page installs the extension from its repository, never from a local path", () => {
-		expect(SOURCE).toBe("git:github.com/huggingface/pi-swarm");
+		expect(SOURCE).toBe("git:github.com/jadsongmatos/a2afs");
 		for (const p of PAGES) {
 			expect(page[p], p).toMatch(new RegExp(`^pi install ${SOURCE}$`, "m"));
 			for (const [, src] of page[p].matchAll(/pi (?:install|-e) (\S+)/g)) {
 				if (p === "README.md" && src === ".") continue;
 				expect((src ?? "").replace(/[`.,]+$/, ""), `${p}: ${src}`).toBe(SOURCE);
 			}
-			expect(page[p], p).not.toMatch(/\/path\/to\/pi-swarm|~\/pi-swarm/);
+			expect(page[p], p).not.toMatch(/\/path\/to\/swarmfs|~\/swarmfs/);
 		}
 	});
 

@@ -3,7 +3,7 @@
 //	agent=graficos name=graficos version=0.1
 //		description="Draws bar charts from CSV tables"
 //		inputmode=text/csv inputmode=text/plain outputmode=image/png streaming=yes
-//		addr=unix!/tmp/pi-swarm-x/swarm tenant=graficos binding=9P2000 protocol=1.0
+//		addr=unix!/tmp/swarmfs-x/swarm tenant=graficos binding=9P2000 protocol=1.0
 //		skill=bars name="Bar chart" description="..." tag=csv example="..." inputmode=text/csv outputmode=image/png
 //
 // One entry per agent, keyed by `agent=` (its AgentId). Lines with `addr=` are its interfaces and
@@ -162,7 +162,7 @@ export function memberCard(
 	const brief = clip(m.brief, 500);
 	return {
 		name: m.id,
-		description: clip(`The ${m.role} of a pi-swarm team: ${m.brief}`, 500),
+		description: clip(`The ${m.role} of a swarmfs team: ${m.brief}`, 500),
 		supportedInterfaces: opts.addr
 			? [{ url: dialToUrl(opts.addr), protocolBinding: NINEP_BINDING, protocolVersion: A2A_VERSION, tenant: m.id }]
 			: [],
@@ -175,7 +175,7 @@ export function memberCard(
 				id: m.role,
 				name: m.role,
 				description: brief,
-				tags: ["pi-swarm", m.role],
+				tags: ["swarmfs", m.role],
 				inputModes: ["text/plain"],
 				outputModes: ["text/plain"],
 			},

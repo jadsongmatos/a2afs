@@ -65,18 +65,18 @@ export async function hasCommit(root: string): Promise<boolean> {
  * It is built in a private index (`indexFile`) and gets no ref: the user's HEAD, branch, index and
  * config are untouched. Ignored files and the `exclude` globs are left out; an empty tree gives an
  * empty commit. Author and committer are whoever git resolves (`git var`); a role it cannot resolve
- * is pi-swarm.
+ * is swarmfs.
  */
 export async function snapshotCommit(root: string, indexFile: string, exclude: string[]): Promise<string> {
 	const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: indexFile };
 	const g = async (...args: string[]) => (await run("git", args, { cwd: root, env })).stdout.trim();
 	for (const role of ["AUTHOR", "COMMITTER"]) {
 		if (await g("var", `GIT_${role}_IDENT`).then(Boolean, () => false)) continue;
-		env[`GIT_${role}_NAME`] = "pi-swarm";
-		env[`GIT_${role}_EMAIL`] = "pi-swarm@localhost";
+		env[`GIT_${role}_NAME`] = "swarmfs";
+		env[`GIT_${role}_EMAIL`] = "swarmfs@localhost";
 	}
 	await g("add", "-A", "--", ".", ...exclude.map((p) => `:(exclude,glob)${p}`));
-	return g("commit-tree", await g("write-tree"), "-m", "pi-swarm base");
+	return g("commit-tree", await g("write-tree"), "-m", "swarmfs base");
 }
 
 export interface Worktree {
@@ -326,8 +326,8 @@ export function checkoutChanges(before: CheckoutState, after: CheckoutState): st
  * the pin too.
  */
 const GIT_WRAPPER = `#!/bin/sh
-# pi-swarm: git for a swarm member (see gitWrapper in src/controller/git.ts).
-if [ -n "\${PI_SWARM_GIT_DIR:-}" ] && [ "\${GIT_DIR:-}" = "$PI_SWARM_GIT_DIR" ]; then
+# swarmfs: git for a swarm member (see gitWrapper in src/controller/git.ts).
+if [ -n "\${SWARMFS_GIT_DIR:-}" ] && [ "\${GIT_DIR:-}" = "$SWARMFS_GIT_DIR" ]; then
 	dir=$(pwd -P)
 	want=
 	sub=
@@ -355,7 +355,7 @@ if [ -n "\${PI_SWARM_GIT_DIR:-}" ] && [ "\${GIT_DIR:-}" = "$PI_SWARM_GIT_DIR" ];
 	init | clone) lift=1 ;;
 	esac
 	if [ -z "$lift" ] && [ -n "$dir" ]; then
-		for top in "\${PI_SWARM_WORKTREE:-}" "\${PI_SWARM_SCRATCH_DIR:-}"; do
+		for top in "\${SWARMFS_WORKTREE:-}" "\${SWARMFS_SCRATCH_DIR:-}"; do
 			[ -n "$top" ] || continue
 			case "$dir/" in
 			"$top"/?*) ;;
@@ -374,7 +374,7 @@ if [ -n "\${PI_SWARM_GIT_DIR:-}" ] && [ "\${GIT_DIR:-}" = "$PI_SWARM_GIT_DIR" ];
 	fi
 	[ -n "$lift" ] && unset GIT_DIR GIT_WORK_TREE
 fi
-exec "$PI_SWARM_GIT" "$@"
+exec "$SWARMFS_GIT" "$@"
 `;
 
 /** The git executable on `path` (a PATH value), as an absolute path, or undefined. */

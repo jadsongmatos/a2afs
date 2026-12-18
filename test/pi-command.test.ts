@@ -66,7 +66,7 @@ describe("piCommand", () => {
 		const { bin, cli } = globalInstall();
 		rmSync(cli);
 		for (const argv1 of [bin, cli, "/nonexistent/bin/pi", tmpdir()])
-			expect(() => piCommand({}, [NODE, argv1], NODE)).toThrow(`${argv1} is not a file. Set PI_SWARM_PI`);
+			expect(() => piCommand({}, [NODE, argv1], NODE)).toThrow(`${argv1} is not a file. Set SWARMFS_PI`);
 		expect(() => piCommand({}, [NODE], NODE)).toThrow(/script path is unknown.*reinstall Pi/);
 	});
 
@@ -76,27 +76,27 @@ describe("piCommand", () => {
 		expect(piCommand({}, [PI], PI)).toEqual({ command: PI, args: [] });
 	});
 
-	it("PI_SWARM_PI takes precedence over argv[1]", () => {
+	it("SWARMFS_PI takes precedence over argv[1]", () => {
 		const { bin, cli } = globalInstall();
 		const other = file("cli.mjs", "console.log('other');\n");
-		expect(piCommand({ PI_SWARM_PI: other }, [NODE, bin], NODE)).toEqual({ command: NODE, args: [other] });
-		expect(() => piCommand({ PI_SWARM_PI: "/missing/cli.js" }, [NODE, bin], NODE)).toThrow(
-			"PI_SWARM_PI=/missing/cli.js is not a file",
+		expect(piCommand({ SWARMFS_PI: other }, [NODE, bin], NODE)).toEqual({ command: NODE, args: [other] });
+		expect(() => piCommand({ SWARMFS_PI: "/missing/cli.js" }, [NODE, bin], NODE)).toThrow(
+			"SWARMFS_PI=/missing/cli.js is not a file",
 		);
-		expect(() => piCommand({ PI_SWARM_PI: "/missing/bin/pi" }, [NODE, bin], NODE)).toThrow(/reinstall Pi/);
-		expect(piCommand({ PI_SWARM_PI: "pi" }, [NODE, cli], NODE)).toEqual({ command: "pi", args: [] });
-		expect(piCommand({ PI_SWARM_PI: bin }, [NODE], NODE)).toEqual({ command: NODE, args: [cli] });
+		expect(() => piCommand({ SWARMFS_PI: "/missing/bin/pi" }, [NODE, bin], NODE)).toThrow(/reinstall Pi/);
+		expect(piCommand({ SWARMFS_PI: "pi" }, [NODE, cli], NODE)).toEqual({ command: "pi", args: [] });
+		expect(piCommand({ SWARMFS_PI: bin }, [NODE], NODE)).toEqual({ command: NODE, args: [cli] });
 		const wrapper = file("pi", "#!/bin/sh\nexit 0\n");
-		expect(piCommand({ PI_SWARM_PI: wrapper }, [NODE, bin], NODE)).toEqual({ command: wrapper, args: [] });
+		expect(piCommand({ SWARMFS_PI: wrapper }, [NODE, bin], NODE)).toEqual({ command: wrapper, args: [] });
 	});
 
-	it("finds a bare PI_SWARM_PI name on PATH, never in the cwd", () => {
+	it("finds a bare SWARMFS_PI name on PATH, never in the cwd", () => {
 		const onPath = file("pi", "#!/bin/sh\necho PATH pi\n");
 		const cwd = dirname(file("pi", "#!/usr/bin/env node\nconsole.log('local pi');\n"));
 		const was = process.cwd();
 		process.chdir(cwd);
 		try {
-			const pi = piCommand({ PI_SWARM_PI: "pi" }, [NODE, "/nonexistent/bin/pi"], NODE);
+			const pi = piCommand({ SWARMFS_PI: "pi" }, [NODE, "/nonexistent/bin/pi"], NODE);
 			expect(pi).toEqual({ command: "pi", args: [] });
 			const r = spawnSync(pi.command, pi.args, { cwd, encoding: "utf8", env: { PATH: dirname(onPath) } });
 			expect(r.stdout.trim()).toBe("PATH pi");
@@ -105,27 +105,27 @@ describe("piCommand", () => {
 		}
 	});
 
-	it("resolves a relative PI_SWARM_PI path against the cwd it was set in", () => {
+	it("resolves a relative SWARMFS_PI path against the cwd it was set in", () => {
 		const cli = file("cli.js", "console.log('pi');\n");
 		const was = process.cwd();
 		process.chdir(dirname(cli));
 		try {
-			expect(piCommand({ PI_SWARM_PI: "./cli.js" }, [NODE], NODE)).toEqual({ command: NODE, args: [cli] });
+			expect(piCommand({ SWARMFS_PI: "./cli.js" }, [NODE], NODE)).toEqual({ command: NODE, args: [cli] });
 		} finally {
 			process.chdir(was);
 		}
 	});
 
 	it("refuses to start a swarm whose members could not launch", () => {
-		process.env.PI_SWARM_PI = "/nonexistent/bin/pi";
+		process.env.SWARMFS_PI = "/nonexistent/bin/pi";
 		try {
 			expect(() =>
 				defaultFactory({ cwd: tmpdir(), plan: fixturePlan(), policy: DEFAULT_POLICY } as Parameters<
 					typeof defaultFactory
 				>[0]),
-			).toThrow("PI_SWARM_PI=/nonexistent/bin/pi is not a file");
+			).toThrow("SWARMFS_PI=/nonexistent/bin/pi is not a file");
 		} finally {
-			delete process.env.PI_SWARM_PI;
+			delete process.env.SWARMFS_PI;
 		}
 	});
 

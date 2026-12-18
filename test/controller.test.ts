@@ -781,7 +781,7 @@ describe("SwarmController with real Pi children", () => {
 						tool: "bash",
 						args: {
 							command:
-								'git merge -q --ff-only "$PI_SWARM_TEAM_BRANCH" && sh test.sh && echo B_TEST_PASS; echo HEAD=$(git rev-parse HEAD)',
+								'git merge -q --ff-only "$SWARMFS_TEAM_BRANCH" && sh test.sh && echo B_TEST_PASS; echo HEAD=$(git rev-parse HEAD)',
 						},
 					};
 				case 2:
@@ -1931,14 +1931,14 @@ describe("SwarmController with real Pi children", () => {
 		};
 		const idents = (cwd: string, ref: string) => git(cwd, "log", "-1", "--format=%an <%ae> / %cn <%ce>", ref);
 
-		it("with no identity git can resolve, the base commit is by pi-swarm", async () => {
+		it("with no identity git can resolve, the base commit is by swarmfs", async () => {
 			await noIdentity(async () => {
 				const cwd = fresh({ "a.txt": "a\n" });
 				const c = controller(cwd);
 				try {
 					expect(() => git(cwd, "var", "GIT_AUTHOR_IDENT")).toThrow();
 					await c.start();
-					expect(idents(cwd, c.branch)).toBe("pi-swarm <pi-swarm@localhost> / pi-swarm <pi-swarm@localhost>");
+					expect(idents(cwd, c.branch)).toBe("swarmfs <swarmfs@localhost> / swarmfs <swarmfs@localhost>");
 					expect(existsSync(join(c.runDir, "worktrees", "worker-1", "a.txt"))).toBe(true);
 					expect(() => git(cwd, "config", "user.name")).toThrow();
 				} finally {
@@ -1956,7 +1956,7 @@ describe("SwarmController with real Pi children", () => {
 				try {
 					await c.start();
 					// The committer is not configured, so only that role falls back.
-					expect(idents(cwd, c.branch)).toBe("Ann <ann@example.com> / pi-swarm <pi-swarm@localhost>");
+					expect(idents(cwd, c.branch)).toBe("Ann <ann@example.com> / swarmfs <swarmfs@localhost>");
 				} finally {
 					await c.stop();
 				}

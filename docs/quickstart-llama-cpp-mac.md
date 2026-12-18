@@ -1,14 +1,14 @@
 # Quickstart: a local swarm with llama.cpp
 
-Run a small pi-swarm team on your own machine: a coordinator, two workers and a verifier, all on Qwen3.5-9B served by `llama-server`. This assumes [Pi](https://github.com/earendil-works/pi) 1.9 or later and a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) are installed (`brew install llama.cpp` on a Mac). [More detail](#more-detail) covers the rest.
+Run a small swarmfs team on your own machine: a coordinator, two workers and a verifier, all on Qwen3.5-9B served by `llama-server`. This assumes [Pi](https://github.com/earendil-works/pi) 1.9 or later and a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) are installed (`brew install llama.cpp` on a Mac). [More detail](#more-detail) covers the rest.
 
-## 1. Install pi-swarm
+## 1. Install swarmfs
 
 ```sh
-pi install git:github.com/huggingface/pi-swarm
+pi install git:github.com/jadsongmatos/a2afs
 ```
 
-If you installed pi-swarm from a local clone before, remove that copy first: `pi list` shows its path, and `pi remove` takes it. Two copies register the same tools and conflict.
+If you installed swarmfs from a local clone before, remove that copy first: `pi list` shows its path, and `pi remove` takes it. Two copies register the same tools and conflict.
 
 ## 2. Start the server
 

@@ -921,7 +921,7 @@ describe("the turn-end abort and the user's queued input", () => {
 		expect(f.userMessages).toHaveLength(before);
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.userMessages.slice(before)).toEqual(["@worker-1 also add a README\n\nand a LICENSE"]);
-		expect(f.notes.at(-1)).toBe("pi-swarm ended the coordinator's turn; your queued message is sent now.");
+		expect(f.notes.at(-1)).toBe("swarmfs ended the coordinator's turn; your queued message is sent now.");
 		// Only once.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.userMessages).toHaveLength(before + 1);

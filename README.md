@@ -1,13 +1,17 @@
-# pi-swarm
+# swarmfs
 
 A [Pi](https://github.com/earendil-works/pi) extension that splits a coding task across a small team: a coordinator, workers and a verifier who hand off work on a local board. Pi proposes the team, you approve it, and you stay in your normal Pi session while the team works.
+
+Each run is a tree of text files served over 9P, the way Plan 9 serves everything: members, your shell and other programs use the same files. The host keeps a registry of its agents in ndb, Plan 9's database format.
+
+swarmfs began as a fork of [huggingface/pi-swarm](https://github.com/huggingface/pi-swarm), at commit `6e8b41d`, under the Apache License 2.0. It has changed since: the run's files, the registry and the A2A contracts are new.
 
 ## Install
 
 Needs Node.js 22.19 or later and [Pi](https://github.com/earendil-works/pi) 1.9 or later (`npm i -g @earendil-works/pi-coding-agent`).
 
 ```sh
-pi install git:github.com/huggingface/pi-swarm
+pi install git:github.com/jadsongmatos/a2afs
 ```
 
 ## Quickstart
@@ -64,7 +68,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 ## Development
 
 ```bash
-git clone https://github.com/huggingface/pi-swarm.git && cd pi-swarm
+git clone https://github.com/jadsongmatos/a2afs.git swarmfs && cd swarmfs
 npm ci
 pi -e .
 npm run check

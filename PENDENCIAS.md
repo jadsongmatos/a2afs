@@ -1,6 +1,6 @@
-# Pendências da branch pi-swarm
+# Pendências do swarmfs
 
-Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no commit `6e8b41d`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
+Estado em 18 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
 
 ## Fase 0
 
@@ -34,16 +34,16 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
 - **Node 24:** `npm ci` e `npm run check` passaram no Node 24.24.0. Foi antes de restringir as trocas ao pi-coding-agent, o que não muda as versões instaladas: o lockfile é o mesmo.
 - **`npm audit`:** sem vulnerabilidades. As 3 que havia, todas em dependências de desenvolvimento, vinham do minimatch 11.0.9 e do semver 7.8.5, que o `@earendil-works/pi-coding-agent` 1.9.1 fixa. O `overrides` do `package.json` troca os dois só dentro dele, pelo minimatch 11.0.13 e pelo semver 7.8.6. Nenhum outro pacote usa os dois.
 - **Quando tirar as trocas:**
-  - minimatch: a `main` do pi já fixa o 11.0.13. A troca sai quando uma versão do pi trouxer isso e o pi-swarm passar a usá-la.
+  - minimatch: a `main` do pi já fixa o 11.0.13. A troca sai quando uma versão do pi trouxer isso e o swarmfs passar a usá-la.
   - semver: a `main` do pi ainda fixa o 7.8.5, em `packages/coding-agent` e em `apps/p4`. A troca fica até o pi atualizar.
-- **Por que não um fork do pi-coding-agent:** ele fica dentro do monorepo `earendil-works/pi`, e o npm não instala um pacote de dentro de um monorepo direto do git. O fork teria de ser publicado no npm com outro nome e atualizado a cada versão do pi. Além disso, o pi-swarm declara o pi-coding-agent como `peerDependency`: quem usa o pi-swarm roda o pi que tem instalado, então o fork só mudaria o ambiente de desenvolvimento.
+- **Por que não um fork do pi-coding-agent:** ele fica dentro do monorepo `earendil-works/pi`, e o npm não instala um pacote de dentro de um monorepo direto do git. O fork teria de ser publicado no npm com outro nome e atualizado a cada versão do pi. Além disso, o swarmfs declara o pi-coding-agent como `peerDependency`: quem usa o swarmfs roda o pi que tem instalado, então o fork só mudaria o ambiente de desenvolvimento.
 - **Verificar depois se o pi já resolveu:** não foi aberta issue nem PR no pi. Para ver se a versão mais nova do pi-coding-agent já traz o minimatch 11.0.13 ou mais novo e o semver 7.8.6 ou mais novo:
 
   ```sh
   npm view @earendil-works/pi-coding-agent@latest version dependencies.minimatch dependencies.semver
   ```
 
-  Em 18 de dezembro de 2026, a mais nova era a 1.10.0, ainda com minimatch 11.0.9 e semver 7.8.5. Quando uma versão trouxer as duas correções e tiver pelo menos 3 dias de publicada, por causa do `check:lockfile`, atualizar o pi-coding-agent do pi-swarm para ela e tirar o `overrides`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
+  Em 18 de dezembro de 2026, a mais nova era a 1.10.0, ainda com minimatch 11.0.9 e semver 7.8.5. Quando uma versão trouxer as duas correções e tiver pelo menos 3 dias de publicada, por causa do `check:lockfile`, atualizar o pi-coding-agent do swarmfs para ela e tirar o `overrides`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
 
 ## Fase 1
 
@@ -84,7 +84,6 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - Não há autenticação: o que protege a árvore é a permissão do socket Unix.
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
 - **Montar a árvore com `9pfuse`:** não foi testado, porque este ambiente não tem FUSE.
-- **Renomear a extensão e substituir o a2afs por ela:** falta escolher o novo nome.
 
 ## Fases 2 a 5
 

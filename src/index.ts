@@ -183,9 +183,9 @@ function isNodeRuntime(execPath: string): boolean {
 }
 
 /**
- * How to launch Pi for members: `PI_SWARM_PI` when set, else the running Pi's own CLI script
+ * How to launch Pi for members: `SWARMFS_PI` when set, else the running Pi's own CLI script
  * (`argv[1]`) under its own runtime, else the runtime itself when it is a compiled Pi binary.
- * A bare `PI_SWARM_PI` name (`pi`) is left for spawn to find on PATH, never in the cwd. Throws,
+ * A bare `SWARMFS_PI` name (`pi`) is left for spawn to find on PATH, never in the cwd. Throws,
  * before any member is spawned, when the script cannot be found.
  */
 export function piCommand(
@@ -193,13 +193,13 @@ export function piCommand(
 	argv: readonly string[] = process.argv,
 	execPath = process.execPath,
 ): PiLaunch {
-	const fix = "Set PI_SWARM_PI to Pi's cli.js or to a pi command on PATH, or reinstall Pi.";
-	const override = env.PI_SWARM_PI;
+	const fix = "Set SWARMFS_PI to Pi's cli.js or to a pi command on PATH, or reinstall Pi.";
+	const override = env.SWARMFS_PI;
 	if (override) {
 		const isPath = JS_SCRIPT.test(override) || override.includes("/") || override.includes(sep);
 		if (!isPath) return { command: override, args: [] };
 		const launch = scriptLaunch(resolve(override), execPath);
-		if (!launch) throw new Error(`PI_SWARM_PI=${override} is not a file. ${fix}`);
+		if (!launch) throw new Error(`SWARMFS_PI=${override} is not a file. ${fix}`);
 		return launch;
 	}
 	const argv1 = argv[1];
@@ -439,7 +439,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const restored = !typed.trim() ? now : now.endsWith(`\n\n${typed}`) ? now.slice(0, -typed.length - 2) : undefined;
 			if (restored === undefined) {
 				ctx.ui.notify(
-					"pi-swarm ended the coordinator's turn, and your queued message was moved back to the editor: press Enter to send it.",
+					"swarmfs ended the coordinator's turn, and your queued message was moved back to the editor: press Enter to send it.",
 					"warning",
 				);
 				return;
@@ -509,12 +509,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			usageTarget?.recordCoordinatorUsage(ZERO_USAGE);
 			usageTarget?.setCoordinatorBusy(false);
 			if (!running()) usageTarget = undefined;
-			// The user's queued input that pi-swarm's abort took back: it starts the next turn.
+			// The user's queued input that swarmfs took back when it aborted the turn: it starts the next turn.
 			if (requeue) {
 				const t = requeue;
 				requeue = undefined;
 				(ctx as ExtensionContext | undefined)?.ui?.notify(
-					"pi-swarm ended the coordinator's turn; your queued message is sent now.",
+					"swarmfs ended the coordinator's turn; your queued message is sent now.",
 					"info",
 				);
 				pi.sendUserMessage(t);

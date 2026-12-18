@@ -769,7 +769,7 @@ export class SwarmController implements SwarmSource {
 		});
 		writeFileSync(join(this.runDir, "tools.json"), JSON.stringify(this.prompts.tools));
 		// Only this user may enter the folder, so only this user's processes reach the files.
-		this.serverDir = mkdtempSync(join(tmpdir(), "pi-swarm-"));
+		this.serverDir = mkdtempSync(join(tmpdir(), "swarmfs-"));
 		this.addr = await this.server.announce(`unix!${join(this.serverDir, "swarm")}`);
 
 		const spawned: Member[] = [];
@@ -871,21 +871,21 @@ export class SwarmController implements SwarmSource {
 			real && this.gitBin
 				? {
 						PATH: [this.gitBin, path].filter(Boolean).join(delimiter),
-						PI_SWARM_GIT: real,
-						PI_SWARM_GIT_DIR: wt.gitDir,
-						PI_SWARM_WORKTREE: realpathSync(wt.path),
-						PI_SWARM_SCRATCH_DIR: realpathSync(scratch),
+						SWARMFS_GIT: real,
+						SWARMFS_GIT_DIR: wt.gitDir,
+						SWARMFS_WORKTREE: realpathSync(wt.path),
+						SWARMFS_SCRATCH_DIR: realpathSync(scratch),
 					}
 				: {};
 		return {
 			...wrapper,
 			GIT_DIR: wt.gitDir,
 			GIT_WORK_TREE: wt.path,
-			PI_SWARM_REFS: `swarm/${this.runId}/`,
-			PI_SWARM_OWN_BRANCH: wt.branch,
-			PI_SWARM_TEAM_BRANCH: this.branch,
+			SWARMFS_REFS: `swarm/${this.runId}/`,
+			SWARMFS_OWN_BRANCH: wt.branch,
+			SWARMFS_TEAM_BRANCH: this.branch,
 			// Every member's own branch: only its owner may check it out, reset or delete it.
-			PI_SWARM_BRANCHES: this.plan.members
+			SWARMFS_BRANCHES: this.plan.members
 				.flatMap((x) => (x.workspace.kind === "worktree" && x.workspace.branch ? [x.workspace.branch] : []))
 				.join(" "),
 		};
@@ -974,19 +974,19 @@ export class SwarmController implements SwarmSource {
 			env: {
 				...process.env,
 				...this.opts.env,
-				PI_SWARM_ADDR: addr,
-				PI_SWARM_MEMBER: m.plan.id,
-				PI_SWARM_TOOLS: join(this.runDir, "tools.json"),
+				SWARMFS_ADDR: addr,
+				SWARMFS_MEMBER: m.plan.id,
+				SWARMFS_TOOLS: join(this.runDir, "tools.json"),
 				// A private temp folder: the member may write there and nowhere else outside its workspace.
-				PI_SWARM_SCRATCH: scratch,
+				SWARMFS_SCRATCH: scratch,
 				TMPDIR: scratch,
 				TMP: scratch,
 				TEMP: scratch,
 				...this.gitPin(m, scratch),
 				// A verifier's sign-off counts only where its last command ran: it reports that commit.
-				...(m.plan.role === "verifier" && !this.noGit ? { PI_SWARM_REPORT_HEAD: "1" } : {}),
+				...(m.plan.role === "verifier" && !this.noGit ? { SWARMFS_REPORT_HEAD: "1" } : {}),
 				// Without git, the state of its own folder there: a sign-off counts only for files it ran on.
-				...(m.plan.role === "verifier" && this.noGit ? { PI_SWARM_REPORT_FOLDER: "1" } : {}),
+				...(m.plan.role === "verifier" && this.noGit ? { SWARMFS_REPORT_FOLDER: "1" } : {}),
 			},
 			onEvent: (e) => {
 				if (m.generation === gen) this.onEvent(m, e);

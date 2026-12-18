@@ -48,7 +48,7 @@ const PLAN_STEP = {
 	},
 };
 
-const work = mkdtempSync(join(tmpdir(), "pi-swarm-capture-"));
+const work = mkdtempSync(join(tmpdir(), "swarmfs-capture-"));
 const home = join(work, "home");
 const project = join(home, "code", "gguf-peek");
 mkdirSync(join(home, ".pi", "agent"), { recursive: true });

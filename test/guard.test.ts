@@ -25,7 +25,7 @@ const worker: GuardContext = {
 	refs: `swarm/${run}/`,
 	own: `swarm/${run}/worker-2`,
 	team,
-	env: { HOME: join(root, "home"), TMPDIR: scratch, PI_SWARM_SCRATCH: scratch },
+	env: { HOME: join(root, "home"), TMPDIR: scratch, SWARMFS_SCRATCH: scratch },
 	isBranch: (b) => branches.has(b),
 };
 const verifier: GuardContext = { ...worker, cwd: verifierWs, own: undefined };

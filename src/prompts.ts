@@ -12,7 +12,7 @@ export const BUNDLED_SWARM_MD = join(dirname(fileURLToPath(import.meta.url)), "p
  * SWARM.md files that win over the project's, separated by the path delimiter and laid over each
  * other in order (e.g. to compare prompt variants, or prompts plus a tool-description file).
  */
-export const SWARM_MD_ENV = "PI_SWARM_MD";
+export const SWARM_MD_ENV = "SWARMFS_MD";
 
 export const SECTIONS = [
 	"team",
@@ -126,7 +126,7 @@ export function projectRoot(cwd: string): string {
 }
 
 /**
- * The SWARM.md files laid over the bundled one: $PI_SWARM_MD, else the repository root's
+ * The SWARM.md files laid over the bundled one: $SWARMFS_MD, else the repository root's
  * .pi/SWARM.md, else its SWARM.md. Outside git, the same files in `cwd`.
  */
 export function projectSwarmMd(cwd: string, env: NodeJS.ProcessEnv = process.env): string[] {

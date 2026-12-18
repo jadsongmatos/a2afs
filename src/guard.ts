@@ -352,7 +352,7 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 		TMPDIR: env.TMPDIR,
 		TMP: env.TMP,
 		TEMP: env.TEMP,
-		PI_SWARM_SCRATCH: env.PI_SWARM_SCRATCH,
+		SWARMFS_SCRATCH: env.SWARMFS_SCRATCH,
 		PWD: PWD_MARK,
 	};
 	const shown = (w: Word) => w.text.replaceAll(PWD_MARK, "$PWD");

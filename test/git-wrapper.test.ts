@@ -60,10 +60,10 @@ describe.skipIf(process.platform === "win32")("the members' git wrapper", () => 
 	const member = {
 		...pin,
 		PATH: [bin, process.env.PATH].join(delimiter),
-		PI_SWARM_GIT: findGit(process.env.PATH),
-		PI_SWARM_GIT_DIR: gitDir,
-		PI_SWARM_WORKTREE: wt,
-		PI_SWARM_SCRATCH_DIR: scratch,
+		SWARMFS_GIT: findGit(process.env.PATH),
+		SWARMFS_GIT_DIR: gitDir,
+		SWARMFS_WORKTREE: wt,
+		SWARMFS_SCRATCH_DIR: scratch,
 	};
 	/** Run a shell command as the member's bash tool would, with its PATH. */
 	const sh = (cwd: string, cmd: string, env: NodeJS.ProcessEnv = member) =>

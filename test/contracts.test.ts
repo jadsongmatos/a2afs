@@ -35,7 +35,7 @@ const graficos: AgentCard = {
 	name: "Gráficos",
 	description: "Draws bar charts from CSV tables",
 	supportedInterfaces: [
-		{ url: "unix:///tmp/pi-swarm-x/swarm", protocolBinding: "9P2000", protocolVersion: "1.0", tenant: "graficos" },
+		{ url: "unix:///tmp/swarmfs-x/swarm", protocolBinding: "9P2000", protocolVersion: "1.0", tenant: "graficos" },
 		{ url: "https://agents.example.com/a2a", protocolBinding: "JSONRPC", protocolVersion: "1.0" },
 	],
 	provider: { organization: "Example", url: "https://example.com" },
@@ -108,7 +108,7 @@ describe("AgentCard in ndb", () => {
 	it("round-trips through the text of a card file", () => {
 		const text = cardText("graficos", graficos);
 		expect(text.split("\n")[0]).toBe("agent=graficos name=Gráficos version=0.1");
-		expect(text).toContain("\taddr=unix!/tmp/pi-swarm-x/swarm tenant=graficos binding=9P2000 protocol=1.0\n");
+		expect(text).toContain("\taddr=unix!/tmp/swarmfs-x/swarm tenant=graficos binding=9P2000 protocol=1.0\n");
 		expect(text).toContain(
 			'\tskill=bars name="Bar chart" description="One chart per table; asks which column when there are several" tag=csv tag=chart example="Draw the chart of data.csv" inputmode=text/csv outputmode=image/png\n',
 		);
@@ -166,11 +166,11 @@ describe("AgentCard in ndb", () => {
 	it("makes a member's card from its brief, on one line and without double quotes", () => {
 		const card = memberCard(
 			{ id: "worker-1", role: "worker", brief: 'Write the "parse" step.\n\nThen add tests.' },
-			{ version: "0.1.0", addr: "unix!/tmp/pi-swarm-x/swarm" },
+			{ version: "0.1.0", addr: "unix!/tmp/swarmfs-x/swarm" },
 		);
-		expect(card.description).toBe("The worker of a pi-swarm team: Write the 'parse' step. Then add tests.");
+		expect(card.description).toBe("The worker of a swarmfs team: Write the 'parse' step. Then add tests.");
 		expect(card.supportedInterfaces).toEqual([
-			{ url: "unix:///tmp/pi-swarm-x/swarm", protocolBinding: "9P2000", protocolVersion: "1.0", tenant: "worker-1" },
+			{ url: "unix:///tmp/swarmfs-x/swarm", protocolBinding: "9P2000", protocolVersion: "1.0", tenant: "worker-1" },
 		]);
 		expect(card.skills.map((s) => s.id)).toEqual(["worker"]);
 		const [entry] = parseNdb(cardText("worker-1", card));

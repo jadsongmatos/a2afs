@@ -110,19 +110,19 @@ describe("SWARM.md", () => {
 		// A file in the subdirectory is not the project's.
 		writeFileSync(join(root, "src", "SWARM.md"), "## wake\n\nsubdir\n");
 		expect(loadPrompts(join(root, "src"), {}).sections.wake).toBe("root .pi file");
-		// $PI_SWARM_MD still wins.
+		// $SWARMFS_MD still wins.
 		const v = join(dir(), "V.md");
 		writeFileSync(v, "## wake\n\nvariant\n");
-		expect(loadPrompts(join(root, "src"), { PI_SWARM_MD: v }).sections.wake).toBe("variant");
+		expect(loadPrompts(join(root, "src"), { SWARMFS_MD: v }).sections.wake).toBe("variant");
 	});
 
-	it("prefers $PI_SWARM_MD over the project's files, for A/B runs", () => {
+	it("prefers $SWARMFS_MD over the project's files, for A/B runs", () => {
 		const cwd = dir();
 		writeFileSync(join(cwd, "SWARM.md"), "## wake\n\nproject\n");
 		const variant = join(dir(), "B.md");
 		writeFileSync(variant, "## wake\n\nvariant B\n");
 		expect(loadPrompts(cwd, {}).sections.wake).toBe("project");
-		const b = loadPrompts(cwd, { PI_SWARM_MD: variant });
+		const b = loadPrompts(cwd, { SWARMFS_MD: variant });
 		expect(b.sections.wake).toBe("variant B");
 		expect(b.hash).not.toBe(loadPrompts(cwd, {}).hash);
 	});
