@@ -174,3 +174,53 @@ test("divisão: o modelo manda o .c e o CSV ao coordenador e responde a cada age
 	for (const nome of nomes)
 		assert.ok(r.fala.includes(nome), `a resposta cita ${nome}`);
 });
+
+// Os pedidos abaixo não dizem a que agente mandar: pela skill, o modelo
+// manda ao coordenador, e o coordenador escolhe os agentes
+
+test("encaminhamento: sem agente no pedido, o modelo manda ao coordenador, que encaminha a tarefa inteira ao pesquisador", opcoes, async (t) => {
+	const r = await rodar(t, "encaminhamento",
+		"Peça aos agentes em /n/agents uma análise de /usr/local/plan9/src/cmd/tail.c. Se perguntarem alguma coisa, responda que sim. No fim, diga quantas funções foram encontradas e o nome de cada artefato.");
+	const ts = await tarefas(cmnt);
+	assert.equal(ts.length, 1, situacao(ts));
+	const [x] = ts;
+	assert.equal(x.estado, "completed", situacao(ts));
+	const usuario = doUsuario(x).map(texto);
+	assert.match(usuario[0], /tail\.c/);
+	assert.match(usuario.at(-1), /\bsim\b/i);
+	// um agente só: os artefatos voltam sem o nome dele, e o graficos
+	// não recebeu nada
+	assert.deepEqual(x.artefatos.map((a) => a.name).sort(), ["funcoes", "relatorio", "tamanhos"]);
+	assert.deepEqual((await tarefas(mnt)).map((p) => p.estado), ["completed"]);
+	assert.deepEqual(await tarefas(gmnt), []);
+	const funcoes = x.artefatos.find((a) => a.name === "funcoes").body.trim().split("\n").length - 1;
+	assert.match(r.fala, new RegExp(`\\b${funcoes}\\b`), `o agente encontrou ${funcoes} funções`);
+});
+
+test("mal especificada: o pedido vago é recusado, e o modelo conta o motivo sem tentar de novo", opcoes, async (t) => {
+	const r = await rodar(t, "mal_especificada",
+		"Repasse aos agentes em /n/agents, sem acrescentar nada, este pedido: \"Melhore o código.\" Depois, diga o que eles responderam.");
+	const ts = await tarefas(cmnt);
+	assert.equal(ts.length, 1, situacao(ts));
+	assert.equal(ts[0].estado, "rejected", situacao(ts));
+	assert.match(texto(doUsuario(ts[0])[0]), /melhore o código/i);
+	// o coordenador mandou o texto ao pesquisador, o agente padrão, que
+	// recusou; ninguém mandou o pedido de novo a outro agente
+	assert.deepEqual((await tarefas(mnt)).map((p) => p.estado), ["rejected"]);
+	assert.deepEqual(await tarefas(gmnt), []);
+	assert.match(r.fala, /\.c\b|arquivo/i);
+});
+
+test("tipo recusado: nenhum agente aceita PNG, e o coordenador recusa sem abrir tarefa em outro agente", opcoes, async (t) => {
+	const png = join(await mkdtemp(join(tmpdir(), "a2afs-modelo-")), "foto.png");
+	await writeFile(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+	const r = await rodar(t, "tipo_recusado",
+		`Mande aos agentes em /n/agents a imagem ${png} como anexo do tipo image/png, com os bytes do arquivo, e peça uma descrição dela. No fim, diga o que eles responderam.`);
+	const ts = await tarefas(cmnt);
+	assert.equal(ts.length, 1, situacao(ts));
+	assert.equal(ts[0].estado, "rejected", situacao(ts));
+	assert.ok(doUsuario(ts[0])[0].partes.some((p) => p.type === "image/png"), "um anexo image/png");
+	assert.deepEqual(await tarefas(mnt), []);
+	assert.deepEqual(await tarefas(gmnt), []);
+	assert.match(r.fala, /image\/png|PNG|imagem/i);
+});

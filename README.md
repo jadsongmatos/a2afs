@@ -209,7 +209,13 @@ Sem `A2A_MODELO`, os testes são pulados. Um modelo não repete os mesmos passos
 2. **tarefa**: uma tarefa `completed`, com o pedido, o "sim" à pergunta, os três artefatos e o número de funções na resposta;
 3. **anexo**: o anexo tem os bytes de `echo.c`, e o "não" deixa a listagem de fora do relatório;
 4. **continuação**: depois de uma tarefa `rejected`, a análise termina numa tarefa nova, no mesmo `context`;
-5. **divisão**: uma tarefa só no coordenador, com os bytes de `echo.c` e de um CSV; o pesquisador recebe o "não", o graficos recebe a coluna `funcoes`, e a resposta cita os quatro artefatos.
+5. **divisão**: uma tarefa só no coordenador, com os bytes de `echo.c` e de um CSV; o pesquisador recebe o "não", o graficos recebe a coluna `funcoes`, e a resposta cita os quatro artefatos;
+
+Os três pedidos seguintes não citam agente, e pela skill o modelo os manda ao coordenador:
+
+6. **encaminhamento**: o coordenador encaminha a análise de `tail.c` inteira ao pesquisador. Os três artefatos voltam sem o nome dele, o graficos não recebe nada, e a resposta cita o número de funções;
+7. **mal especificada**: "Melhore o código.", repassado sem nada a mais, é recusado pelo pesquisador, e a recusa chega pelo coordenador. Ninguém manda o pedido de novo, e a resposta conta o motivo;
+8. **tipo recusado**: um PNG anexado, que nenhum agente aceita, é recusado pelo coordenador sem abrir tarefa em outro agente, e a resposta conta por quê.
 
 O modelo recebe um `bash` na máquina que roda os testes, então rode este modo num contêiner ou numa VM. `A2A_PRAZO` muda o prazo de cada pedido, em segundos (o padrão é 300). Numa fila lenta, aumente o prazo: na fila gratuita da NVIDIA, cada resposta do GLM 5.3 Flash levou de 85 a 160 s, e dois dos quatro primeiros testes passaram de 600 s; com `A2A_PRAZO=1200`, os quatro passaram. A divisão, com uma pergunta de cada agente, levou 741 s.
 
@@ -303,7 +309,7 @@ Pela leitura dos textos, treinar com estes traces um modelo para avaliação par
 | `cliente/skills/a2afs/SKILL.md` | 99 | a skill que ensina o a2afs a um modelo |
 | `rodar`, `parar`, `demo` | | sobem, derrubam e percorrem o protótipo |
 | `testes/pi/a2afs.test.mjs` | 516 | os dezessete testes de ponta a ponta no Pi |
-| `testes/pi/modelo.test.mjs` | 176 | os testes com um modelo de verdade |
+| `testes/pi/modelo.test.mjs` | 226 | os testes com um modelo de verdade |
 | `testes/pi/cenarios.mjs` | 429 | os roteiros que fazem o papel do modelo |
 | `testes/pi/roteiro.mjs` | 50 | extensão do Pi: o provedor faux que segue o roteiro |
 | `testes/pi/apoio.mjs` | 433 | sobe e derruba o protótipo, roda o `pi`, lê os eventos e grava os traces, sem as falhas do provedor e com os defeitos contados |
