@@ -17,5 +17,5 @@ As pendências da branch `pi-swarm` estão no `PENDENCIAS.md` daquela branch.
 ## Por fazer
 
 - **Dataset de SFT:**
-  - só 5 pedidos foram rodados com modelo de verdade; faltam muitos pedidos variados, cada um rodado várias vezes;
+  - só 8 pedidos foram rodados com modelo de verdade; faltam muitos pedidos variados, cada um rodado várias vezes;
   - os traces com modelo de verdade vieram da API de teste da NVIDIA, que limita o uso a teste e avaliação internos (veja Licenças, na seção Traces do README); um dataset para produção precisa de traces gerados com uma assinatura paga ou com os pesos abertos do GLM 5.3 Flash.

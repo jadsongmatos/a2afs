@@ -221,6 +221,8 @@ O modelo recebe um `bash` na máquina que roda os testes, então rode este modo 
 
 Se o provedor falha no meio da conversa, com um 503 de fila cheia por exemplo, o Pi repete a chamada até três vezes. O teste só falha se a última resposta também falhar. As falhas repetidas aparecem no relatório, mas saem do trace (veja abaixo). Numa fila gratuita congestionada, os testes podem falhar assim, com 429 Too Many Requests, sem que o a2afs tenha errado nada. Também podem passar do prazo: numa rodada de 18 de dezembro, a NVIDIA deixou chamadas esperando 5 minutos até estourar o tempo, três seguidas num teste, e a continuação e a divisão passaram de 1200 s, enquanto os outros três testes passaram. Repetidas com `A2A_PRAZO=2400` quando a fila melhorou, as duas passaram em menos de 5 minutos cada.
 
+Nos três pedidos sem agente, a primeira rodada achou uma ambiguidade na skill. Com "Mande aos agentes em /n/agents a imagem ... e diga o que eles responderam", o GLM leu o plural como "a cada agente" e abriu uma tarefa em cada um dos três. Com a skill corrigida, os oito testes passaram numa rodada só, de 248 a 628 s cada.
+
 ### Traces
 
 Cada execução do `pi` nos testes, com o roteiro ou com um modelo, fica guardada para virar dados de SFT. A pasta `testes/pi/traces/<início>-<origem>/`, em que a origem é `roteiro` ou o modelo, recebe dois arquivos por teste:
