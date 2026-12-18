@@ -9,7 +9,7 @@ Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no co
 | Linha de base com `npm run check`                                     | Feita                                                              |
 | Testes de integração do fluxo atual do `/swarm`                       | Descartados: o projeto é novo e não precisa manter compatibilidade |
 | Documento de compatibilidade obrigatória                              | Descartado, pelo mesmo motivo                                      |
-| Contratos `AgentId`, `AgentCard`, `AgentMessage`, `Task` e `Artifact` | Verificar                                                          |
+| Contratos `AgentId`, `AgentCard`, `AgentMessage`, `Task` e `Artifact` | Feitos, em texto: veja abaixo                                      |
 
 ### Linha de base
 
@@ -19,6 +19,15 @@ Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no co
   - testes (Vitest): 265 passaram e 1 foi pulado, em 16 arquivos.
 - O teste pulado, `test/folders.test.ts:73`, se desativa quando roda como root.
 - `npm run check:lockfile` passou: as 195 versões travadas têm pelo menos 3 dias.
+
+### Contratos
+
+Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A`. Cada um tem uma forma em texto, que é a que os arquivos do enxame servem.
+
+- **`AgentId`** (`src/a2a.ts`): letras minúsculas, algarismos e hífens, até 32 caracteres. Não pode começar nem terminar com hífen.
+- **`AgentCard`** (`src/card.ts`): os mesmos campos do A2A, como uma entrada do ndb. O endereço de cada interface é uma dial string (`unix!/caminho`, `tcp!host!porta`); na forma JSON do A2A ele vira URL.
+- **`AgentMessage`** (`src/message.ts`): um post do quadro, com cabeçalhos como os de e-mail (`Seq`, `Date`, `From`, `To`, `Kind`, `Ref`, `Wake`), uma linha em branco e o texto. `entryToA2a` converte para a `Message` do A2A.
+- **`Task` e `Artifact`** (`src/a2a.ts`): por enquanto, só os tipos, os estados da tarefa e a conversão para JSON. O enxame ainda não serve tarefas como arquivos.
 
 ### Manutenção
 
@@ -36,6 +45,47 @@ Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no co
 
   Em 18 de dezembro de 2026, a mais nova era a 1.10.0, ainda com minimatch 11.0.9 e semver 7.8.5. Quando uma versão trouxer as duas correções e tiver pelo menos 3 dias de publicada, por causa do `check:lockfile`, atualizar o pi-coding-agent do pi-swarm para ela e tirar o `overrides`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
 
-## Fases 1 a 5
+## Fase 1
 
-Não iniciadas. A Fase 1 (identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host) parte dos contratos da Fase 0.
+A Fase 1 pede identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host. O que foi feito aplicou a filosofia do Plan 9 à extensão. Só a identidade persistente ficou incompleta.
+
+| Item                     | Estado                                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identidade persistente   | Em parte. Um cartão escrito à mão em `~/.pi/agent/ndb/local` vale para o membro de mesmo id em todas as execuções. Não há chave nem assinatura (o campo `signatures` do cartão) |
+| `AgentCard` local        | Feito: cada membro tem o seu em `agents/<id>/card`                                                                                                                              |
+| Agenda                   | Feita: `~/.pi/agent/ndb`, em `src/registry.ts`. No código, o nome é "registry"                                                                                                  |
+| Descoberta no mesmo host | Feita, de três formas: `/swarm agents`, `ndbquery` e o arquivo `cs` de cada execução                                                                                            |
+
+A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve a árvore, os formatos e a agenda.
+
+### O que veio do Plan 9
+
+- **Tudo é arquivo.** Cada execução serve o quadro, os cartões e o estado dos membros como uma árvore de arquivos, por 9P2000.
+  - O 9P foi escrito em TypeScript, sem dependências, em `src/ninep/`.
+  - O socket de linhas JSON saiu. Os membros usam os mesmos arquivos que um shell lê com o `9p` do plan9port.
+- **Texto.** Cartões e status são entradas do ndb (`src/ndb.ts`), e os posts são mensagens com cabeçalhos como os de e-mail.
+- **Arquivos de pedido, como o `/net/cs`.** No `board/post`, no `ctl` de cada membro e no `cs`, escreve-se o pedido e lê-se a resposta no mesmo arquivo aberto. Quando o pedido falha, a escrita falha com o erro.
+- **O nome de attach escolhe a árvore de um agente,** como o `tenant` do A2A: `9p -A worker-1` vê só o `card`, o `status` e o `ctl` dele.
+- **Nomes resolvidos pelo ndb e por um cs.**
+  - A agenda tem a mesma forma do banco de rede do Plan 9: a raiz `agents` lista `presence` (quem está no ar) e `local` (os cartões guardados).
+  - O `cs` traduz `a2a!<agente>` em `<endereço> <tenant>`, como o `cs` do Plan 9 traduz `net!host!serviço`.
+- **Endereços como dial strings:** `unix!/caminho` e `tcp!host!porta`.
+
+### Testes
+
+- 308 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
+
+### Ainda falta
+
+- **Tarefas e artefatos como arquivos** (`tasks/<id>/…`): os tipos existem, mas a árvore ainda não tem essas pastas.
+- **Descoberta entre hosts.**
+  - O servidor aceita `tcp!host!porta`, mas nenhuma execução escuta em TCP.
+  - Não há autenticação: o que protege a árvore é a permissão do socket Unix.
+  - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
+- **Montar a árvore com `9pfuse`:** não foi testado, porque este ambiente não tem FUSE.
+- **Renomear a extensão e substituir o a2afs por ela:** falta escolher o novo nome.
+
+## Fases 2 a 5
+
+Não iniciadas.
