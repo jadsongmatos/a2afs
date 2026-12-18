@@ -20,10 +20,15 @@ Estado em 18 de dezembro de 2026. A branch parte do `huggingface/pi-swarm` no co
 - O teste pulado, `test/folders.test.ts:73`, se desativa quando roda como root.
 - `npm run check:lockfile` passou: as 195 versões travadas têm pelo menos 3 dias.
 
-### Ainda em aberto
+### Manutenção
 
-- **Node 24:** o CI também roda nele, mas só o Node 22 foi testado.
-- **`npm audit`:** 3 vulnerabilidades (1 baixa e 2 moderadas), todas em dependências de desenvolvimento: minimatch, semver e um pacote que depende deles. A correção sugerida, `npm audit fix --force`, troca versões com mudanças incompatíveis e não foi aplicada.
+- **Node 24:** `npm ci` e `npm run check` passaram no Node 24.24.0. Foi antes de restringir as trocas ao pi-coding-agent, o que não muda as versões instaladas: o lockfile é o mesmo.
+- **`npm audit`:** sem vulnerabilidades. As 3 que havia, todas em dependências de desenvolvimento, vinham do minimatch 11.0.9 e do semver 7.8.5, que o `@earendil-works/pi-coding-agent` 1.9.1 fixa. O `overrides` do `package.json` troca os dois só dentro dele, pelo minimatch 11.0.13 e pelo semver 7.8.6. Nenhum outro pacote usa os dois.
+- **Quando tirar as trocas:**
+  - minimatch: a `main` do pi já fixa o 11.0.13. A troca sai quando uma versão do pi trouxer isso e o pi-swarm passar a usá-la.
+  - semver: a `main` do pi ainda fixa o 7.8.5, em `packages/coding-agent` e em `apps/p4`. A troca fica até o pi atualizar.
+- **Por que não um fork do pi-coding-agent:** ele fica dentro do monorepo `earendil-works/pi`, e o npm não instala um pacote de dentro de um monorepo direto do git. O fork teria de ser publicado no npm com outro nome e atualizado a cada versão do pi. Além disso, o pi-swarm declara o pi-coding-agent como `peerDependency`: quem usa o pi-swarm roda o pi que tem instalado, então o fork só mudaria o ambiente de desenvolvimento.
+- **Pedir a troca do semver ao pi:** o `CONTRIBUTING.md` do pi fecha automaticamente issues e PRs de quem não está em `.github/APPROVED_CONTRIBUTORS`, só aceita PR depois de um `lgtm` de um mantenedor e pede que a issue seja escrita pela própria pessoa, sem texto gerado por IA. Quem ignora essas regras duas vezes tem a conta bloqueada. Por isso não há PR preparado: o caminho é uma issue curta, escrita pelo dono da conta, num dos modelos do repositório.
 
 ## Fases 1 a 5
 
