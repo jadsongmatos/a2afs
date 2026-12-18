@@ -1,11 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CombinedAutocompleteProvider, Editor, type SlashCommand, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
+import { memberCard } from "../src/card.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
+import { Registry } from "../src/registry.ts";
 import { FixtureSource } from "../src/source.ts";
 import { type BoardEntry, ZERO_USAGE } from "../src/types.ts";
 import { plainTheme } from "../src/ui/plain.ts";
@@ -16,6 +18,7 @@ interface Message {
 	details?: unknown;
 }
 type Renderer = (m: Message, o: { expanded: boolean }, t: unknown) => { render(width: number): string[] } | undefined;
+type EntryRenderer = (e: { data?: unknown }, o: unknown, t: unknown) => { render(width: number): string[] };
 interface ToolResult {
 	content: { type: "text"; text: string }[];
 	details?: unknown;
@@ -138,6 +141,7 @@ function fakePi() {
 	const shortcuts = new Map<string, unknown>();
 	const renderers = new Set<string>();
 	const renderFns = new Map<string, Renderer>();
+	const entryFns = new Map<string, EntryRenderer>();
 	const tools = new Map<string, Tool>();
 	let activeTools = ["read", "bash"];
 	const handlers = new Map<string, (e: unknown, ctx: unknown) => void>();
@@ -157,6 +161,7 @@ function fakePi() {
 	};
 	const userMessages: string[] = [];
 	const entries: string[] = [];
+	const entryData: { type: string; data: unknown }[] = [];
 	// The coordinator's session entries, as Pi's sessionManager returns them.
 	const session: { type: string; usage?: unknown; message?: unknown }[] = [];
 	const seen: NonNullable<Parameters<typeof fakeFactory>[1]> = {};
@@ -177,11 +182,17 @@ function fakePi() {
 			renderers.add(type);
 			renderFns.set(type, fn);
 		},
-		registerEntryRenderer: (type: string) => renderers.add(type),
+		registerEntryRenderer: (type: string, fn: EntryRenderer) => {
+			renderers.add(type);
+			entryFns.set(type, fn);
+		},
 		// Like Pi's sendCustomMessage: a message sent while a tool call runs is held until it ends.
 		sendMessage: (m: Message) => (toolRunning ? held : messages).push(m),
 		sendUserMessage: (t: string) => userMessages.push(t),
-		appendEntry: (type: string) => entries.push(type),
+		appendEntry: (type: string, data?: unknown) => {
+			entries.push(type);
+			entryData.push({ type, data });
+		},
 	};
 	const widgets = new Map<string, unknown>();
 	const status = new Map<string, string | undefined>();
@@ -248,6 +259,11 @@ function fakePi() {
 		messages,
 		userMessages,
 		entries,
+		/** The last entry of a type, drawn as Pi would draw it. */
+		drawEntry: (type: string, width = 100) => {
+			const data = entryData.filter((e) => e.type === type).at(-1)?.data;
+			return entryFns.get(type)!({ data }, {}, renderTheme).render(width);
+		},
 		widgets,
 		status,
 		notes,
@@ -269,7 +285,7 @@ describe("extension wiring", () => {
 		const f = fakePi();
 		expect([...f.commands.keys()]).toEqual(["swarm"]);
 		expect([...f.shortcuts.keys()].sort()).toEqual(["alt+s", "alt+t", "alt+w"]);
-		expect(f.renderers).toEqual(new Set(["swarm-plan", "swarm-open", "swarm-status"]));
+		expect(f.renderers).toEqual(new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents"]));
 		expect([...f.tools.keys()].sort()).toEqual(["post_message", "read_board", "swarm_finish", "swarm_plan"]);
 		expect(f.active()).toEqual(["read", "bash"]);
 	});
@@ -297,7 +313,7 @@ describe("extension wiring", () => {
 			return { editor, submitted, type };
 		};
 
-		it.each(["board", "status", "triage", "stop", "demo"])(
+		it.each(["board", "status", "agents", "triage", "stop", "demo"])(
 			"a fully typed /swarm %s runs on the first Enter",
 			async (sub) => {
 				const { submitted, type } = editorFor();
@@ -317,6 +333,48 @@ describe("extension wiring", () => {
 			await type("\r");
 			expect(submitted).toEqual(["/swarm board"]);
 		});
+	});
+
+	it("/swarm agents lists the agents in the host's registry, or those with a pair", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "swarm-agents-"));
+		const saved = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = dir;
+		try {
+			const f = fakePi();
+			const root = join(dir, "ndb", "agents");
+			const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
+			await swarm("agents");
+			expect(f.drawEntry("swarm-agents")).toEqual([`agents · ${root}`, "no agent is up, and none is kept in local"]);
+
+			const registry = Registry.forAgentDir(dir);
+			const card = (id: string, role: string) => ({
+				id,
+				card: memberCard({ id, role, brief: `the ${role}` }, { version: "0.1.0", addr: "unix!/tmp/run/swarm" }),
+			});
+			await registry.register("run-1", [card("worker-1", "worker"), card("verifier", "verifier")]);
+			await swarm("agents");
+			const all = f.drawEntry("swarm-agents");
+			expect(all[0]).toBe(`agents · ${root}`);
+			expect(all[1]).toMatch(/^agent=worker-1 name=worker-1 version=0\.1\.0 run=run-1 pid=\d+$/);
+			expect(all.join("\n")).toContain("agent=verifier");
+			// Continuation lines are indented with spaces, not tabs, and wrapped to the width.
+			expect(all.every((l) => !l.includes("\t") && l.length <= 100)).toBe(true);
+
+			await swarm("agents skill=verifier");
+			const some = f.drawEntry("swarm-agents").join("\n");
+			expect(some.split("\n")[0]).toBe(`agents with skill=verifier · ${root}`);
+			expect(some).toContain("agent=verifier");
+			expect(some).not.toContain("agent=worker-1");
+			await swarm("agents skill nobody");
+			expect(f.drawEntry("swarm-agents")).toEqual([`agents with skill=nobody · ${root}`, "no agent has it"]);
+			await swarm("agents a b c");
+			expect(f.notes.at(-1)).toContain("Usage: /swarm agents [<attr>=<value>]");
+			await registry.unregister("run-1");
+		} finally {
+			if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = saved;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("/swarm <goal> asks the session's model for a plan through swarm_plan", async () => {

@@ -7,13 +7,22 @@ import { basename, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { type AutocompleteItem, Box, type Component, Markdown, Text, type TUI } from "@earendil-works/pi-tui";
+import {
+	type AutocompleteItem,
+	Box,
+	type Component,
+	Markdown,
+	Text,
+	type TUI,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { parseBash } from "./guard.ts";
 import { formatEntry, formatPage, postedText } from "./member.ts";
+import { attrValue, formatNdb } from "./ndb.ts";
 import {
 	buildPlan,
 	hostedModelFrom,
@@ -23,6 +32,7 @@ import {
 	type SessionModel,
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
+import { agentDir, Registry } from "./registry.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
 import {
 	addUsage,
@@ -51,6 +61,7 @@ const COORDINATOR_TOOLS = ["post_message", "read_board", "swarm_finish"];
 export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
 	{ name: "status", description: "Show members, tokens and cost" },
+	{ name: "agents", description: "List the agents this host knows: /swarm agents [<attr>=<value>]" },
 	{ name: "triage", description: "Open stall triage (alt+t)" },
 	{ name: "stop", description: "Stop the swarm, or one member: /swarm stop @worker-1" },
 	{ name: "plan", description: "Start a saved plan for approval: /swarm plan <file.json>" },
@@ -1020,6 +1031,43 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			invalidate() {},
 		}));
 
+		// The agents in the host's registry (registry.ts): those up in running swarms, then the persistent
+		// ones, as the registry's own ndb text; with a pair, only the agents that have it.
+		const listAgents = (query: string, ctx: ExtensionContext) => {
+			const registry = Registry.forAgentDir(agentDir());
+			const pair = /^([^=\s]+)(?:=|\s+)(\S+)$/.exec(query);
+			if (query && !pair) {
+				ctx.ui.notify("Usage: /swarm agents [<attr>=<value>], such as /swarm agents skill=verifier", "info");
+				return;
+			}
+			try {
+				const entries = pair
+					? registry
+							.search(pair[1]!, pair[2]!)
+							.map((m) => m.entry)
+							.filter((e) => attrValue(e, "agent") !== undefined)
+					: registry.entries();
+				const text = entries.length ? formatNdb(entries) : "";
+				pi.appendEntry("swarm-agents", { root: registry.root, query: pair ? `${pair[1]}=${pair[2]}` : "", text });
+			} catch (err) {
+				ctx.ui.notify(`Could not read the registry ${registry.root}: ${(err as Error).message}`, "warning");
+			}
+		};
+		pi.registerEntryRenderer<{ root: string; query: string; text: string }>("swarm-agents", (entry, _o, theme) => ({
+			render: (width: number) => {
+				const d = entry.data;
+				if (!d) return [];
+				const title = theme.fg("accent", theme.bold(`agents${d.query ? ` with ${d.query}` : ""} · ${d.root}`));
+				if (!d.text) {
+					const none = d.query ? "no agent has it" : "no agent is up, and none is kept in local";
+					return [title, theme.fg("muted", none)];
+				}
+				const lines = d.text.trimEnd().replaceAll("\t", "    ").split("\n");
+				return [title, ...lines.flatMap((l) => (l ? wrapTextWithAnsi(l, Math.max(1, width)) : [""]))];
+			},
+			invalidate() {},
+		}));
+
 		const loadScene = async (scene: Scene, ctx: ExtensionContext) => {
 			if (running()) {
 				ctx.ui.notify("A swarm is running; stop it before loading a demo scene.", "warning");
@@ -1145,7 +1193,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		};
 
 		pi.registerCommand("swarm", {
-			description: "Plan and start a swarm: /swarm <goal> · board · status · triage · stop [@member] · demo <scene>",
+			description:
+				"Plan and start a swarm: /swarm <goal> · board · status · agents · triage · stop [@member] · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1168,12 +1217,17 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				switch (sub) {
 					case "":
 						if (active()) return showStatus(ctx);
-						ctx.ui.notify("Usage: /swarm <goal> · board · status · triage · stop [@member] · demo <scene>", "info");
+						ctx.ui.notify(
+							"Usage: /swarm <goal> · board · status · agents · triage · stop [@member] · demo <scene>",
+							"info",
+						);
 						return;
 					case "board":
 						return openBoard(ctx);
 					case "status":
 						return showStatus(ctx);
+					case "agents":
+						return listAgents(rest, ctx);
 					case "triage":
 						return openTriage(ctx);
 					case "stop":

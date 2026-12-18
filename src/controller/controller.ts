@@ -13,6 +13,7 @@ import { formatEntry } from "../member.ts";
 import { Server } from "../ninep/server.ts";
 import type { SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
+import { agentDir, Registry } from "../registry.ts";
 import type { SwarmSource } from "../source.ts";
 import {
 	addUsage,
@@ -64,6 +65,11 @@ export interface ControllerOptions {
 	/** Path to src/member.ts, loaded into every child. */
 	memberExtension: string;
 	env?: NodeJS.ProcessEnv;
+	/**
+	 * The host's registry (registry.ts), where the run's agents are listed while it runs and where
+	 * persistent cards are found; by default the one in Pi's agent folder. false: none.
+	 */
+	registry?: Registry | false;
 	/** Wall time, for board timestamps and display. */
 	clock?: () => number;
 	/**
@@ -368,6 +374,7 @@ export class SwarmController implements SwarmSource {
 	private serverDir: string | undefined;
 	/** The dial string of the run's file server, once it is up: `unix!<private folder>/swarm`. */
 	addr = "";
+	private registry: Registry | undefined;
 	private members = new Map<MemberId, Member>();
 	private queue: MemberId[] = [];
 	private listeners = new Set<() => void>();
@@ -475,12 +482,20 @@ export class SwarmController implements SwarmSource {
 		if (!roster.includes("coordinator")) roster.unshift("coordinator");
 		if (opts.plan.members.some((m) => m.role === "monitor")) roster.push("monitor");
 		this.board = new LocalBoard(this.runDir, roster, this.clock, opts.policy.board ?? { wake: ["mention"] });
+		this.registry =
+			opts.registry === false
+				? undefined
+				: (opts.registry ?? Registry.forAgentDir(agentDir({ ...process.env, ...opts.env })));
 		this.files = swarmFiles({
 			board: this.board,
 			handle: this.handle,
 			goal: this.plan.goal,
 			views: () => this.snapshot().members,
 			card: (id) => this.cardOf(id),
+			resolve: (query) => {
+				if (!this.registry) throw new Error("this run has no registry");
+				return this.registry.resolve(query);
+			},
 		});
 		this.server = new Server({ owner: ownerName(), attach: (uname, aname) => this.files.attach(uname, aname) });
 		this.board.subscribe((e) => this.onPost(e));
@@ -824,6 +839,7 @@ export class SwarmController implements SwarmSource {
 		}
 
 		this.phase = "running";
+		await this.register();
 		this.writeMembers();
 		for (const pm of plan.members.filter(isChildRole)) {
 			this.board.postSync("coordinator", { to: [pm.id], kind: "brief", text: pm.brief });
@@ -875,19 +891,47 @@ export class SwarmController implements SwarmSource {
 		};
 	}
 
-	/** A member's AgentCard: its role and brief, reached at the run's address with its id as attach name. */
+	/**
+	 * A member's AgentCard, reached at the run's address with its id as attach name: the persistent
+	 * card the registry keeps for its id, or one made from its role and brief.
+	 */
 	private cardOf(id: MemberId): AgentCard | undefined {
 		const pm = this.plan.members.find((m) => m.id === id);
 		if (!pm || pm.role === "monitor") return undefined;
-		return memberCard(
+		const made = memberCard(
 			{ id, role: pm.role, brief: pm.brief },
 			{ version: VERSION, ...(this.addr ? { addr: this.addr } : {}) },
 		);
+		let kept: AgentCard | undefined;
+		try {
+			kept = this.registry?.identity(id);
+		} catch {
+			kept = undefined;
+		}
+		return kept ? { ...kept, supportedInterfaces: [...made.supportedInterfaces, ...kept.supportedInterfaces] } : made;
 	}
 
-	/** End the board's log, stop serving the files and remove the socket's folder. */
+	/** List the run's agents in the host's registry; a failure is said on the board, and the run goes on. */
+	private async register(): Promise<void> {
+		if (!this.registry) return;
+		const cards = this.plan.members.flatMap((m) => {
+			const card = this.cardOf(m.id);
+			return card ? [{ id: m.id, card }] : [];
+		});
+		try {
+			await this.registry.register(this.runId, cards);
+		} catch (err) {
+			this.board.postSync("system", {
+				kind: "system",
+				text: `Could not list the members in the registry ${this.registry.root}: ${(err as Error).message}`,
+			});
+		}
+	}
+
+	/** End the board's log, take the run out of the registry, stop serving the files, remove the socket's folder. */
 	private async closeFiles(): Promise<void> {
 		this.files.end();
+		await this.registry?.unregister(this.runId).catch(() => {});
 		await this.server.close();
 		if (this.serverDir) rmSync(this.serverDir, { recursive: true, force: true });
 	}

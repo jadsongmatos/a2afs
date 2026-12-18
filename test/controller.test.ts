@@ -327,6 +327,12 @@ describe("SwarmController with real Pi children", () => {
 			expect(card.skills.map((s) => s.id)).toEqual(["worker"]);
 			expect(await fs.readText("agents/verifier/status")).toMatch(/^agent=verifier role=verifier state=\w+ /);
 			expect(parseEntry(await fs.readText("board/1"))).toMatchObject({ from: "coordinator", kind: "brief" });
+			// The run is in the host's registry while it runs, and cs says where its agents answer.
+			const presence = join(home, ".pi", "agent", "ndb", "presence");
+			expect(readFileSync(presence, "utf8")).toContain(`run=${c.runId} pid=${process.pid}`);
+			expect(await fs.ask("cs", "a2a!worker-1")).toContain(`${addr} worker-1\n`);
+			expect(await fs.ask("cs", "!skill=verifier")).toContain(`agent=verifier addr=${addr} tenant=verifier\n`);
+			await expect(fs.ask("cs", "a2a!nobody")).rejects.toThrow(/no such agent is up/);
 			// The log does not end while the run is on: read what is there, once.
 			const log = await fs.withOpen("board/log", 0, async (fid) => Buffer.from(await fs.read(fid, 0)).toString());
 			expect(log).toMatch(/^1 coordinator brief worker-1\n/);
@@ -344,6 +350,7 @@ describe("SwarmController with real Pi children", () => {
 			await c.finish("All done");
 		}
 		await expect(Client.dial(addr, { uname: "observer" })).rejects.toThrow();
+		expect(readFileSync(join(home, ".pi", "agent", "ndb", "presence"), "utf8")).not.toContain(`run=${c.runId}`);
 	}, 120_000);
 
 	it("a mention that races with parking is handed over instead of parked", async () => {

@@ -4,6 +4,7 @@
 // mail-style messages (../message.ts).
 //
 //	ndb                every agent of the run, its card with the run's address
+//	cs                 write a2a!<agent> or !<attr>=<value>, read where agents on this host answer
 //	goal               the run's goal
 //	board/log          one line per post, "seq from kind to…"; a read at its end waits for the next
 //	                   post, and the log ends with the run
@@ -58,6 +59,8 @@ export interface SwarmFilesSource {
 	views(): MemberView[];
 	/** A member's card. */
 	card(id: MemberId): AgentCard | undefined;
+	/** Answers for cs: the host's registry, one per line (registry.ts). */
+	resolve?(query: string): string[];
 }
 
 /** A member's status: one ndb line. */
@@ -186,6 +189,7 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 				}),
 			),
 		),
+		...(src.resolve ? [askFile("/cs", (_fid, request) => `${src.resolve!(request).join("\n")}\n`)] : []),
 		textFile("/goal", () => `${src.goal}\n`),
 		board,
 		dir("/agents", () => agents().map(agent)),

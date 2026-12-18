@@ -1,4 +1,4 @@
-// An AgentCard as an ndb entry, the form the swarm's files and the host's agenda keep it in.
+// An AgentCard as an ndb entry, the form the swarm's files and the host's registry keep it in.
 //
 //	agent=graficos name=graficos version=0.1
 //		description="Draws bar charts from CSV tables"
