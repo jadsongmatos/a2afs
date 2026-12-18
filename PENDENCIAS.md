@@ -127,6 +127,30 @@ Proposta, ainda não decidida: o modelo do `webfs`, com um rascunho por autor.
 - O `board/post` continua para os membros e para programas.
 - O risco: qualquer programa que abra `draft/send`, como um `grep -r`, posta o rascunho pendente. A variante do `acme`, que envia com `echo send > draft/ctl`, evita isso, mas pede dois comandos.
 
+### Postar com um monitor de Hoare
+
+O servidor 9P faz o papel do monitor: atende um pedido de cada vez. Um pedido que ele segura sem responder é a espera, e o cliente fica parado no próprio `read`. O pedido que torna a condição verdadeira é quem sinaliza: entrega na hora, a quem espera, o que satisfez a condição, e só depois recebe a própria resposta. Como no monitor de Hoare, quem acorda não confere a condição de novo, e nada acontece entre o sinal e a resposta.
+
+- O `plumber` do Plan 9 já faz assim: ao receber uma escrita no `send`, responde às leituras paradas na porta (`drainqueue`) antes de responder a quem escreveu (`dispose`, em `fsys.c`).
+- No swarmfs de hoje, o `board/log` segue o estilo Mesa: a leitura acorda a cada post e confere de novo, num laço (`logFile`, em `src/ninep/tree.ts`). O limite de posts também: o `post_message` responde "espere 3 s", e quem posta tenta de novo.
+
+Protótipo, fora do repositório, feito com o servidor 9P do swarmfs:
+
+- `new`: ler dá o número de um rascunho seu, `n`.
+- `draft/n/text`: o post, com cabeçalhos, linha em branco e texto, gravado com quantas escritas forem.
+- `draft/n/send`: ler posta o rascunho e responde `Seq: k`, ou `Refused: <motivo>` em texto. Se o seu último post é recente demais, a leitura espera, e o temporizador que libera a sua vez posta o rascunho e responde a ela.
+- `inbox`: ler dá o próximo post para você. Sem nenhum, a leitura espera.
+
+Testado com o `9p` do plan9port e com montagens do `9pfuse`:
+
+- O verificador esperava no `inbox`. O post do worker chegou a ele antes de o worker receber o `Seq`, e os eventos do servidor mostram essa ordem.
+- Um segundo post logo depois esperou cerca de 3 s no `send` e saiu com `Seq`, sem erro e sem nova tentativa.
+- Um post para quem não é membro voltou como `Refused: nobody is not a member of this swarm`, em texto, também pelo `9pfuse`.
+- Um post de 9 KB, gravado em pedaços de 4 KiB, virou um post só.
+- Uma leitura parada no `inbox` e interrompida com Ctrl-C (o `Tflush`) saiu da fila sem levar o post, e o post seguinte foi para a próxima leitura.
+- Pelo `9pfuse`, o `cat` parado no `inbox` ficou em espera interrompível (estado `S`).
+- O `9p` do plan9port sempre se conecta com o login do sistema. Por isso o protótipo tirou a identidade do nome de attach (`-A`), que qualquer um pode escolher. No swarmfs, isso cai na mesma questão de identidade do post como `user`.
+
 ## Sem hierarquia rígida
 
 Um agente especialista pode recusar uma tarefa mal especificada. Ninguém manda em ninguém sobre o que o trabalho precisa: o coordenador planeja e distribui o trabalho, mas um brief é um pedido, não uma ordem.
@@ -177,6 +201,24 @@ Limites:
 
 - É uma proteção contra erros do modelo, não um isolamento: todos os agentes rodam com o seu usuário Unix. Um comando que procura numa pasta acima (`grep -r ~/.pi`) e um script que o bash roda não são verificados.
 - Ainda não dá para criar um agente no meio de uma execução.
+
+## Quedas da API do modelo
+
+Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade contra um modelo falso local. Ainda não decidido.
+
+- **O Pi já tenta de novo sozinho:** 3 vezes, com esperas de 2, 4 e 8 s, cerca de 14 s no total. Vale para 429, erros 5xx, conexão cortada ou recusada e fim inesperado do stream.
+  - Nessas novas tentativas, o Pi não respeita o `Retry-After`.
+  - Um stream parado só dá erro depois de 300 s (`httpIdleTimeoutMs`).
+- **O swarmfs não retoma nada depois disso:**
+  - Um membro cujo turno falhou fica `waiting`, com `error: …`. Só volta se tiver menção não lida ou se o monitor o acordar.
+  - O coordenador perde os posts que chegaram no turno que falhou, porque eles já contam como lidos.
+  - Um erro que o Pi recuperou continua aparecendo como erro. Os `errors=1` da execução de 18 de dezembro foram isso.
+  - Numa execução de teste com prazo, um trabalho já verificado terminou como `stopped · Time limit reached`, porque os turnos do coordenador falharam.
+- **Opções:**
+  - **A.** Aumentar o retry do Pi em `~/.pi/agent/settings.json`, por exemplo 6 tentativas com base de 5 s, cerca de 3 min. Não pede código, mas vale para todo Pi do usuário.
+  - **B.** O controlador retoma o membro ou o coordenador na mesma sessão, com esperas crescentes (30 s, 1, 2 e 4 min), e avisa no quadro e na tela. Não repete em 401 nem em falta de cota. Leva de 1 a 2 dias. É a recomendação do subagente.
+  - **C.** Um vigia que aborta um turno parado há N minutos e segue pelo caminho de B.
+  - **D.** Só mostrar: corrigir o falso erro e avisar no quadro.
 
 ## Fases 2 a 5
 
