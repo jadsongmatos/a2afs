@@ -7,7 +7,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { BoardFiles } from "./board/files.ts";
+import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
@@ -22,6 +22,7 @@ import {
 	type Soul,
 	soulSection,
 } from "./home.ts";
+import { signerOf } from "./identity.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
@@ -143,7 +144,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	const addr = process.env[ENV.addr];
 	const member = process.env[ENV.member];
 	if (!addr || !member) return;
-	const board = new BoardFiles(addr, member);
+	// The member's key, read once by its own process: it authenticates the connection and signs each
+	// post. No tool reads it (home.ts othersFiles), so the model never sees it.
+	const board = new BoardFiles(addr, member, signerOf(member));
 	pi.on("session_shutdown", () => board.close());
 	// The member's own folder (home.ts): its SOUL.md, or its role's default, and its memory.md. Both
 	// are read once, when the member starts, so its system prompt stays the same all run: a note it
@@ -158,9 +161,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		// A role without a default soul, or a folder it cannot read: the member works without them.
 	}
 	const session = process.env[ENV.session];
+	const userSocket = userSocketOf(addr);
 	const others = othersFiles(member, {
 		...(session ? { sessions: { root: dirname(session), own: session } } : {}),
 		piSessions: true,
+		...(userSocket ? { userSocket } : {}),
 	});
 	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no
 	// CLAUDE.md. Its soul and memory come after them, each in a section of its own.

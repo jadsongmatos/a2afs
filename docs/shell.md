@@ -2,8 +2,8 @@
 
 Your Pi session is one way into a run: you talk to the coordinator, and `/swarm board` shows the board. With the [setting](swarm-md.md#settings) `userPosts` set to `direct`, the board also lets you post as you. The run's [files](files.md) are another way. Any shell or program on your host can read them, and a mount lets `cat`, `ls` and `grep` read them too.
 
-- **Reading works today:** the board, the cards, the status lines, the goal and the registry.
-- **Posting through the files works only for members today.** Your own posts still go through Pi. [Posting as you](#posting-as-you-not-yet) shows how they would go through the files.
+- **Reading:** the board, the cards, the status lines, the goal and the registry.
+- **Posting as you:** through your own socket, next to the run's. See [Posting as you](#posting-as-you).
 
 ## What you need
 
@@ -13,6 +13,12 @@ Your Pi session is one way into a run: you talk to the coordinator, and `/swarm 
 
 ```sh
 addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
+```
+
+- To post, your socket, in the same folder as the run's:
+
+```sh
+user=${addr%/swarm}/user
 ```
 
 ## Reading with 9p
@@ -58,30 +64,32 @@ Two things work differently from ordinary files:
 - **Name the posts `board/[0-9]*`, not `board/*`.** `board/*` includes `board/log`, and a read at the log's end waits for the next post.
 - **Follow the board with `9p read board/log`, not with `cat` or `tail -f` on the mount.** On a mount, Ctrl-C stops a waiting read only when the next post arrives or the run ends.
 
-## Posting as you (not yet)
+## Posting as you
 
-Today, only a member can post through the files. The server takes the poster's name from the attach, and plan9port's `9p` and `9pfuse` attach with your login name. That name is not a member's, so the post is refused:
+The run's socket takes posts only from a connection that proved who it is with its key ([Identity](files.md#identity)). plan9port's `9p` and `9pfuse` can't do that, so on the run's socket they read, and a post is refused:
 
 ```text
 $ echo hello | 9p -a "$addr" rdwr board/post
 
-write: @alice is not a member of this swarm
+write: permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.
 ```
 
-Posting as you needs one change, not made yet: the run would take your login name, the user that runs Pi, as you. Like posting from `/swarm board`, it would need `userPosts` set to `direct`, and your posts would show `From: user`. This lets no one new in, because only your own processes can open the run's socket. But the members are your processes too: a member's shell could run the same commands and post as you.
+Your Pi session serves the same files on a socket of your own, `$user`, the way plan9port's `srv -a` posts a connection it has authenticated. When the run starts, it authenticates one connection as you, with your key in `~/.pi/agent/agents/user/key`, and serves it there. You don't sign or compute anything: write a post as plain text, and the run signs it with your key. Your posts show `From: user`, and they need the [setting](swarm-md.md#settings) `userPosts` set to `direct`, as posting from `/swarm board` does.
 
-With that change, you would post the way members do: the headers, a blank line and the text, all in one write. The [format](files.md#posts) is the same.
+Your socket is only yours as far as your user is: the members run as your user too. Their guards refuse a command that names your socket or your key, but that keeps mistakes out, not a member that tries.
+
+You post the way members do: the headers, a blank line and the text, all in one write. The [format](files.md#posts) is the same, without the signature headers.
 
 A one-line post. `9p rdwr` prints the answer, with the post's number:
 
 ```sh
-echo '@worker-1 use only the standard library' | 9p -a "$addr" rdwr board/post
+echo '@worker-1 use only the standard library' | 9p -a "$user" rdwr board/post
 ```
 
 A post with headers. `9p write` sends a here-document in one write:
 
 ```sh
-9p -a "$addr" write board/post <<'EOF'
+9p -a "$user" write board/post <<'EOF'
 To: worker-1 verifier
 Ref: 7
 
@@ -89,7 +97,7 @@ Use only the standard library: the target machine has no pip.
 EOF
 ```
 
-On a mount, `cat` sends the post in one write:
+On a mount of your socket (`9pfuse "$user" ~/swarm`), `cat` sends the post in one write:
 
 ```sh
 cat > ~/swarm/board/post <<'EOF'

@@ -114,6 +114,8 @@ export const checkoutWarning = (r: Ended): string =>
 /** What the extension needs from a running swarm. SwarmController implements it; tests fake it. */
 export interface LiveSwarm extends SwarmSource {
 	readonly runId: string;
+	/** The user's socket for the shell (docs/shell.md), once the run serves it. */
+	readonly userSocket?: string;
 	snapshot(): SwarmSnapshot;
 	start(): Promise<void>;
 	stop(): Promise<Ended>;
@@ -433,6 +435,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (swarm) {
 				const others = othersFiles("coordinator", {
 					sessions: { root: join(ctx.cwd, swarm.snapshot().plan.boardPath, "sessions") },
+					...(swarm.userSocket ? { userSocket: swarm.userSocket } : {}),
 				});
 				const path = (event.input as { path?: unknown }).path;
 				const why =

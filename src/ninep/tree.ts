@@ -20,9 +20,9 @@ export interface Node {
 	/** Permission bits, with DMDIR for a directory. */
 	readonly mode: number;
 	/** A directory's entries now. */
-	children?(fid: Fid): Node[];
+	children?(fid: Fid): Node[] | Promise<Node[]>;
 	/** One entry by name; by default, the child of that name. */
-	lookup?(name: string, fid: Fid): Node | undefined;
+	lookup?(name: string, fid: Fid): Node | undefined | Promise<Node | undefined>;
 	/** Size in bytes, for stat; the fid is the one stat or the directory read came through. */
 	length?(fid: Fid): number;
 	mtime?(): number;

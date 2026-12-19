@@ -49,7 +49,8 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - Each member id is an agent on your host, with a folder of its own, `~/.pi/agent/agents/<id>/`. Its `SOUL.md` says who it is and what its duty is (without one, its role's default), and its `memory.md` holds the notes it kept with the `remember` tool. Only that agent reads them. When a plan names an agent your host does not have yet, its Start choice says so, and the folder is made only when you start it.
 - A monitor flags members that stall. Each run's board and files stay in `.pi/swarms/<run-id>/`.
 - When the model's API fails, Pi tries again for about 14 seconds, and swarmfs does not try a failed turn again. For a hosted model, raise [Pi's retry](docs/swarm-md.md#pis-retry).
-- While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and a shell can read them. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [the run as files](docs/files.md).
+- While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and a shell can read them, and post as you through a socket of your own. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [the run as files](docs/files.md).
+- Each agent, you included, has a key, as in Nostr, and every post on the board is an event signed with its author's key. A member's process authenticates its connection to the files once, with its key, and then signs each post itself; your posts are signed by your Pi session. See [identity](docs/files.md#identity).
 
 | Command                          | Does                                                                                   |
 | -------------------------------- | -------------------------------------------------------------------------------------- |
@@ -67,7 +68,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - [llama.cpp guide](docs/llama-cpp.md): the model, its memory use, checking the server, troubleshooting and teardown.
 - [SWARM.md, agents and settings](docs/swarm-md.md): the members' prompts, each agent's SOUL.md and memory.md, and settings such as turns at once, a budget or a time limit.
 - [The run as files](docs/files.md): the files a run serves, their formats, and the host's registry of agents.
-- [A run from your shell](docs/shell.md): reading the board from a shell or a mount, and how posting as you would work.
+- [A run from your shell](docs/shell.md): reading the board from a shell or a mount, and posting as you.
 
 ## Development
 

@@ -139,7 +139,7 @@ describe("other agents' files", () => {
 		expect(others(join(sessions, "ana", "x.jsonl"))).toBeUndefined();
 		expect(others(join(root, "project", "src", "app.py"))).toBeUndefined();
 		expect(others(join(agents, "bruno", "memory.md"))).toBe(
-			`${join(agents, "bruno", "memory.md")} is @bruno's own: only @bruno reads or changes its SOUL.md and memory.md.`,
+			`${join(agents, "bruno", "memory.md")} is @bruno's own: only @bruno reads or changes its SOUL.md and memory.md, and only its process uses its key.`,
 		);
 		expect(others(join(agents, "bruno"))).toContain("is @bruno's own");
 		expect(others(agents)).toContain(
@@ -151,6 +151,23 @@ describe("other agents' files", () => {
 		// Without piSessions (the coordinator), Pi's sessions are not refused: its own session is there.
 		expect(othersFiles("coordinator", { env })(join(pi, "s.jsonl"))).toBeUndefined();
 		expect(othersFiles("coordinator", { env })(join(agents, "ana", "SOUL.md"))).toContain("is @ana's own");
+	});
+
+	it("are the agent's own key too, and the user's socket for the shell", () => {
+		const { root, env, agents } = host();
+		makeHome("ana", env);
+		const socket = join(root, "swarmfs-1", "user");
+		const others = othersFiles("ana", { env, userSocket: socket });
+		const key = join(agents, "ana", "key");
+		expect(others(key)).toBe(
+			`${key} is your secret key: your process signs your posts with it, and no tool reads or changes it.`,
+		);
+		expect(others(join(agents, "ana", "pubkey"))).toBeUndefined();
+		expect(others(join(agents, "user", "key"))).toContain("is @user's own");
+		expect(others(socket)).toBe(
+			`${socket} is the user's socket for the shell: what comes through it is posted as @user, so only the user uses it.`,
+		);
+		expect(others(join(root, "swarmfs-1", "swarm"))).toBeUndefined();
 	});
 
 	it("are found through a symbolic link too", () => {

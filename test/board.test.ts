@@ -6,7 +6,8 @@ import { BoardFiles, type BoardHandler, swarmFiles } from "../src/board/files.ts
 import { parseMentions } from "../src/board/mentions.ts";
 import { LocalBoard } from "../src/board/store.ts";
 import { memberCard } from "../src/card.ts";
-import { parseEntry } from "../src/message.ts";
+import { eventOf, POST_KINDS, postTemplate, Signer, verifyEvent } from "../src/identity.ts";
+import { draftText, entryText, parseDraft, parseEntry } from "../src/message.ts";
 import { Client } from "../src/ninep/client.ts";
 import { Server } from "../src/ninep/server.ts";
 import type { BoardEntry, MemberView } from "../src/types.ts";
@@ -179,6 +180,86 @@ async function servedBoard() {
 	return { board, files, addr, close };
 }
 
+describe("signed posts", () => {
+	/** A board where the coordinator's key is the board's to sign with, and each member signs its own. */
+	function signedBoard() {
+		const signers = new Map(ROSTER.map((id) => [id, Signer.generate()]));
+		const board = new LocalBoard(tmp(), ROSTER);
+		board.keys = {
+			pubkeyOf: (id) => signers.get(id)?.pubkey,
+			signer: (id) => (id === "coordinator" ? signers.get(id) : undefined),
+		};
+		/** What a member's process sends: the draft, signed with its key. */
+		const signed = (
+			id: string,
+			d: { text: string; to?: string[]; ref?: number },
+			at = Math.floor(Date.now() / 1000),
+		) => {
+			const t = postTemplate(
+				{ kind: "message", text: d.text, to: d.to ?? [], ...(d.ref ? { ref: d.ref } : {}), created_at: at },
+				(x) => signers.get(x)?.pubkey,
+				(seq) => board.readSync(seq - 1, undefined, 1).entries[0]?.nostr?.id,
+			);
+			const e = signers.get(id)!.sign(t);
+			return { ...d, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } };
+		};
+		return { board, signers, signed };
+	}
+
+	it("signs a post with its author's key when the board holds it, and checks a member's own signature", () => {
+		const { board, signers, signed } = signedBoard();
+		const brief = board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Parse CSV" });
+		const e = eventOf(brief)!;
+		expect(e).toMatchObject({
+			pubkey: signers.get("coordinator")!.pubkey,
+			kind: POST_KINDS.brief,
+			content: "Parse CSV",
+		});
+		expect(e.tags).toEqual([["p", signers.get("worker-1")!.pubkey]]);
+		expect(verifyEvent(e)).toBeUndefined();
+		const reply = board.postSync(
+			"worker-1",
+			signed("worker-1", { text: "Which delimiter?", to: ["coordinator"], ref: 1 }),
+		);
+		const r = eventOf(reply)!;
+		expect(verifyEvent(r)).toBeUndefined();
+		expect(r.tags).toEqual([
+			["p", signers.get("coordinator")!.pubkey],
+			["e", e.id, "", "reply"],
+		]);
+		// The headers carry the event, and the board's file keeps it.
+		expect(parseEntry(entryText(reply))).toEqual(reply);
+		expect(new LocalBoard(board.dir, ROSTER).readSync(0).entries[1]).toEqual(reply);
+	});
+
+	it("refuses a member's post with no signature, another's key, other text or an old date", () => {
+		const { board, signers, signed } = signedBoard();
+		expect(() => board.postSync("worker-1", { text: "hi" })).toThrow(
+			"Post not sent: @worker-1 signs its own posts, and this one has no signature.",
+		);
+		expect(() => board.postSync("worker-2", signed("worker-1", { text: "hi" }))).toThrow(
+			"Post not sent: it is signed with a key that is not @worker-2's.",
+		);
+		expect(() => board.postSync("worker-1", { ...signed("worker-1", { text: "hi" }), text: "bye" })).toThrow(
+			/^Post not sent: its signature does not check/,
+		);
+		expect(() =>
+			board.postSync("worker-1", { ...signed("worker-1", { text: "hi", to: ["verifier"] }), to: [] }),
+		).toThrow(/^Post not sent: its signature does not check/);
+		const old = Math.floor(Date.now() / 1000) - 3600;
+		expect(() => board.postSync("worker-1", signed("worker-1", { text: "hi" }, old))).toThrow(/more than 10 minutes/);
+		expect(board.last).toBe(0);
+		expect(signers.size).toBe(ROSTER.length);
+	});
+
+	it("sends a draft's signature in its headers", () => {
+		const { signed } = signedBoard();
+		const d = signed("worker-1", { text: "Ready at abc123", to: ["verifier"] });
+		expect(parseDraft(draftText(d))).toMatchObject(d);
+		expect(() => parseDraft("Pubkey: abc\n\nhi\n")).toThrow();
+	});
+});
+
 describe("board files", () => {
 	it("serves post, read and park to a member, and reports handler errors", async () => {
 		const { addr, close } = await servedBoard();
@@ -220,7 +301,7 @@ describe("board files", () => {
 			expect((await c.readdir("/")).map((d) => d.name)).toEqual(["ndb", "goal", "board", "agents"]);
 			expect(await c.readText("goal")).toBe("Build a CSV parser\n");
 			expect((await c.readdir("agents")).map((d) => d.name)).toEqual(ROSTER);
-			expect((await c.readdir("board")).map((d) => d.name)).toEqual(["log", "post", "1"]);
+			expect((await c.readdir("board")).map((d) => d.name)).toEqual(["log", "events", "post", "1"]);
 			expect(parseEntry(await c.readText("board/1"))).toMatchObject({ from: "coordinator", to: ["worker-1"] });
 			const card = await c.readText("agents/worker-1/card");
 			expect(card.split("\n")[0]).toBe("agent=worker-1 name=worker-1 version=0.1.0");

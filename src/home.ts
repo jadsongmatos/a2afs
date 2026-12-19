@@ -1,13 +1,16 @@
-// Each agent's own folder on the host, <Pi's agent folder>/agents/<id>/, with two files:
+// Each agent's own folder on the host, <Pi's agent folder>/agents/<id>/, with these files:
 //
 //	SOUL.md    who the agent is: its duty in any team and any project. Without one, the agent has
 //	           its role's default (src/souls/<role>.md).
 //	memory.md  notes the agent kept in earlier runs, one per line, added with the remember tool.
+//	key        its secret key, and pubkey its public key (identity.ts): every post it makes is signed.
 //
-// Only the agent reads and changes them. Its own process loads them into its system prompt when it
-// starts; the controller only makes the folder, once the user has started a plan that names the
-// agent; and the guards refuse other agents' tool calls that name them. The agents run as the same
-// user, so this is a guardrail against model mistakes, not a sandbox.
+// Only the agent reads and changes them, and no tool reads its key, the agent's own included. Its
+// own process loads them when it starts; the controller only makes the folder and the key, once the
+// user has started a plan that names the agent; and the guards refuse other agents' tool calls that
+// name them. The user and the system have a folder with a key too (agents/user, agents/system),
+// and the monitor (agents/monitor). The agents run as the same user, so this is a guardrail
+// against model mistakes, not a sandbox.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +20,10 @@ import type { MemberId, MemberRole } from "./types.ts";
 
 export const SOUL_FILE = "SOUL.md";
 export const MEMORY_FILE = "memory.md";
+/** The secret key, 64 hex digits: only the agent's own process reads it (identity.ts). */
+export const KEY_FILE = "key";
+/** The public key, 64 hex digits: the system's copy and the cards'. */
+export const PUBKEY_FILE = "pubkey";
 /** The default souls, one per role. */
 export const BUNDLED_SOULS = join(dirname(fileURLToPath(import.meta.url)), "souls");
 /** The most of memory.md that goes in the system prompt: its newest notes. Older ones stay in the file. */
@@ -134,6 +141,8 @@ export interface OthersOpts {
 	sessions?: { root: string; own?: string };
 	/** Also Pi's own sessions folder, where the coordinator's session is (for a member). */
 	piSessions?: boolean;
+	/** The user's socket for the shell (board/files.ts USER_SOCKET): what comes through it is the user's. */
+	userSocket?: string;
 }
 
 /**
@@ -151,16 +160,22 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 		own: opts.sessions.own && real(opts.sessions.own),
 	};
 	const pi = opts.piSessions ? real(join(agentDir(env), "sessions")) : undefined;
+	const userSocket = opts.userSocket && real(opts.userSocket);
+	const key = join(own, KEY_FILE);
 	return (abs) => {
 		const p = real(abs);
 		if (inside(agents, p) && !inside(own, p)) {
 			const who = relative(agents, p).split(sep)[0];
 			return who
-				? `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md.`
+				? `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md, and only its process uses its key.`
 				: `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${own}.`;
 		}
+		if (p === key)
+			return `${abs} is your secret key: your process signs your posts with it, and no tool reads or changes it.`;
 		if (sessions && inside(sessions.root, p) && !(sessions.own && inside(sessions.own, p)))
 			return `${abs} is in the run's sessions, where each member's session holds its SOUL.md and memory.md: only that member reads it.`;
+		if (userSocket && p === userSocket)
+			return `${abs} is the user's socket for the shell: what comes through it is posted as @user, so only the user uses it.`;
 		if (pi && inside(pi, p))
 			return `${abs} holds the user's Pi sessions, the coordinator's among them, with its SOUL.md and memory.md: only the coordinator reads it.`;
 		return undefined;

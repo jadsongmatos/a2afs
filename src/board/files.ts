@@ -8,16 +8,23 @@
 //	goal               the run's goal
 //	board/log          one line per post, "seq from kind to…"; a read at its end waits for the next
 //	                   post, and the log ends with the run
-//	board/post         write a post; read back "Seq: n" and the controller's note
-//	board/<seq>        a post, headers and body
+//	board/events       each post as its signed Nostr event, one JSON object per line; reads wait
+//	                   at its end like the log's
+//	board/post         write a signed post; read back "Seq: n" and the controller's note
+//	board/<seq>        a post, headers and body, its Nostr event's among them
 //	agents/<id>/card   the agent's AgentCard
 //	agents/<id>/status what it is doing now, one ndb line
 //	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]" and "park [reason]"
 //
-// Attach with your member id as user name to post and to use your ctl; any other name only reads.
-// The attach name <id> roots the tree at agents/<id>, the way A2A's tenant picks an agent.
+// To post and to use your ctl, authenticate as your member id (NIP-42 over Tauth: identity.ts),
+// and sign each post with your key; an attach that did not authenticate is the user none, who
+// only reads. The attach name <id> roots the tree at agents/<id>, the way A2A's tenant picks an agent.
+// Next to the run's socket, <folder>/user serves the same files as the user, through a connection
+// the run authenticated with the user's key (USER_SOCKET): the user's shell posts there.
+import { dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
 import { cardText, ndbText } from "../card.ts";
+import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
 import { type Draft, draftText, entryText, parseDraft, parseEntry, splitMessage } from "../message.ts";
 import { formatNdb, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
@@ -57,8 +64,10 @@ export interface SwarmFilesSource {
 	goal: string;
 	/** The agents served: the run's members as they are now. */
 	views(): MemberView[];
-	/** A member's card. */
+	/** A member's card, with its public key. */
 	card(id: MemberId): AgentCard | undefined;
+	/** Every author's public key, by id; the ndb lists those with no card (the monitor, the user, the system) by key alone. */
+	keys?(): [string, string][];
 	/** Answers for cs: the host's registry, one per line (registry.ts). */
 	resolve?(query: string): string[];
 }
@@ -89,10 +98,16 @@ const logLine = (e: BoardEntry) => `${[e.seq, e.from, e.kind, ...e.to].join(" ")
  */
 export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname: string): Node; end(): void } {
 	const change = new Change();
+	const eventLine = (e: BoardEntry) => {
+		const ev = eventOf(e);
+		return ev ? `${JSON.stringify(ev)}\n` : "";
+	};
 	let log = Buffer.from(src.board.entries.map(logLine).join(""));
+	let events = Buffer.from(src.board.entries.map(eventLine).join(""));
 	let ended = false;
 	src.board.subscribe((e) => {
 		log = Buffer.concat([log, Buffer.from(logLine(e))]);
+		events = Buffer.concat([events, Buffer.from(eventLine(e))]);
 		change.notify();
 	});
 
@@ -100,6 +115,7 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 		const d = parseDraft(request);
 		const draft: BoardDraft = { text: d.text, ...(d.to ? { to: d.to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
 		if (d.ref) draft.ref = d.ref;
+		if (d.signed) draft.signed = d.signed;
 		const reply = await src.handle(fid.uname, {
 			op: "post",
 			draft,
@@ -112,10 +128,12 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 	const postFile = (e: BoardEntry) =>
 		textFile(`/board/${e.seq}`, () => entryText(e), { mtime: () => Math.floor(e.ts / 1000) });
 	const logNode = logFile("/board/log", { bytes: () => log, change, ended: () => ended });
+	const eventsNode = logFile("/board/events", { bytes: () => events, change, ended: () => ended });
 	const board: Node = {
-		...dir("/board", () => [logNode, post, ...src.board.entries.map(postFile)]),
+		...dir("/board", () => [logNode, eventsNode, post, ...src.board.entries.map(postFile)]),
 		lookup(name) {
 			if (name === "log") return logNode;
+			if (name === "events") return eventsNode;
 			if (name === "post") return post;
 			const e = /^[1-9]\d*$/.test(name) ? src.board.entries.find((x) => x.seq === Number(name)) : undefined;
 			return e && postFile(e);
@@ -182,12 +200,21 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 
 	const root = dir("/", () => [
 		textFile("/ndb", () =>
-			formatNdb(
-				agents().flatMap((v) => {
+			formatNdb([
+				...agents().flatMap((v) => {
 					const card = src.card(v.id);
 					return card ? parseNdb(cardText(v.id, card)) : [];
 				}),
-			),
+				// The authors with no card here (the monitor, the user, the system): their key alone.
+				...(src.keys?.() ?? [])
+					.filter(([id]) => !agents().some((v) => v.id === id && src.card(id)))
+					.map(([id, pubkey]) => [
+						[
+							{ attr: "agent", val: id },
+							{ attr: "pubkey", val: pubkey },
+						],
+					]),
+			]),
 		),
 		...(src.resolve ? [askFile("/cs", (_fid, request) => `${src.resolve!(request).join("\n")}\n`)] : []),
 		textFile("/goal", () => `${src.goal}\n`),
@@ -209,21 +236,90 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 	};
 }
 
+/** The user's socket's name, in the folder of the run's socket. */
+export const USER_SOCKET = "user";
+
+/** The path of the user's socket for a run whose files are at `addr` (unix!<folder>/swarm), if it is a Unix socket. */
+export function userSocketOf(addr: string): string | undefined {
+	const m = /^unix!(.+)$/.exec(addr);
+	return m ? join(dirname(m[1]!), USER_SOCKET) : undefined;
+}
+
+/** The public keys the run's ndb lists, by agent. */
+export async function readKeys(c: Client): Promise<Map<string, string>> {
+	const keys = new Map<string, string>();
+	for (const e of parseNdb(await c.readText("ndb"))) {
+		const pairs = e.flat();
+		const agent = pairs.find((q) => q.attr === "agent")?.val;
+		const pubkey = pairs.find((q) => q.attr === "pubkey")?.val;
+		if (agent && pubkey) keys.set(agent, pubkey);
+	}
+	return keys;
+}
+
+/**
+ * A draft signed as `signer` (identity.ts): the recipients it names by key, from `keyOf`, and the
+ * post it refs by its event id, from board/<ref>. Its text is cleaned and trimmed first, since the
+ * signature covers it as it is.
+ */
+export async function signDraft(
+	c: Client,
+	signer: Signer,
+	d: Draft,
+	keyOf: (id: string) => Promise<string | undefined>,
+	now = Date.now(),
+): Promise<Draft> {
+	const text = cleanText(d.text).trim();
+	if (!text) throw new Error("post_message needs some text");
+	const to = d.to ?? [];
+	const keys = new Map<string, string>();
+	for (const id of new Set(to.map((t) => t.replace(/^@/, "")))) {
+		const k = await keyOf(id);
+		if (k) keys.set(id, k);
+	}
+	const refId = d.ref
+		? await c.readText(`board/${d.ref}`).then(
+				(t) => parseEntry(t).nostr?.id,
+				() => undefined,
+			)
+		: undefined;
+	const e = signer.sign(
+		postTemplate(
+			{ kind: d.kind ?? "message", text, to, ...(d.ref ? { ref: d.ref } : {}), created_at: Math.floor(now / 1000) },
+			(id) => keys.get(id),
+			() => refId,
+		),
+	);
+	return { ...d, text, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } };
+}
+
+/** How a client authenticates to the run's files as `signer`: NIP-42's answer for the address it dials. */
+export const authFor =
+	(signer: Signer, dial: string) =>
+	(said: string): string =>
+		authAnswer(signer, dial, parseAuthMessage(said));
+
 /**
  * A member's side of the board: the three requests its tools make, as file operations. It dials
- * on first use and again after the connection drops.
+ * on first use and again after the connection drops, authenticating once per connection, and signs
+ * each post with the member's key.
  */
 export class BoardFiles {
 	private conn: Promise<Client> | undefined;
+	private keys: Map<string, string> | undefined;
 
 	constructor(
 		private dial: string,
 		readonly member: MemberId,
+		private signer?: Signer,
 	) {}
 
 	private client(): Promise<Client> {
 		if (!this.conn)
-			this.conn = Client.dial(this.dial, { uname: this.member }).then(
+			this.conn = Client.dial(this.dial, {
+				uname: this.member,
+				...(this.signer ? { auth: authFor(this.signer, this.dial) } : {}),
+			}).then(
 				(c) => {
 					c.onHangup(() => {
 						this.conn = undefined;
@@ -244,9 +340,16 @@ export class BoardFiles {
 		return out;
 	}
 
+	/** A teammate's public key, from the run's ndb (read again for one it has not seen). */
+	private async keyOf(c: Client, id: string): Promise<string | undefined> {
+		if (!this.keys?.has(id)) this.keys = await readKeys(c);
+		return this.keys.get(id);
+	}
+
 	async post(draft: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
-		const { headers, body } = splitMessage(await c.ask("board/post", draftText(draft)), ["seq"]);
+		const signed = this.signer ? await signDraft(c, this.signer, draft, (id) => this.keyOf(c, id)) : draft;
+		const { headers, body } = splitMessage(await c.ask("board/post", draftText(signed)), ["seq"]);
 		const [entry] = await this.posts(c, headers.get("seq"));
 		if (!entry) throw new Error("the board did not say which post it made");
 		return body ? { entry, note: body } : { entry };

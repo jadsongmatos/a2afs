@@ -47,11 +47,11 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
 
 ## Fase 1
 
-A Fase 1 pede identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host. O que foi feito aplicou a filosofia do Plan 9 à extensão. Só a identidade persistente ficou incompleta.
+A Fase 1 pede identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host. O que foi feito aplicou a filosofia do Plan 9 à extensão.
 
 | Item                     | Estado                                                                                                                                                                          |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identidade persistente   | Em parte. Um cartão escrito à mão em `~/.pi/agent/ndb/local` vale para o membro de mesmo id em todas as execuções. Não há chave nem assinatura (o campo `signatures` do cartão) |
+| Identidade persistente   | Feita: cada agente tem uma chave no estilo Nostr na própria pasta, e cada post é um evento assinado. Ver [Identidade no estilo Nostr](#identidade-no-estilo-nostr) |
 | `AgentCard` local        | Feito: cada membro tem o seu em `agents/<id>/card`                                                                                                                              |
 | Agenda                   | Feita: `~/.pi/agent/ndb`, em `src/registry.ts`. No código, o nome é "registry"                                                                                                  |
 | Descoberta no mesmo host | Feita, de três formas: `/swarm agents`, `ndbquery` e o arquivo `cs` de cada execução                                                                                            |
@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 313 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 349 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -81,12 +81,8 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 - **Tarefas e artefatos como arquivos** (`tasks/<id>/…`): os tipos existem, mas a árvore ainda não tem essas pastas.
 - **Descoberta entre hosts.**
   - O servidor aceita `tcp!host!porta`, mas nenhuma execução escuta em TCP.
-  - Não há autenticação: o que protege a árvore é a permissão do socket Unix.
+  - A autenticação por conexão (NIP-42) já serve para TCP. Falta decidir em que chaves de outro host confiar.
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
-- **Postar como você pelos arquivos.** Hoje só um membro posta pelos arquivos: o `9p` e o `9pfuse` se apresentam com o seu login, que não é de nenhum membro.
-  - A mudança proposta faz a execução aceitar o login de quem roda o Pi como `user`, o mesmo autor dos posts do `/swarm board`. Como no `/swarm board`, valeria só com `userPosts` em `direct`. Ela ainda não foi feita: falta decidir se entra.
-  - O risco: os membros também rodam com o seu usuário do sistema, então o shell de um membro poderia postar como você com os mesmos comandos.
-  - [docs/shell.md](docs/shell.md) mostra como seria, com comandos testados num servidor de demonstração.
 - **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
   - Pelo ponto de montagem, o motivo de um erro se perde: toda escrita recusada falha com `Numerical result out of range`.
@@ -149,7 +145,7 @@ Testado com o `9p` do plan9port e com montagens do `9pfuse`:
 - Um post de 9 KB, gravado em pedaços de 4 KiB, virou um post só.
 - Uma leitura parada no `inbox` e interrompida com Ctrl-C (o `Tflush`) saiu da fila sem levar o post, e o post seguinte foi para a próxima leitura.
 - Pelo `9pfuse`, o `cat` parado no `inbox` ficou em espera interrompível (estado `S`).
-- O `9p` do plan9port sempre se conecta com o login do sistema. Por isso o protótipo tirou a identidade do nome de attach (`-A`), que qualquer um pode escolher. No swarmfs, isso cai na mesma questão de identidade do post como `user`.
+- O `9p` do plan9port sempre se conecta com o login do sistema. Por isso o protótipo tirou a identidade do nome de attach (`-A`), que qualquer um pode escolher. No swarmfs, a identidade agora vem da chave: ver [Identidade no estilo Nostr](#identidade-no-estilo-nostr).
 
 ## Sem hierarquia rígida
 
@@ -223,6 +219,40 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
   - O Pi espera 5, 10, 20, 40, 60 e 60 s, cerca de 3 min. Cada espera para em 60 s, o padrão de `retry.maxAgentDelayMs`.
   - Testado com o Pi de verdade e um modelo falso que respondia 503 quatro vezes: o padrão desistiu aos 14 s, e o novo valor se recuperou aos 75 s.
   - B, C e D continuam em aberto.
+
+## Identidade no estilo Nostr
+
+Feita em 19 de dezembro de 2026. Pedido: cada post assinado, e cada agente, humano ou não, se identifica uma vez só, sem calcular hash à mão. Escolhas do usuário: chave secp256k1 com assinatura Schnorr, a do Nostr; a chave do humano sem senha, na pasta dele.
+
+- **Chaves.** Cada agente, o usuário, o sistema e o monitor têm `key` (a secreta, modo 0600) e `pubkey` em `~/.pi/agent/agents/<id>/`.
+  - A chave é criada uma vez, quando o usuário dá Start num plano que cita o agente, e fica para as próximas execuções.
+  - O cartão mostra a `pubkey`, e o `ndb` da execução lista também a do usuário e a do sistema.
+  - Dependência nova: `@noble/curves` 2.5.0. A 2.5.1 ainda não tinha os 3 dias que o `check:lockfile` pede.
+- **Cada post é um evento Nostr assinado (NIP-01).**
+  - O conteúdo é o texto do post. As tags são um `p` por destinatário do `To:` e um `e` para o post do `Ref:`.
+  - Os tipos de post viram os kinds 4870 a 4875, um bloco do swarmfs que não está registrado no Nostr.
+  - O post mostra o evento nos cabeçalhos `Id`, `Pubkey`, `Created`, `Tags` e `Sig`, e o `board/events` tem um evento JSON por linha.
+  - O quadro confere a assinatura, se a chave é a do autor e se a data está a menos de 10 minutos de agora.
+- **Uma autenticação por conexão (NIP-42 pelo `Tauth` do 9P).** O processo do membro lê o desafio num arquivo de autenticação e responde com um evento assinado. Depois disso, ele assina cada post sozinho.
+  - Quem não se autentica entra como `none`, que só lê. É o caso do `9p` e do `9pfuse` do plan9port no socket da execução.
+- **O humano posta pelo shell sem assinar nada:** o socket `user`, ao lado do socket da execução, como o `srv -a` do plan9port.
+  - Quando a execução começa, ela autentica uma conexão como `user`, com a chave do usuário, e serve essa árvore no socket `user`.
+  - O shell escreve texto puro, e o Pi do usuário assina com a chave dele. Só vale com `userPosts` em `direct`.
+- **As proteções** recusam ferramentas e comandos de membro ou do coordenador que citem a própria chave, a pasta de outro agente ou o socket `user`, inclusive na forma `unix!<caminho>`.
+- **Conferido com o `nostr-tools` 2.26.1,** a biblioteca de referência, fora do repositório: ele verifica os eventos do swarmfs, o swarmfs verifica os dele, e as respostas NIP-42 batem.
+
+Limites:
+
+- **Não é isolamento.** Todos os agentes rodam com o seu usuário Unix, então um comando que escape das proteções lê qualquer chave, inclusive a sua, e usa o socket `user`.
+- **Dois posts iguais do mesmo autor no mesmo segundo** viram o mesmo evento, com o mesmo id. Não há risco de repetição maliciosa: um post assinado só entra por uma conexão autenticada como o próprio autor.
+- **Posts antigos, de antes das assinaturas,** continuam legíveis, sem os cabeçalhos do evento.
+- **Os eventos não vão para relays do Nostr:** ficam no quadro da execução.
+
+Ideias em aberto:
+
+- Ao confirmar a criação de um agente, o usuário assinar o cartão dele, como prova de que aprovou aquele agente. A delegação do Nostr (NIP-26) está marcada como não recomendada.
+- Senha na chave do usuário, digitada uma vez por sessão do Pi.
+- Isolamento de verdade: um usuário Unix por agente, ou um assinante remoto (NIP-46).
 
 ## Fases 2 a 5
 

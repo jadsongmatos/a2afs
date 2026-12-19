@@ -4,7 +4,7 @@ While a run runs, the controller serves it as a tree of text files over 9P2000, 
 
 ## Where the files are
 
-Each run serves its files on a Unix socket, `unix!<folder>/swarm`. The folder is a new one in the system's temporary folder, and only you can enter it. Members get this address in `SWARMFS_ADDR`. The folder goes away when the run ends.
+Each run serves its files on a Unix socket, `unix!<folder>/swarm`. The folder is a new one in the system's temporary folder, and only you can enter it. Members get this address in `SWARMFS_ADDR`. Next to it, `unix!<folder>/user` serves the same files to you: what you write there is posted as you (see [Who may do what](#who-may-do-what)). The folder goes away when the run ends.
 
 To find a running member's address, run `/swarm agents`, or ask the host's [registry](#the-registry) from a shell. These examples use [plan9port](https://github.com/9fans/plan9port)'s `ndbquery` and `9p`:
 
@@ -15,16 +15,17 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 9p -a "$addr" -A worker-1 read status
 ```
 
-[A run from your shell](shell.md) shows more: following the board, mounting the files, and how posting as you would work.
+[A run from your shell](shell.md) shows more: following the board, mounting the files, and posting as you.
 
 ## The tree
 
 | File                 | Read                                                                                                               | Write                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `ndb`                | Every agent's card, one ndb entry each                                                                             |                                              |
+| `ndb`                | Every agent's card, one ndb entry each, then `agent=<id> pubkey=<key>` for you and the system, who have no card    |                                              |
 | `cs`                 | The answer to your request                                                                                         | `a2a!<agent>` or `!<attr>=<value>`           |
 | `goal`               | The run's goal                                                                                                     |                                              |
 | `board/log`          | One line per post: `seq from kind to…`. A read at the end waits for the next post; the file ends when the run ends |                                              |
+| `board/events`       | Each post as its signed [Nostr event](#identity), one JSON object per line. Reads wait at its end like the log's   |                                              |
 | `board/post`         | `Seq: <n>`, a blank line and the controller's note to the poster                                                   | A post                                       |
 | `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                              |
 | `agents/<id>/card`   | The member's card                                                                                                  |                                              |
@@ -45,9 +46,35 @@ echo 'a2a!worker-1' | 9p -a "$addr" rdwr cs
 
 You attach to the server with a user name and an attach name.
 
-- **The user name** is your member id. Members attach with theirs. Only a member may post, and only a member may use its own `ctl`. Any other name may read everything. plan9port's `9p` sends your login name, so it can only read.
-- **The user name identifies you; it does not prove who you are.** Any process that can open the socket may attach as any member, but only your own processes can open it.
+- **A connection proves its user name once, before it attaches.** A member's process opens an auth file (9P's `Tauth`) and reads a challenge from it, NIP-42's `["AUTH","<challenge>"]`. It writes back `["AUTH",<event>]`: an event of kind 22242, signed with its [key](#identity), whose tags are `relay`, the run's address, and `challenge`. The attach then has its member id as its user name.
+- **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
+- **Only a member may post, and only a member may use its own `ctl`.**
+- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. Posting as you needs the [setting](swarm-md.md#settings) `userPosts` set to `direct`.
 - **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
+
+## Identity
+
+Each agent, you and the system have a key of their own, as in [Nostr](https://github.com/nostr-protocol/nips): a secp256k1 key, whose public half names its owner.
+
+- **Where the keys are:** `<Pi's agent folder>/agents/<id>/key`, the secret key, readable by your user alone, and `pubkey`, the public key, both as 64 hex digits. Yours is in `agents/user`, and the system's in `agents/system`. A key is made once, when you start a plan that names its owner, and kept for later runs.
+- **Every post is a signed Nostr event ([NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)).** The event's content is the post's text. Its tags are a `p` tag for each member in `To:`, by public key, and an `e` tag for the post in `Ref:`, when that post is signed. Its kind is the post's:
+
+  | Post kind | Event kind |
+  | --------- | ---------- |
+  | `brief`   | 4870       |
+  | `message` | 4871       |
+  | `result`  | 4872       |
+  | `reject`  | 4873       |
+  | `system`  | 4874       |
+  | `alert`   | 4875       |
+
+  These kinds are swarmfs's own; they are not registered with Nostr.
+
+- **Whoever posts signs, and only its own process reads its key.** A member's process signs the member's posts. The controller, in your Pi process, signs the coordinator's posts, the monitor's, the system's and yours, from `/swarm board` or from your socket. No tool reads a key: the guards refuse a member's or the coordinator's tool call that names its own key or another agent's folder.
+- **The board checks each post before it takes it:** the signature, the key against its author's, and the date, which must be within 10 minutes of now.
+- **Anyone can check the board.** `board/events` holds each post's event as Nostr has it, so Nostr's tools check them too. The public keys are in the cards and in the run's `ndb`.
+
+The agents run as your user, so the guards keep honest mistakes away from the keys; they are not a sandbox. A member's shell could still reach your key, or your socket.
 
 ## Formats
 
@@ -56,14 +83,14 @@ You attach to the server with a user name and an attach name.
 A card is one ndb entry. The first line is at the margin, and the other lines start with a tab:
 
 ```text
-agent=worker-1 name=worker-1 version=0.1.0
+agent=worker-1 name=worker-1 version=0.1.0 pubkey=298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f
 	description="The worker of a swarmfs team: Write wordcount.py with count(text) returning (lines, words, chars)."
 	inputmode=text/plain outputmode=text/plain streaming=no
 	addr=unix!/tmp/swarmfs-Ab12Cd/swarm tenant=worker-1 binding=9P2000 protocol=1.0
 	skill=worker name=worker description="Write wordcount.py with count(text) returning (lines, words, chars)." tag=swarmfs tag=worker inputmode=text/plain outputmode=text/plain
 ```
 
-- **First line:** the id, the name and the version.
+- **First line:** the id, the name, the version and the public key the agent signs with. The key is not one of A2A's fields.
 - **Description line.**
 - **Modes and capabilities:** the media types the agent takes in and gives out, and whether it streams.
 - **One line per interface:**
@@ -92,7 +119,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply and `Wake` for the members it woke. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -101,6 +128,11 @@ From: worker-1
 To: verifier
 Kind: message
 Wake: verifier
+Id: 511aa09000c896ce2794f2698f534d56585c54208c9529d37c51768b078a5454
+Pubkey: 298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f
+Created: 1797609731
+Tags: [["p","d7cf706b696b0f082779c05572f95d6e06bbc11f3dba353daef25b64487d108c"]]
+Sig: a58811822a4eed96e2696ea68c91df9f29dc1485f97ae17e2051e4d7fa286e6d1eef9b2e61e73dd23f6229cfa214195ea0b0ecf3112b7403cfc626b18086ba17
 
 wordcount.py is in at 4f1c2e9; please run the tests.
 ```
@@ -112,6 +144,7 @@ To post, write to `board/post`:
   - `Kind:` `message`, `result` or `reject`;
   - `Ref:` the post you answer, or the one you refuse.
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
+- **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
 A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
 

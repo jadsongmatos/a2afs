@@ -6,12 +6,22 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
-import { type BoardHandler, swarmFiles } from "../board/files.ts";
+import {
+	authFor,
+	type BoardHandler,
+	type BoardReply,
+	type BoardRequest,
+	swarmFiles,
+	USER_SOCKET,
+} from "../board/files.ts";
 import { LocalBoard } from "../board/store.ts";
 import { memberCard, writesSpecs } from "../card.ts";
 import { makeHome } from "../home.ts";
+import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../identity.ts";
 import { formatEntry } from "../member.ts";
-import { Server } from "../ninep/server.ts";
+import { Client } from "../ninep/client.ts";
+import { mirror } from "../ninep/mirror.ts";
+import { type AuthConversation, NONE, Server } from "../ninep/server.ts";
 import type { SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
@@ -396,9 +406,14 @@ export class SwarmController implements SwarmSource {
 	private serverDir: string | undefined;
 	/** The dial string of the run's file server, once it is up: `unix!<private folder>/swarm`. */
 	addr = "";
+	/** The user's socket for the shell, `<private folder>/user`, once it is up (serveUser). */
+	userSocket: string | undefined;
+	private userFiles: { server: Server; client: Client } | undefined;
 	private registry: Registry | undefined;
 	/** The members whose card lists the skill of writing specs, once looked up (specWriters). */
 	private writers: MemberId[] | undefined;
+	/** Every author's public key (identity.ts), once the run has started: the roster's, the user's and the system's. */
+	private pubkeys = new Map<string, string>();
 	private members = new Map<MemberId, Member>();
 	private queue: MemberId[] = [];
 	private listeners = new Set<() => void>();
@@ -516,12 +531,17 @@ export class SwarmController implements SwarmSource {
 			goal: this.plan.goal,
 			views: () => this.snapshot().members,
 			card: (id) => this.cardOf(id),
+			keys: () => [...this.pubkeys],
 			resolve: (query) => {
 				if (!this.registry) throw new Error("this run has no registry");
 				return this.registry.resolve(query);
 			},
 		});
-		this.server = new Server({ owner: ownerName(), attach: (uname, aname) => this.files.attach(uname, aname) });
+		this.server = new Server({
+			owner: ownerName(),
+			attach: (uname, aname) => this.files.attach(uname, aname),
+			auth: (uname) => this.authConversation(uname),
+		});
 		this.board.subscribe((e) => this.onPost(e));
 	}
 
@@ -776,7 +796,18 @@ export class SwarmController implements SwarmSource {
 		if (this.opts.policy.timeLimitMinutes) this.deadline = this.mono() + this.opts.policy.timeLimitMinutes * 60_000;
 		// Each agent of the plan gets its own folder (home.ts) if it has none: the user started the
 		// plan that names it. The controller never reads what is in them.
-		for (const m of plan.members) if (m.role !== "monitor") makeHome(m.id, { ...process.env, ...this.opts.env });
+		const env = { ...process.env, ...this.opts.env };
+		for (const m of plan.members) if (m.role !== "monitor") makeHome(m.id, env);
+		// Every author of the board has a key (identity.ts), made now if need be: each member, the
+		// coordinator, the monitor, the user and the system. The controller keeps the public keys, and
+		// signs with the keys of those that post from this process; a member's key is its own process's.
+		for (const id of [...this.board.roster, "user", "system"]) this.pubkeys.set(id, makeKey(id, env));
+		const signers = new Map(
+			["coordinator", "monitor", "user", "system"]
+				.filter((id) => this.pubkeys.has(id))
+				.map((id) => [id, signerOf(id, env)]),
+		);
+		this.board.keys = { pubkeyOf: (id) => this.pubkeys.get(id), signer: (id) => signers.get(id) };
 		// Keep run files (board, sessions, worktrees) out of the user's git status.
 		const ignore = join(this.opts.cwd, ".pi", "swarms", ".gitignore");
 		if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
@@ -798,6 +829,12 @@ export class SwarmController implements SwarmSource {
 		// Only this user may enter the folder, so only this user's processes reach the files.
 		this.serverDir = mkdtempSync(join(tmpdir(), "swarmfs-"));
 		this.addr = await this.server.announce(`unix!${join(this.serverDir, "swarm")}`);
+		await this.serveUser(env).catch((err) => {
+			this.board.postSync("system", {
+				kind: "system",
+				text: `Could not open the user's socket for the shell: ${(err as Error).message}`,
+			});
+		});
 
 		const spawned: Member[] = [];
 		try {
@@ -935,7 +972,30 @@ export class SwarmController implements SwarmSource {
 		} catch {
 			kept = undefined;
 		}
-		return kept ? { ...kept, supportedInterfaces: [...made.supportedInterfaces, ...kept.supportedInterfaces] } : made;
+		const card = kept
+			? { ...kept, supportedInterfaces: [...made.supportedInterfaces, ...kept.supportedInterfaces] }
+			: made;
+		// The key it signs with is the one in its own folder, whatever a kept card says.
+		const pubkey = this.pubkeys.get(id);
+		return pubkey ? { ...card, pubkey } : card;
+	}
+
+	/**
+	 * How `uname` authenticates to the run's files, once per connection (NIP-42 over Tauth): a
+	 * member that runs as a child process, or the user. Its answer must be an event signed with its
+	 * key, for this run's address and this challenge. Anyone else attaches as none, and only reads.
+	 */
+	private authConversation(uname: string): AuthConversation | undefined {
+		const pubkey = this.pubkeys.get(uname);
+		if (!pubkey || !(this.members.has(uname) || uname === "user")) return undefined;
+		const challenge = randomBytes(32).toString("hex");
+		return {
+			challenge: authMessage(challenge),
+			answer: (text) => {
+				const bad = checkAuthAnswer(text, { pubkey, relay: this.addr, challenge });
+				if (bad) throw new Error(`@${uname} is not authenticated: ${bad}`);
+			},
+		};
 	}
 
 	/**
@@ -965,10 +1025,40 @@ export class SwarmController implements SwarmSource {
 		}
 	}
 
+	/**
+	 * The user's socket, `<private folder>/user`, for the user's shell (docs/shell.md), as plan9port's
+	 * srv -a does it: the run authenticates one connection to its files as the user, with the user's
+	 * key, and serves that connection's tree there. plan9port's 9p and 9pfuse, which do not
+	 * authenticate, then read and post as the user, and the run signs those posts with the user's
+	 * key. Only this user enters the folder; the members are this user's processes too, so their
+	 * guards refuse commands that name the socket (home.ts othersFiles).
+	 */
+	private async serveUser(env: NodeJS.ProcessEnv): Promise<void> {
+		const client = await Client.dial(this.addr, { uname: "user", auth: authFor(signerOf("user", env), this.addr) });
+		const server = new Server({
+			owner: ownerName(),
+			attach: (_uname, aname) => mirror(client, aname ? `agents/${aname}` : ""),
+		});
+		const path = join(this.serverDir!, USER_SOCKET);
+		try {
+			await server.announce(`unix!${path}`);
+		} catch (err) {
+			client.close();
+			throw err;
+		}
+		this.userFiles = { server, client };
+		this.userSocket = path;
+	}
+
 	/** End the board's log, take the run out of the registry, stop serving the files, remove the socket's folder. */
 	private async closeFiles(): Promise<void> {
 		this.files.end();
 		await this.registry?.unregister(this.runId).catch(() => {});
+		if (this.userFiles) {
+			await this.userFiles.server.close();
+			this.userFiles.client.close();
+			this.userFiles = undefined;
+		}
 		await this.server.close();
 		if (this.serverDir) rmSync(this.serverDir, { recursive: true, force: true });
 	}
@@ -1057,6 +1147,11 @@ export class SwarmController implements SwarmSource {
 	// ── Board traffic ────────────────────────────────────────────────────────
 
 	private handle: BoardHandler = async (member, req) => {
+		if (member === NONE)
+			throw new Error(
+				"permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.",
+			);
+		if (member === "user") return this.userRequest(req);
 		const m = this.members.get(member);
 		if (!m) throw new Error(`@${member} is not a member of this swarm`);
 		if (req.op === "post") {
@@ -1098,6 +1193,16 @@ export class SwarmController implements SwarmSource {
 		m.activity = req.reason ? `parked · ${req.reason}` : "parked until an @mention";
 		return { parked: true, unread: [] };
 	};
+
+	/** The user's request through the files: a post signed with the user's key, if the run takes the user's posts. */
+	private userRequest(req: BoardRequest): BoardReply {
+		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
+		if (this.opts.policy.userPosts !== "direct")
+			throw new Error(
+				"Post not sent: this run takes your posts through the coordinator. Set userPosts to direct to post as you.",
+			);
+		return { entry: this.board.postSync("user", req.draft) };
+	}
 
 	private onPost(e: BoardEntry): void {
 		const author = this.members.get(e.from);

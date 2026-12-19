@@ -1,6 +1,6 @@
 // An AgentCard as an ndb entry, the form the swarm's files and the host's registry keep it in.
 //
-//	agent=graficos name=graficos version=0.1
+//	agent=graficos name=graficos version=0.1 pubkey=3bf0c63f…
 //		description="Draws bar charts from CSV tables"
 //		inputmode=text/csv inputmode=text/plain outputmode=image/png streaming=yes
 //		addr=unix!/tmp/swarmfs-x/swarm tenant=graficos binding=9P2000 protocol=1.0
@@ -11,7 +11,8 @@
 // (closer binding), so `ndbquery skill bars outputmode` gives that skill's output and
 // `ndbquery inputmode text/csv agent` names every agent that takes CSV. Lists are repeated pairs
 // (inputmode=a inputmode=b), which ndb can search, never a quoted list. A2A's name, which may
-// differ from the id, is `name=` on the agent's line; the other lines carry the agent's own fields.
+// differ from the id, is `name=` on the agent's line, with `pubkey=`, the key it signs its posts with
+// (not an A2A field); the other lines carry the agent's own fields.
 // In memory an interface's url is a URL, as A2A JSON has it; the ndb entry keeps the dial string.
 import {
 	A2A_VERSION,
@@ -41,7 +42,12 @@ export function ndbText(s: string): string {
 export function cardToNdb(id: AgentId, card: AgentCard): Entry {
 	const caps = card.capabilities;
 	const entry: Entry = [
-		[p("agent", checkAgentId(id)), p("name", card.name), p("version", card.version)],
+		[
+			p("agent", checkAgentId(id)),
+			p("name", card.name),
+			p("version", card.version),
+			...(card.pubkey ? [p("pubkey", card.pubkey)] : []),
+		],
 		[p("description", card.description)],
 		[
 			...many("inputmode", card.defaultInputModes),
@@ -124,6 +130,7 @@ export function cardFromNdb(entry: Entry): { id: AgentId; card: AgentCard } {
 	const provider = one("provider");
 	const documentationUrl = one("documentation");
 	const iconUrl = one("icon");
+	const pubkey = one("pubkey");
 	const capabilities: AgentCard["capabilities"] = { streaming: flag(one("streaming")) ?? false };
 	const push = flag(one("pushnotifications"));
 	const extended = flag(one("extendedcard"));
@@ -141,6 +148,7 @@ export function cardFromNdb(entry: Entry): { id: AgentId; card: AgentCard } {
 		...(provider ? { provider: { organization: provider, url: one("providerurl") ?? "" } } : {}),
 		...(documentationUrl ? { documentationUrl } : {}),
 		...(iconUrl ? { iconUrl } : {}),
+		...(pubkey ? { pubkey } : {}),
 	};
 	return { id, card };
 }

@@ -413,7 +413,7 @@ describe("other agents' files", () => {
 
 	it("refuse a member's commands that name another agent's SOUL.md or memory.md", () => {
 		expect(bashRefusal(`cat ${theirs}`, ctx)).toBe(
-			`Refused: ${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md.`,
+			`Refused: ${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md, and only its process uses its key.`,
 		);
 		expect(bashRefusal(`echo hi >> ${theirs}`, ctx)).toContain("is @verifier's own");
 		expect(bashRefusal(`diff --from-file=${theirs} notes.txt`, ctx)).toContain("is @verifier's own");
@@ -426,6 +426,18 @@ describe("other agents' files", () => {
 		expect(bashRefusal(`cat ${join(mine, "SOUL.md")} ${join(mine, "memory.md")}`, ctx)).toBeUndefined();
 		expect(bashRefusal(`echo "- 2026-12-18: the tests need make" >> ${join(mine, "memory.md")}`, ctx)).toBeUndefined();
 		expect(bashRefusal(`echo x > ${join(host, "elsewhere.txt")}`, ctx)).toMatch(/^Refused/);
+	});
+
+	it("refuse a command that names the member's key or the user's socket, in a 9P dial string too", () => {
+		const socket = join(root, "srv", "user");
+		const c: GuardContext = { ...ctx, others: othersFiles("worker-2", { env, userSocket: socket }) };
+		expect(bashRefusal(`cat ${join(mine, "key")}`, c)).toContain("is your secret key");
+		expect(bashRefusal(`9p -a unix!${socket} write board/post`, c)).toContain("is the user's socket for the shell");
+		expect(bashRefusal(`9p -a 'unix!${socket}' rdwr board/post`, c)).toContain("is the user's socket");
+		expect(bashRefusal(`9p --addr=unix!${socket} read goal`, c)).toContain("is the user's socket");
+		expect(bashRefusal(`9p -a unix!${join(root, "srv", "swarm")} read board/log`, c)).toBeUndefined();
+		const others = othersFiles("coordinator", { env, userSocket: socket });
+		expect(othersRefusal(`9p -a unix!${socket} write board/post`, root, others, env)).toContain("is the user's socket");
 	});
 
 	it("refuse the coordinator's commands that name a member's files, in a shell script too", () => {

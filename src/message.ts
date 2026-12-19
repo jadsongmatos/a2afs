@@ -8,10 +8,19 @@
 //	To: verifier coordinator
 //	Kind: result
 //	Ref: 10
+//	Id: 5c83…
+//	Pubkey: 3bf0…
+//	Created: 1766072400
+//	Tags: [["p","79be…"],["e","a1f2…","","reply"]]
+//	Sig: 908a…
 //
 //	Landed 3f2a9c1 on swarm/x/main. @verifier, please check it.
+//
+// The last five headers are the post's Nostr event (identity.ts): with the kind and the text, they
+// are the whole signed event, so anyone can check a post from its file alone. A member signs what it
+// writes with Pubkey, Created and Sig; the board rebuilds the tags from To and Ref.
 import type { Message } from "./a2a.ts";
-import type { BoardEntry, MemberId, PostKind } from "./types.ts";
+import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
 
 /** What a member posts: the post's own fields, and what its last command ran on (a verifier's sign-off). */
 export interface Draft {
@@ -23,10 +32,32 @@ export interface Draft {
 	tested?: string;
 	/** Without git: the member's folder just before its last bash command started and just after it ended. */
 	ran?: { before: Record<string, string>; after: Record<string, string> };
+	/** The author's signature of the post as a Nostr event: its key, when it signed, and the signature. */
+	signed?: Signed;
 }
 
-const ENTRY_HEADERS = ["seq", "date", "from", "to", "kind", "ref", "wake"] as const;
-const DRAFT_HEADERS = ["to", "kind", "ref", "tested", "ran"] as const;
+/** A draft's signature: the rest of the event is the draft itself (identity.ts). */
+export interface Signed {
+	pubkey: string;
+	created_at: number;
+	sig: string;
+}
+
+const ENTRY_HEADERS = [
+	"seq",
+	"date",
+	"from",
+	"to",
+	"kind",
+	"ref",
+	"wake",
+	"id",
+	"pubkey",
+	"created",
+	"tags",
+	"sig",
+] as const;
+const DRAFT_HEADERS = ["to", "kind", "ref", "tested", "ran", "pubkey", "created", "sig"] as const;
 const KINDS: PostKind[] = ["brief", "result", "message", "reject", "system", "alert"];
 
 /**
@@ -72,8 +103,44 @@ export function entryText(e: BoardEntry): string {
 		`Kind: ${e.kind}`,
 		...(e.ref ? [`Ref: ${e.ref}`] : []),
 		...(e.wake ? [`Wake: ${e.wake.join(" ")}`] : []),
+		...(e.nostr
+			? [
+					`Id: ${e.nostr.id}`,
+					`Pubkey: ${e.nostr.pubkey}`,
+					`Created: ${e.nostr.created_at}`,
+					`Tags: ${JSON.stringify(e.nostr.tags)}`,
+					`Sig: ${e.nostr.sig}`,
+				]
+			: []),
 	];
 	return `${head.join("\n")}\n\n${e.text}`;
+}
+
+const isTags = (v: unknown): v is string[][] =>
+	Array.isArray(v) && v.every((t) => Array.isArray(t) && t.every((x) => typeof x === "string"));
+
+/** Unix seconds, as Created has them. */
+function seconds(v: string): number {
+	const n = Number(v);
+	if (!/^\d+$/.test(v) || !Number.isSafeInteger(n))
+		throw new Error(`Created must be Unix seconds, not ${JSON.stringify(v)}`);
+	return n;
+}
+
+/** A served post's signature, from its Id, Pubkey, Created, Tags and Sig headers: all or none. */
+function entrySignature(h: Map<string, string>): PostSignature | undefined {
+	const [id, pubkey, created, tags, sig] = ["id", "pubkey", "created", "tags", "sig"].map((k) => h.get(k));
+	if ([id, pubkey, created, tags, sig].every((v) => v === undefined)) return undefined;
+	if (!id || !pubkey || !created || !tags || !sig)
+		throw new Error("A signed post needs Id, Pubkey, Created, Tags and Sig");
+	let t: unknown;
+	try {
+		t = JSON.parse(tags);
+	} catch {
+		t = undefined;
+	}
+	if (!isTags(t)) throw new Error("Tags must be a JSON array of arrays of strings");
+	return { id, pubkey, created_at: seconds(created), tags: t, sig };
 }
 
 /** A post from its served text (entryText). */
@@ -89,6 +156,7 @@ export function parseEntry(text: string): BoardEntry {
 	if (Number.isNaN(ts)) throw new Error(`Bad date ${date}`);
 	const ref = h.get("ref");
 	const wake = h.get("wake");
+	const nostr = entrySignature(h);
 	return {
 		seq: positive("Seq", seq),
 		ts,
@@ -98,6 +166,7 @@ export function parseEntry(text: string): BoardEntry {
 		text: body,
 		...(ref ? { ref: positive("Ref", ref) } : {}),
 		...(wake !== undefined ? { wake: ids(wake) } : {}),
+		...(nostr ? { nostr } : {}),
 	};
 }
 
@@ -109,6 +178,7 @@ export function draftText(d: Draft): string {
 		...(d.ref ? [`Ref: ${d.ref}`] : []),
 		...(d.tested ? [`Tested: ${d.tested}`] : []),
 		...(d.ran ? [`Ran: ${JSON.stringify(d.ran)}`] : []),
+		...(d.signed ? [`Pubkey: ${d.signed.pubkey}`, `Created: ${d.signed.created_at}`, `Sig: ${d.signed.sig}`] : []),
 	];
 	return head.length ? `${head.join("\n")}\n\n${d.text}` : `\n${d.text}`;
 }
@@ -143,6 +213,11 @@ export function parseDraft(text: string): Draft {
 		const r = v as { before?: unknown; after?: unknown };
 		if (!isMap(r.before) || !isMap(r.after)) throw new Error("Ran must be JSON: {before, after}");
 		d.ran = { before: r.before, after: r.after };
+	}
+	const [pubkey, created, sig] = ["pubkey", "created", "sig"].map((k) => h.get(k));
+	if (pubkey !== undefined || created !== undefined || sig !== undefined) {
+		if (!pubkey || !created || !sig) throw new Error("A signed post needs Pubkey, Created and Sig");
+		d.signed = { pubkey, created_at: seconds(created), sig };
 	}
 	return d;
 }

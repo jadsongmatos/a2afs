@@ -305,10 +305,18 @@ const CHANGES_LAST = new Set(["cp", "ln", "install", "rsync"]);
 /** Git's own variables that say which repository and checkout it works on. */
 const GIT_PIN = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY)$/;
 
-/** The paths a word may name: itself, and the value of an option written `--name=value`. */
+/**
+ * The paths a word may name: itself, the value of an option written `--name=value`, and the socket
+ * of a 9P dial string written `unix!<path>` (plan9port's 9p -a).
+ */
 const named = (w: Word): Word[] => {
 	const eq = w.text.indexOf("=");
-	return w.text.startsWith("-") && eq > 0 ? [w, { ...w, text: w.text.slice(eq + 1) }] : [w];
+	const words = w.text.startsWith("-") && eq > 0 ? [w, { ...w, text: w.text.slice(eq + 1) }] : [w];
+	for (const x of [...words]) {
+		const dial = /^unix!(.+)$/.exec(x.text);
+		if (dial) words.push({ ...x, text: dial[1]! });
+	}
+	return words;
 };
 
 /** Why one of `words` names another agent's private files, by `others`. */

@@ -12,9 +12,11 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { authFor, BoardFiles } from "../src/board/files.ts";
+import type { BoardDraft } from "../src/board/store.ts";
 import { cardFromNdb } from "../src/card.ts";
 import {
 	COORDINATOR_POSTS_PER_TURN,
@@ -23,6 +25,7 @@ import {
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
+import { cleanText, eventOf, POST_KINDS, postTemplate, signerOf, verifyEvent } from "../src/identity.ts";
 import { parseEntry } from "../src/message.ts";
 import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
@@ -105,6 +108,30 @@ function land(c: SwarmController, cwd: string, report = true): string {
 	return commit;
 }
 
+/**
+ * A member's post as its own process makes it: signed with the member's key (identity.ts), which
+ * the controller made in the test's agent folder.
+ */
+function memberPost(c: SwarmController, id: string, draft: BoardDraft): BoardEntry {
+	const keys = c.board.keys;
+	if (!keys) return c.board.postSync(id, draft);
+	const signer = signerOf(id, { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") });
+	const text = cleanText(draft.text).trim();
+	const template = postTemplate(
+		{
+			kind: draft.kind ?? "message",
+			text,
+			to: draft.to ?? [],
+			...(draft.ref ? { ref: draft.ref } : {}),
+			created_at: Math.floor(Date.now() / 1000),
+		},
+		(x) => keys.pubkeyOf(x),
+		(seq) => c.board.entries.find((x) => x.seq === seq)?.nostr?.id,
+	);
+	const e = signer.sign(template);
+	return c.board.postSync(id, { ...draft, text, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } });
+}
+
 /** The verifier's checkout moves to `commit` (as a wake does), then it reports `text` from there. */
 function signOff(
 	c: SwarmController,
@@ -113,7 +140,7 @@ function signOff(
 ) {
 	const vwt = join(c.runDir, "worktrees", "verifier");
 	execFileSync("git", ["checkout", "-q", "--force", "--detach", commit], { cwd: vwt, stdio: "pipe" });
-	return c.board.postSync("verifier", { text, kind: "result" });
+	return memberPost(c, "verifier", { text, kind: "result" });
 }
 
 /** Land a commit adding `path` on `branch`, built in a private index (no checkout holds the branch). */
@@ -355,6 +382,99 @@ describe("SwarmController with real Pi children", () => {
 		expect(readFileSync(join(home, ".pi", "agent", "ndb", "presence"), "utf8")).not.toContain(`run=${c.runId}`);
 	}, 120_000);
 
+	it("signs every post, authenticates each connection once, and takes the user's shell posts as the user's", async () => {
+		const cwd = repo();
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, { userPosts: "direct" }, mentions);
+		await c.start();
+		const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		const keyOf = (id: string) => readFileSync(join(home, ".pi", "agent", "agents", id, "pubkey"), "utf8").trim();
+		// A connection that does not authenticate is the user none, whatever name it gives.
+		const fs = await Client.dial(c.addr, { uname: "worker-1" });
+		const worker = new BoardFiles(c.addr, "worker-1", signerOf("worker-1", env));
+		try {
+			await until(() => mentions.length > 0, 20_000, "coordinator mention");
+			// Each author has a key in its own folder; the cards and the run's ndb give the public ones.
+			const { card } = cardFromNdb(parseNdb(await fs.readText("agents/worker-1/card"))[0]!);
+			expect(card.pubkey).toMatch(/^[0-9a-f]{64}$/);
+			expect(card.pubkey).toBe(keyOf("worker-1"));
+			expect(await fs.readText("ndb")).toContain(`agent=user pubkey=${keyOf("user")}`);
+			// The coordinator's brief is a signed Nostr event, in board/1 and on board/events' first line.
+			const brief = parseEntry(await fs.readText("board/1"));
+			const event = eventOf(brief)!;
+			expect(event.pubkey).toBe(keyOf("coordinator"));
+			expect(event.kind).toBe(POST_KINDS.brief);
+			expect(event.tags).toContainEqual(["p", keyOf("worker-1")]);
+			expect(verifyEvent(event)).toBeUndefined();
+			const events = await fs.withOpen("board/events", 0, async (fid) => Buffer.from(await fs.read(fid, 0)).toString());
+			expect(JSON.parse(events.split("\n")[0]!)).toEqual(event);
+			// It reads, and posts nothing.
+			await expect(fs.ask("board/post", "To: verifier\n\nready\n")).rejects.toThrow(/authenticate first/);
+			// Authenticating takes the member's own key: another's is refused.
+			await expect(
+				Client.dial(c.addr, { uname: "worker-1", auth: authFor(signerOf("verifier", env), c.addr) }),
+			).rejects.toThrow(/could not authenticate as worker-1/);
+			// A member authenticates once, and its process signs each post.
+			const { entry } = await worker.post({ to: ["verifier"], text: "Ready at HEAD", kind: "message" });
+			const reply = parseEntry(await fs.readText(`board/${entry.seq}`));
+			expect(eventOf(reply)?.pubkey).toBe(keyOf("worker-1"));
+			expect(verifyEvent(eventOf(reply)!)).toBeUndefined();
+			expect(eventOf(reply)?.tags).toEqual([["p", keyOf("verifier")]]);
+
+			// The user's socket, next to the run's: what comes through it is the user's, signed with the user's key.
+			const userSocket = c.userSocket!;
+			expect(userSocket).toBe(join(dirname(c.addr.slice("unix!".length)), "user"));
+			const ninep = join(process.env.PLAN9 ?? "/usr/local/plan9", "bin", "9p");
+			if (existsSync(ninep)) {
+				const run = (args: string[], input = "") =>
+					new Promise<{ stdout: string; stderr: string; failed: boolean }>((res) => {
+						const p = execFile(ninep, args, { encoding: "utf8", timeout: 10_000 }, (err, stdout, stderr) =>
+							res({ stdout, stderr, failed: !!err }),
+						);
+						p.stdin?.end(input);
+					});
+				// plan9port's 9p does not authenticate: on the run's socket it reads, and its post is refused.
+				expect((await run(["-a", c.addr, "read", "goal"])).failed).toBe(false);
+				const refused = await run(["-a", c.addr, "write", "board/post"], "To: verifier\n\nhello\n");
+				expect(refused.failed).toBe(true);
+				expect(refused.stderr).toMatch(/authenticate first/);
+				// On the user's socket it reads the same files, and posts as the user.
+				const user = `unix!${userSocket}`;
+				expect((await run(["-a", user, "ls"])).stdout.split("\n").filter(Boolean)).toEqual(
+					expect.arrayContaining(["agents", "board", "goal", "ndb"]),
+				);
+				expect((await run(["-a", user, "-A", "verifier", "read", "card"])).stdout).toMatch(/^agent=verifier /);
+				const posted = await run(["-a", user, "rdwr", "board/post"], "@worker-1 use only the standard library\n");
+				expect(posted.failed).toBe(false);
+				const seq = Number(/Seq: (\d+)/.exec(posted.stdout)?.[1]);
+				const mine = parseEntry(await fs.readText(`board/${seq}`));
+				expect(mine).toMatchObject({ from: "user", text: "@worker-1 use only the standard library" });
+				expect(eventOf(mine)?.pubkey).toBe(keyOf("user"));
+				expect(verifyEvent(eventOf(mine)!)).toBeUndefined();
+				// A post with headers, in one write, as docs/shell.md shows it.
+				const headed = await run(
+					["-a", user, "write", "board/post"],
+					`To: worker-1 verifier\nRef: ${seq}\n\nUse only the standard library: the target machine has no pip.\n`,
+				);
+				expect(headed.failed).toBe(false);
+				const last = parseEntry(await fs.readText(`board/${seq + 1}`));
+				expect(last).toMatchObject({ from: "user", to: ["worker-1", "verifier"], ref: seq });
+				expect(eventOf(last)?.tags).toEqual([
+					["p", keyOf("worker-1")],
+					["p", keyOf("verifier")],
+					["e", eventOf(mine)!.id, "", "reply"],
+				]);
+				expect(verifyEvent(eventOf(last)!)).toBeUndefined();
+			}
+		} finally {
+			fs.close();
+			worker.close();
+			land(c, cwd);
+			await c.finish("All done");
+		}
+		expect(existsSync(c.userSocket!)).toBe(false);
+	}, 120_000);
+
 	it("lets a member refuse its brief, and holds the finish until the coordinator answers", async () => {
 		const cwd = repo();
 		// The project's instructions are its AGENTS.md, for every agent; a CLAUDE.md is not read by members.
@@ -440,7 +560,8 @@ describe("SwarmController with real Pi children", () => {
 			// Starting the plan made a folder for each agent it names, but the monitor.
 			for (const id of ["coordinator", "worker-1", "verifier"])
 				expect(existsSync(join(agents, id, "memory.md"))).toBe(true);
-			expect(existsSync(join(agents, "monitor"))).toBe(false);
+			// The monitor posts too, so it has a key, and nothing else: no soul, no memory.
+			expect(readdirSync(join(agents, "monitor")).sort()).toEqual(["key", "pubkey"]);
 			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 2);
 			await until(() => read() !== undefined, 30_000, "worker-1 read the verifier's memory");
 			// An agent's own soul and memory are in its system prompt, and no other agent's are.
@@ -459,7 +580,7 @@ describe("SwarmController with real Pi children", () => {
 				/MEMORY-MARK.*\n- \d{4}-\d\d-\d\d: REMEMBER-MARK the parser is reader\.py\n$/s,
 			);
 			expect(JSON.stringify(read()!.messages)).toContain(
-				`${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md.`,
+				`${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md, and only its process uses its key.`,
 			);
 		} finally {
 			hook = undefined;
@@ -516,7 +637,7 @@ describe("SwarmController with real Pi children", () => {
 			if (r.step === 0) return { tool: "read_board" };
 			if (r.step === 1) {
 				// The verifier mentions worker-1 after its read; worker-1 posts its result without reading.
-				c.board.postSync("verifier", { text: "@worker-1 also handle u64" });
+				memberPost(c, "verifier", { text: "@worker-1 also handle u64" });
 				return { tool: "post_message", args: { text: "Reader done, @verifier" } };
 			}
 			return { tool: "swarm_wait" };
@@ -654,7 +775,7 @@ describe("SwarmController with real Pi children", () => {
 			writeFileSync(join(vwt, "README.md"), "verifier's edit\n");
 			writeFileSync(join(vwt, "my_case.py"), "x\n");
 			writeFileSync(join(vwt, "test_case.py"), "verifier's case\n");
-			c.board.postSync("worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
 			await until(() => mine().some((r) => r.member === "verifier" && r.turn === 1), 30_000, "verifier woken");
 			expect(wakeOf(1)).toContain(
 				`Your checkout is now at ${landed.slice(0, 7)}, the latest commit of \`${c.branch}\`. Run the committed tests there as they are, and the program on a real input; a sign-off must name ${landed.slice(0, 7)}.`,
@@ -710,7 +831,7 @@ describe("SwarmController with real Pi children", () => {
 			const landed = landFile(cwd, c.branch, "test_case.py", "landed test\n");
 			// Something holds the verifier's index: git cannot check out there.
 			writeFileSync(join(g(vwt, "rev-parse", "--absolute-git-dir"), "index.lock"), "");
-			c.board.postSync("worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
 			await until(() => mine().some((r) => r.member === "verifier" && r.turn === 1), 30_000, "verifier woken");
 			expect(g(vwt, "rev-parse", "HEAD")).toBe(base);
 			expect(wakeOf(1)).toContain(
@@ -758,7 +879,7 @@ describe("SwarmController with real Pi children", () => {
 				case 1:
 					// worker-1 lands B and hands it off while the verifier is still in its first turn.
 					b = landFile(cwd, c.branch, "b.py", "b\n");
-					c.board.postSync("worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
+					memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 					return { tool: "swarm_wait" };
 				case 2:
 					// It runs something at B, then signs off on B.
@@ -771,7 +892,7 @@ describe("SwarmController with real Pi children", () => {
 				case 4:
 					// D lands; the verifier reads about it but its checkout stays at B.
 					d = landFile(cwd, c.branch, "d.py", "d\n");
-					c.board.postSync("worker-1", { text: `@coordinator landed ${d.slice(0, 7)} too` });
+					memberPost(c, "worker-1", { text: `@coordinator landed ${d.slice(0, 7)} too` });
 					return { tool: "read_board" };
 				case 5:
 					return {
@@ -830,7 +951,7 @@ describe("SwarmController with real Pi children", () => {
 				case 1:
 					// B, whose test fails, lands and is handed off; in one batch the verifier tests A and waits.
 					b = landFile(cwd, c.branch, "test.sh", "exit 1\n");
-					c.board.postSync("worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
+					memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 					return { batch: [{ tool: "bash", args: { command: test } }, { tool: "swarm_wait" }] };
 				case 2:
 					return {
@@ -846,7 +967,7 @@ describe("SwarmController with real Pi children", () => {
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
 			// A, whose test passes, lands; the verifier is woken at A.
 			a = landFile(cwd, c.branch, "test.sh", "exit 0\n");
-			c.board.postSync("worker-1", { text: `Landed ${a.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${a.slice(0, 7)}, @verifier please check` });
 			const verifier = (round: number) =>
 				mine().find((r) => r.member === "verifier" && r.turn === 1 && r.round === round);
 			await until(() => verifier(3) !== undefined, 30_000, "the verifier's sign-off");
@@ -912,7 +1033,7 @@ describe("SwarmController with real Pi children", () => {
 			await c.start();
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
 			b = landFile(cwd, c.branch, "test.sh", "exit 0\n");
-			c.board.postSync("worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 			const verifier = (round: number) =>
 				mine().find((r) => r.member === "verifier" && r.turn === 1 && r.round === round);
 			await until(() => verifier(3) !== undefined, 30_000, "the verifier's sign-off");
@@ -1011,13 +1132,13 @@ describe("SwarmController with real Pi children", () => {
 		const held: BoardEntry[] = [];
 		const b = controller(repo(), { budgetUsd: 0.000001 }, held);
 		await b.start();
-		b.board.postSync("worker-1", { text: "@coordinator a question" });
+		memberPost(b, "worker-1", { text: "@coordinator a question" });
 		await sleep(300);
 		expect(held).toEqual([]);
 		expect(b.board.entries.some((e) => e.text.startsWith("budget:"))).toBe(true);
 		// Nor do posts that arrive while the coordinator is mid-turn, once that turn ends.
 		b.setCoordinatorBusy(true);
-		b.board.postSync("verifier", { text: "@coordinator another" });
+		memberPost(b, "verifier", { text: "@coordinator another" });
 		b.setCoordinatorBusy(false);
 		await sleep(300);
 		expect(held).toEqual([]);
@@ -1044,13 +1165,13 @@ describe("SwarmController with real Pi children", () => {
 				20_000,
 				"w1 working",
 			);
-			c.board.postSync("worker-1", { text: "@coordinator quick question" });
+			memberPost(c, "worker-1", { text: "@coordinator quick question" });
 			await sleep(300);
 			expect(seen).toEqual([]);
 			await until(() => seen.length > 0, 30_000, "coordinator wake");
 			expect(seen[0]).toEqual({ trigger: true, busyChildren: 0 });
 			const wakes = c.snapshot().members.find((m) => m.id === "worker-1")!.wakes;
-			c.board.postSync("verifier", { text: "@worker-1 one more" });
+			memberPost(c, "verifier", { text: "@worker-1 one more" });
 			await sleep(1000);
 			expect(c.snapshot().members.find((m) => m.id === "worker-1")!.wakes).toBe(wakes);
 			c.setCoordinatorBusy(false);
@@ -1064,8 +1185,8 @@ describe("SwarmController with real Pi children", () => {
 			);
 			const n = seen.length;
 			c.setCoordinatorBusy(true);
-			c.board.postSync("verifier", { text: "@coordinator fyi" });
-			c.board.postSync("verifier", { text: "@worker-1 and another" });
+			memberPost(c, "verifier", { text: "@coordinator fyi" });
+			memberPost(c, "verifier", { text: "@worker-1 and another" });
 			await sleep(1000);
 			expect(seen.length).toBe(n);
 			const before = c.snapshot().members.find((m) => m.id === "worker-1")!.wakes;
@@ -1471,14 +1592,14 @@ describe("SwarmController with real Pi children", () => {
 			// A report on commit A does not cover commit B, landed after it; nor do posts that are not reports.
 			signOff(c, a, `Checked ${a.slice(0, 7)}. @coordinator signed off.`);
 			const b = land(c, cwd, false);
-			c.board.postSync("verifier", { text: `@worker-1 is ${b.slice(0, 7)} ready for me?` });
-			c.board.postSync("verifier", { text: "@coordinator still checking, all good so far" });
+			memberPost(c, "verifier", { text: `@worker-1 is ${b.slice(0, 7)} ready for me?` });
+			memberPost(c, "verifier", { text: "@coordinator still checking, all good so far" });
 			// A status or question to the coordinator naming the latest commit is not a sign-off either.
-			c.board.postSync("verifier", { text: `@coordinator should I test ${b.slice(0, 7)} on big files too?` });
+			memberPost(c, "verifier", { text: `@coordinator should I test ${b.slice(0, 7)} on big files too?` });
 			expect(((await c.finish("Verified")) as FinishRefusal).refused).toContain(b.slice(0, 7));
 			// A sign-off that names B, made from a checkout still at A, covers A (as in a real run, where
 			// the verifier signed off on a commit it had checked out itself).
-			c.board.postSync("verifier", { text: `Checked ${b.slice(0, 7)}. @coordinator signed off.`, kind: "result" });
+			memberPost(c, "verifier", { text: `Checked ${b.slice(0, 7)}. @coordinator signed off.`, kind: "result" });
 			expect(((await c.finish("Verified")) as FinishRefusal).refused).toMatch(
 				new RegExp(
 					`its last sign-off \\(#\\d+\\) was posted with its checkout at ${a.slice(0, 7)}, so it covers that commit, not ${b.slice(0, 7)}`,
@@ -1603,17 +1724,17 @@ describe("SwarmController with real Pi children", () => {
 			mkdirSync(join(folder("worker-1"), "notes"), { recursive: true });
 			writeFileSync(join(folder("worker-1"), "reader.py"), "x = 1\n");
 			writeFileSync(join(folder("worker-1"), "notes", "a.txt"), "a\n");
-			c.board.postSync("worker-1", { text: "reader.py saved, @verifier please check", kind: "result" });
+			memberPost(c, "worker-1", { text: "reader.py saved, @verifier please check", kind: "result" });
 			// A post that is not a sign-off (no kind result) does not count.
-			c.board.postSync("verifier", { text: "@coordinator checking reader.py now" });
+			memberPost(c, "verifier", { text: "@coordinator checking reader.py now" });
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("@verifier has not signed off");
 			// A sign-off without the workers' files in the verifier's folder covers nothing.
-			c.board.postSync("verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
+			memberPost(c, "verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain(
 				"@verifier did not check the workers' files as they are: notes/a.txt (@worker-1's), reader.py (@worker-1's) are not in its folder.",
 			);
 			cpSync(folder("worker-1"), folder("verifier"), { recursive: true });
-			c.board.postSync("verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
+			memberPost(c, "verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
 			// An edit after the sign-off undoes it.
 			writeFileSync(join(folder("worker-1"), "reader.py"), "x = 2\n");
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("changed after @verifier's sign-off");
@@ -1724,7 +1845,7 @@ describe("SwarmController with real Pi children", () => {
 				job = [...calls, sign];
 				jobs++;
 				const turn = jobs;
-				c.board.postSync("worker-2", { text: "please check", to: ["verifier"] });
+				memberPost(c, "worker-2", { text: "please check", to: ["verifier"] });
 				await until(
 					() =>
 						stub.requests
@@ -1760,7 +1881,7 @@ describe("SwarmController with real Pi children", () => {
 				rmSync(join(folder("worker-2"), "count.py"));
 				expect(await refusal()).toContain("Files in the workers' folders changed after @verifier's sign-off");
 				// A sign-off on its "fixed" copy is not one on worker-1's file.
-				c.board.postSync("verifier", { text: "Checked again. @coordinator signed off.", kind: "result" });
+				memberPost(c, "verifier", { text: "Checked again. @coordinator signed off.", kind: "result" });
 				expect(await refusal()).toContain(
 					"@verifier did not check the workers' files as they are: count.py (@worker-1's) is not the same in its folder.",
 				);
@@ -1843,7 +1964,7 @@ describe("SwarmController with real Pi children", () => {
 				writeFileSync(join(folder("worker-1"), "count.py"), "real\n");
 				writeFileSync(join(folder("worker-2"), "test_count.py"), "tests\n");
 				// The verifier signs off on copies it never made.
-				c.board.postSync("verifier", { text: "All pass. @coordinator signed off.", kind: "result" });
+				memberPost(c, "verifier", { text: "All pass. @coordinator signed off.", kind: "result" });
 				c.setCoordinatorBusy(true);
 				const first = (await c.finish("Done")) as FinishRefusal;
 				expect(first.refused).toContain("@verifier did not check the workers' files as they are");
@@ -2225,7 +2346,7 @@ describe("SwarmController with real Pi children", () => {
 				expect((await refuse()).endTurn).toBeUndefined();
 				expect((await refuse()).endTurn).toBeUndefined();
 				// A member's post is progress: the count starts again.
-				c.board.postSync("verifier", { text: "@coordinator still checking" });
+				memberPost(c, "verifier", { text: "@coordinator still checking" });
 				expect((await refuse()).endTurn).toBeUndefined();
 				expect((await refuse()).endTurn).toBeUndefined();
 				expect(c.snapshot().phase).toBe("running");
@@ -2257,7 +2378,7 @@ describe("SwarmController with real Pi children", () => {
 				};
 				for (let i = 1; i < COORDINATOR_POSTS_PER_TURN; i++) expect(await post(`Waiting... ${i}`)).toBeUndefined();
 				// A member's post starts the count again.
-				c.board.postSync("worker-1", { text: "@coordinator on it" });
+				memberPost(c, "worker-1", { text: "@coordinator on it" });
 				for (let i = 1; i < COORDINATOR_POSTS_PER_TURN; i++)
 					expect(await post(`@verifier sign off ${i}`)).toBeUndefined();
 				const last = await post("@verifier please sign off now");
@@ -2302,7 +2423,7 @@ describe("SwarmController with real Pi children", () => {
 			land(c, cwd);
 			const n = mentions.length;
 			c.setCoordinatorBusy(true);
-			c.board.postSync("worker-1", { text: "@coordinator one more thing" });
+			memberPost(c, "worker-1", { text: "@coordinator one more thing" });
 			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 			c.setCoordinatorBusy(false);
 			await sleep(300);

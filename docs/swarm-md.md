@@ -56,12 +56,14 @@ SWARM.md is the run's script. Who each agent is lives apart from it, in a folder
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SOUL.md`   | Who the agent is and what its duty is, in any team and any project. Without one, or with an empty one, the agent has its role's default ([src/souls](../src/souls)) |
 | `memory.md` | The notes the agent kept, one a line (`- <date>: <note>`), added with its `remember` tool                                                                           |
+| `key`       | Its secret key, which signs its posts. No tool reads it, the agent's own included ([identity](files.md#identity))                                                   |
+| `pubkey`    | Its public key, which its card shows                                                                                                                                |
 
 - Each agent's own process loads both when it starts and adds them to its system prompt, each as a section of its own, next to the project's instructions. A SOUL.md of your own replaces the role's default whole, so it should say the duty too. memory.md goes in whole up to 16 KiB, and past that its newest notes; a note is at most 1000 characters. A note kept during a run is in the prompt from the next run on.
 - The project's instructions are its AGENTS.md files, the same for every agent. Members read only AGENTS.md, never a CLAUDE.md.
 - The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt, and its `remember` tool is active, while a swarm runs.
 - Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. While a swarm runs, the coordinator is held to the same for the members' folders and sessions. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script that bash runs is not checked.
-- An id with no folder yet is a new agent. The plan's Start choice names the new agents it makes, and their folders, each with an empty memory.md, are made only when you choose Start. The monitor is not an agent and has no folder.
+- An id with no folder yet is a new agent. The plan's Start choice names the new agents it makes, and their folders, each with an empty memory.md and a new key, are made only when you choose Start. You and the system have a folder with a key too, `agents/user/` and `agents/system/`, and so does the monitor, `agents/monitor/`, which has no SOUL.md or memory.md: it is not an agent.
 
 ## Settings
 

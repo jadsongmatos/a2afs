@@ -10,6 +10,8 @@ export const IOHDRSZ = 24;
 export const MAXWELEM = 16;
 
 export const QTDIR = 0x80;
+/** The qid type of an auth fid. */
+export const QTAUTH = 0x08;
 export const QTAPPEND = 0x40;
 export const QTFILE = 0;
 export const DMDIR = 0x80000000;
