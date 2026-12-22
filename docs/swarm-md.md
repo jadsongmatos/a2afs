@@ -116,3 +116,29 @@ To get past longer failures without ending the turn, raise Pi's own retry in `~/
 ```
 
 Pi then waits 5, 10, 20, 40, 60 and 60 seconds (`retry.maxAgentDelayMs`, 60 seconds by default, caps each wait), about 3 minutes in all, before swarmfs's own waits start. The setting applies to every Pi session of yours, not only to swarms. Pi does not wait for a server's `Retry-After` in these retries.
+
+### When the model stops answering
+
+An API can also send part of a reply and then nothing, with no error and with the connection still open. Pi waits 5 minutes for the next piece and then asks again in the same turn, which can hang again. If the API sends empty lines to keep the connection open, Pi waits for as long as they come. Until then the turn holds one of the `maxActiveTurns`, and the agent looks busy.
+
+So swarmfs watches the replies of the members and of the coordinator. When a reply has started and then sends nothing for `modelSilenceS` seconds (240 by default), swarmfs ends the turn and treats it as [an API failure](#when-the-models-api-fails): the turn resumes in the same session, with the same waits, limits and notices. The board and your screen say, for example:
+
+```text
+worker-1's turn failed because the model stopped answering (nothing for 4 min in the middle of a reply). swarmfs resumes it in 30 s, at 10:04:28 (resume 1 of 4).
+```
+
+- **What counts:** only the silence between two pieces of the same reply. A slow reply that still moves goes on, also when it is only thinking. So do a tool that runs for long, Pi's waits before it tries again, and a compaction. A model that thinks without showing it is left to Pi's limit (below).
+- **Your session:** when swarmfs ends the coordinator's turn, what you were typing stays in the editor, and the messages you had queued are sent. A turn that you abort yourself is not resumed.
+- **Long files:** some APIs send a tool call only once it is whole, so a model that writes a long file is silent meanwhile: about 90 seconds for 12 KB at 45 tokens a second. If that ends turns that were fine, raise `modelSilenceS`. The resumed turn is told to write a long file in smaller parts.
+- **In a timed run,** the final round (`finalMinutes`, 3) is shorter than the default limit, so a reply that hangs in it is not ended in time. Lower `modelSilenceS` if that matters more to you than long files.
+- **To turn it off,** set `modelSilenceS` to 0. Only Pi's limit is left then.
+
+This is not the monitor's stall alert (`stallTriage`), which is about a member that works but gets nowhere.
+
+**Before the first piece** of a reply, swarmfs does not judge the silence. The request may stand in the API's queue for minutes, and asking again loses its place there. Pi's own limit applies, `httpIdleTimeoutMs`: 5 minutes, and then Pi asks again. If your API often needs that long to start, raise the limit in `~/.pi/agent/settings.json`, which your session and every member read:
+
+```json
+{ "httpIdleTimeoutMs": 900000 }
+```
+
+Pi then waits up to 15 minutes for a reply to start. A reply that hangs in the middle is still ended after `modelSilenceS`, so keep that one below Pi's limit. The setting applies to every Pi session of yours, not only to swarms.
