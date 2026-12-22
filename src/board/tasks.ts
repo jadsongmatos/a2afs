@@ -69,6 +69,8 @@ interface State {
 /** A member's part in a task. */
 interface Part {
 	id: MemberId;
+	/** It has been told of the brief. It stays so: a fresh session in its place reads the board again. */
+	told: boolean;
 	/** Its last word on the task: a result, or its refusal of the brief. */
 	word?: BoardEntry;
 	now: State;
@@ -189,19 +191,21 @@ export function taskFiles(
 	/**
 	 * The members a brief is for: those its author named in To, whom its signature covers (its `p`
 	 * tags). The board adds to `to` whoever the text mentions, who is not asked for the work. Only
-	 * when To names no one is it for the first member mentioned.
+	 * when To names no member is it for the first one mentioned. The user, whom a post may be for
+	 * too, is no member, and takes no task.
 	 */
 	function askedOf(e: BoardEntry): MemberId[] {
 		const byKey = new Map(keys().map(([id, key]) => [key, id]));
-		const named = (e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" && byKey.get(key ?? "")) || []);
-		const ids = [...new Set(named)].filter((id) => e.to.includes(id));
-		return ids.length ? ids : e.to.filter((id) => src.standing(id)).slice(0, 1);
+		const named = new Set((e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" ? byKey.get(key ?? "") : [])));
+		const members = e.to.filter((id) => src.standing(id));
+		const asked = members.filter((id) => named.has(id));
+		return asked.length ? asked : members.slice(0, 1);
 	}
 
 	/** The tasks `id` knows it has, oldest first. The first is in its prompt; it is told of the others by a wake or a read. */
 	function known(id: string): TaskRecord[] {
 		const told = src.standing(id)?.told ?? 0;
-		return tasks.filter((t) => partOf(t, id)).filter((t, i) => i === 0 || t.n <= told);
+		return tasks.filter((t) => partOf(t, id)).filter((t, i) => i === 0 || partOf(t, id)!.told || t.n <= told);
 	}
 
 	/** The task of `id`'s that a post's Ref leads to, up the chain of Refs. */
@@ -251,12 +255,12 @@ export function taskFiles(
 	}
 
 	/** Where a member's part in a task stands: the first of these that holds. */
-	function stateOf(t: TaskRecord, p: Part, s: Standing | undefined): State {
+	function stateOf(p: Part, s: Standing | undefined): State {
 		if (p.word) return { state: p.word.kind === "reject" ? "rejected" : "completed" };
 		if (closing) return p.now;
 		if (s?.over === "stopped") return { state: "canceled", why: `the user stopped @${p.id}` };
 		if (s?.over === "exited") return { state: "failed", why: `@${p.id}'s process ended by itself: ${s.activity}` };
-		if (!s || s.told < t.n) return { state: "submitted" };
+		if (!s || !p.told) return { state: "submitted" };
 		if (s.busy) return { state: "working" };
 		return {
 			state: "input-required",
@@ -285,7 +289,11 @@ export function taskFiles(
 			return asked.get(id);
 		};
 		for (const t of tasks) {
-			for (const p of t.parts) p.now = stateOf(t, p, standing(p.id));
+			for (const p of t.parts) {
+				const s = standing(p.id);
+				p.told ||= s !== undefined && s.told >= t.n;
+				p.now = stateOf(p, s);
+			}
 			settle(t, at);
 			t.log.hand();
 		}
@@ -300,7 +308,7 @@ export function taskFiles(
 			const t: TaskRecord = {
 				n: e.seq,
 				brief: e,
-				parts: asked.map((id) => ({ id, now: { state: "submitted" } })),
+				parts: asked.map((id) => ({ id, told: false, now: { state: "submitted" } })),
 				posts: [],
 				state: "submitted",
 				since: e.ts,

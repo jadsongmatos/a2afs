@@ -1230,13 +1230,13 @@ export class SwarmController implements SwarmSource {
 		await this.files.end(finished);
 		await this.unmount();
 		await this.registry?.unregister(this.runId).catch(() => {});
-		// Reads that waited are given the run's end before their connections go.
 		if (this.userFiles) {
+			// The user's reads get their end from the run's server: give it a moment to come through.
 			await this.userFiles.server.close(1000);
 			this.userFiles.client.close();
 			this.userFiles = undefined;
 		}
-		await this.server.close(1000);
+		await this.server.close();
 		if (this.serverDir) rmSync(this.serverDir, { recursive: true, force: true });
 	}
 

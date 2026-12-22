@@ -309,15 +309,19 @@ describe("tasks", () => {
 		const s = await servedTasks();
 		try {
 			const n = s.brief(["worker-1"], "The parser");
-			s.be("worker-1", { told: n, busy: true });
+			const also = s.brief(["worker-1"], "Its docs");
+			s.be("worker-1", { told: also, busy: true });
 			s.be("worker-1", { busy: false, over: "exited", activity: "exited (1) out of memory" });
 			expect(await s.state(n)).toBe("failed");
 			expect(await s.why(n)).toBe("@worker-1's process ended by itself: exited (1) out of memory");
-			s.be("worker-1", { busy: true, over: undefined, activity: "starting" });
-			expect(await s.state(n)).toBe("working");
+			// The fresh session reads the board from its start, but the member has long had both tasks.
+			s.be("worker-1", { told: 0, busy: true, over: undefined, activity: "starting" });
+			expect([await s.state(n), await s.state(also)]).toEqual(["working", "working"]);
 			s.be("worker-1", { busy: false, over: "stopped", activity: "stopped by you" });
 			expect(await s.state(n)).toBe("canceled");
 			expect(await s.why(n)).toBe("the user stopped @worker-1");
+			s.post("worker-1", { kind: "result", text: "Both were in already" });
+			expect([await s.state(n), await s.state(also)]).toEqual(["completed", "completed"]);
 		} finally {
 			await s.close();
 		}
