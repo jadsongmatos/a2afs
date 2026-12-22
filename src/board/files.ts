@@ -470,14 +470,14 @@ function postOffice(src: SwarmFilesSource) {
 /**
  * The tree, and end(): after it, the log ends and its waiting reads return end of file. The rest is
  * for the tasks (tasks.ts), which end with the run too: changed() says that a member may stand
- * differently, closing() that the run is being shut down, and end's `signedOff` that it was finished,
+ * differently, closing() that the run is being shut down, and end's `finished` that it was finished,
  * not cut short.
  */
 export function swarmFiles(src: SwarmFilesSource): {
 	attach(uname: string, aname: string): Node;
 	changed(): void;
 	closing(): void;
-	end(signedOff?: boolean): Promise<void>;
+	end(finished?: boolean): Promise<void>;
 	/** What contacts/<id> says, or undefined when the run has no author `id`. */
 	contact(id: string): string | undefined;
 } {
@@ -643,11 +643,11 @@ export function swarmFiles(src: SwarmFilesSource): {
 		},
 		changed: () => tasks?.check(),
 		closing: () => tasks?.closing(),
-		async end(signedOff = false) {
+		async end(finished = false) {
 			ended = true;
 			change.notify();
 			office.end();
-			await tasks?.end(signedOff);
+			await tasks?.end(finished);
 		},
 		contact: (id) => (people().includes(id) ? contactText(id) : undefined),
 	};

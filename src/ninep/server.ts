@@ -138,6 +138,11 @@ class Conn {
 		}
 	}
 
+	/** A request here is not answered yet. */
+	get busy(): boolean {
+		return this.pending.size > 0;
+	}
+
 	private send(f: Fcall): void {
 		if (!this.sock.destroyed) this.sock.write(pack(f));
 	}
@@ -355,7 +360,7 @@ function authNode(conv: AuthConversation, state: { ok: boolean }): Node {
 
 export class Server {
 	private listener: NetServer | undefined;
-	private socks = new Set<Socket>();
+	private conns = new Map<Socket, Conn>();
 	private unixPath: string | undefined;
 	private opts: Options;
 
@@ -365,9 +370,8 @@ export class Server {
 
 	/** Serve one connection, such as one end of a pipe. */
 	serve(sock: Socket): void {
-		this.socks.add(sock);
-		sock.on("close", () => this.socks.delete(sock));
-		new Conn(sock, this.opts);
+		sock.on("close", () => this.conns.delete(sock));
+		this.conns.set(sock, new Conn(sock, this.opts));
 	}
 
 	/**
@@ -393,8 +397,15 @@ export class Server {
 		return `tcp!${where.host}!${port}`;
 	}
 
-	async close(): Promise<void> {
-		for (const s of this.socks) s.destroy();
+	/**
+	 * Stop serving and hang up. With `graceMs`, the requests in progress are answered first, for at most
+	 * that long: a read that waited is given what it waited for before it loses its connection, though
+	 * the answer comes through another server (mirror.ts).
+	 */
+	async close(graceMs = 0): Promise<void> {
+		const end = Date.now() + graceMs;
+		while (Date.now() < end && [...this.conns.values()].some((c) => c.busy)) await new Promise((r) => setTimeout(r, 5));
+		for (const s of this.conns.keys()) s.destroy();
 		await new Promise<void>((res) => (this.listener ? this.listener.close(() => res()) : res()));
 		this.listener = undefined;
 		if (this.unixPath) rmSync(this.unixPath, { force: true });

@@ -15,6 +15,7 @@ import {
 	USER_SOCKET,
 } from "../board/files.ts";
 import { type BoardDraft, LocalBoard } from "../board/store.ts";
+import type { Standing, TaskSource } from "../board/tasks.ts";
 import { memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { makeHome } from "../home.ts";
@@ -43,6 +44,7 @@ import {
 	ZERO_USAGE,
 } from "../types.ts";
 import { VERSION } from "../version.ts";
+import { deliveries } from "./deliveries.ts";
 import { type Collected, collectFolder, folderFiles, folderState, hasFiles } from "./folders.ts";
 import {
 	addScratchWorktree,
@@ -183,6 +185,10 @@ interface Member {
 	recent: string[];
 	/** Board read cursor when the current turn started, to tell a productive turn from a failed one. */
 	cursorAtTurn: number;
+	/** The board's last post when its latest turn started, which told it of the posts it had not read. */
+	toldAt?: number;
+	/** Why its session is over, once it is: the user stopped it, or its process ended by itself. */
+	over?: Standing["over"];
 	/** Model replies without an error in the current turn. */
 	replies: number;
 	lastError?: string;
@@ -588,6 +594,7 @@ export class SwarmController implements SwarmSource {
 				return this.registry.resolve(query);
 			},
 			check: (author, draft) => this.checkPost(author, draft),
+			tasks: this.taskSource(),
 		});
 		this.server = new Server({
 			owner: ownerName(),
@@ -595,6 +602,7 @@ export class SwarmController implements SwarmSource {
 			auth: (uname) => this.authConversation(uname),
 		});
 		this.board.subscribe((e) => this.onPost(e));
+		this.subscribe(() => this.files.changed());
 	}
 
 	// ── SwarmSource ──────────────────────────────────────────────────────────
@@ -1118,16 +1126,57 @@ export class SwarmController implements SwarmSource {
 		this.userSocket = path;
 	}
 
-	/** End the board's log, take the run out of the registry, stop serving the files, remove the socket's folder. */
-	private async closeFiles(): Promise<void> {
-		this.files.end();
+	/** What the tasks' files need (board/tasks.ts): how members stand, and what they delivered. */
+	private taskSource(): TaskSource {
+		return {
+			run: this.runId,
+			now: () => this.clock(),
+			standing: (id) => this.standing(id),
+			delivered: deliveries({
+				team: () =>
+					this.commit && !this.noGit ? { root: this.root, branch: this.branch, base: this.commit } : undefined,
+				places: () =>
+					[...this.members.values()].map((m) => ({
+						id: m.plan.id,
+						...(m.worktree ? { worktree: m.worktree.path } : {}),
+						...(this.noGit ? { folder: m.cwd } : {}),
+					})),
+			}),
+		};
+	}
+
+	/**
+	 * How a member stands, for its tasks. Between turns it still goes on by itself when a turn is
+	 * queued, or will be: to resume a failed one, for posts it has not read, or because its session is
+	 * starting. Once the model's API has halted it, only a post that names it starts another.
+	 */
+	private standing(id: MemberId): Standing | undefined {
+		const m = this.members.get(id);
+		if (!m) return undefined;
+		const f = this.failures.get(id);
+		const goesOn = !f?.halted && (m.state !== "waiting" || this.board.unreadFor(id).length > 0);
+		return {
+			told: Math.max(this.board.cursors.get(id) ?? 0, m.toldAt ?? 0),
+			busy: m.turnActive || m.queued || f?.resume !== undefined || goesOn,
+			...(m.over ? { over: m.over } : {}),
+			activity: m.activity,
+		};
+	}
+
+	/**
+	 * End the board's log and the tasks (`finished`: by a finish, not a stop), take the run out of the
+	 * registry, stop serving the files, remove the socket's folder.
+	 */
+	private async closeFiles(finished = false): Promise<void> {
+		await this.files.end(finished);
 		await this.registry?.unregister(this.runId).catch(() => {});
+		// Reads that waited are given the run's end before their connections go.
 		if (this.userFiles) {
-			await this.userFiles.server.close();
+			await this.userFiles.server.close(1000);
 			this.userFiles.client.close();
 			this.userFiles = undefined;
 		}
-		await this.server.close();
+		await this.server.close(1000);
 		if (this.serverDir) rmSync(this.serverDir, { recursive: true, force: true });
 	}
 
@@ -1198,6 +1247,7 @@ export class SwarmController implements SwarmSource {
 				// No session is left to resume.
 				this.clearFailures(m.plan.id);
 				m.state = wasStopping ? "stopped" : "killed";
+				if (!wasStopping) m.over = "exited";
 				m.activity = wasStopping
 					? "stopped"
 					: `exited (${code ?? "signal"}) ${stderr.split("\n").filter(Boolean).at(-1) ?? ""}`;
@@ -1928,6 +1978,7 @@ export class SwarmController implements SwarmSource {
 		m.activity = resumed ? "resumed" : "woken";
 		m.lastProgressAt = this.clock();
 		m.cursorAtTurn = this.board.cursors.get(m.plan.id) ?? 0;
+		m.toldAt = this.board.last;
 		m.replies = 0;
 		m.lastError = undefined;
 		this.emit();
@@ -2325,6 +2376,7 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (!m) return `@${id} is not a member`;
 		m.stopping = true;
+		m.over = undefined;
 		// The fresh session has nothing to resume.
 		this.clearFailures(id);
 		await m.child?.stop(3000);
@@ -2353,6 +2405,7 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (!m?.child) return `@${id} is not running`;
 		m.stopping = true;
+		m.over = "stopped";
 		this.clearFailures(id);
 		this.queue = this.queue.filter((q) => q !== id);
 		if (m.turnActive) await m.child.abort().catch(() => {});
@@ -2552,6 +2605,7 @@ export class SwarmController implements SwarmSource {
 
 	private async doShutdown(outcome: RunResults["outcome"], summary?: string): Promise<RunResults> {
 		clearInterval(this.monitorTimer);
+		this.files.closing();
 		// Turns waiting to resume do not: the run is over.
 		for (const id of [...this.failures.keys()]) this.clearFailures(id);
 		this.queue = [];
@@ -2576,7 +2630,7 @@ export class SwarmController implements SwarmSource {
 			m.state = "stopped";
 			m.activity = outcome === "done" ? "done" : "stopped";
 		}
-		await this.closeFiles();
+		await this.closeFiles(outcome === "done" && !this.earlyFinish);
 		const trees = ms.flatMap((m) => (m.worktree ? [m.worktree] : []));
 		const cleaned = trees.length ? await cleanupWorktrees(this.root, trees) : { removed: [], kept: [] };
 		if (this.commit) this.branchHead = await git(this.root, "rev-parse", this.branch).catch(() => undefined);

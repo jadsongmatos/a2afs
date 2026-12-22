@@ -341,7 +341,7 @@ describe("tasks", () => {
 	});
 
 	it("ends with the run: completed if the run was finished with work of its member's, else canceled", async () => {
-		for (const signedOff of [true, false]) {
+		for (const finished of [true, false]) {
 			const s = await servedTasks();
 			try {
 				const n = s.brief(["worker-1"], "The parser");
@@ -356,10 +356,10 @@ describe("tasks", () => {
 				expect(await s.state(n)).toBe("working");
 				const waits = [n, idle].map((x) => s.read(`tasks/${x}/wait`));
 				await sleep(30);
-				await s.files.end(signedOff);
-				expect(await Promise.all(waits)).toEqual([signedOff ? "completed\n" : "canceled\n", "canceled\n"]);
+				await s.files.end(finished);
+				expect(await Promise.all(waits)).toEqual([finished ? "completed\n" : "canceled\n", "canceled\n"]);
 				expect(await s.why(n)).toBe(
-					signedOff ? "the run was finished with its work signed off" : "the run ended with no result from it",
+					finished ? "the run was finished with @worker-1's work in it" : "the run ended with no result from @worker-1",
 				);
 				expect(await s.state(dead)).toBe("failed");
 				expect(await s.read(`tasks/${n}/events`)).toMatch(/state (completed|canceled)\n$/);

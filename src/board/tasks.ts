@@ -326,15 +326,15 @@ export function taskFiles(
 	const deliveryOf = (t: TaskRecord) => src.delivered(t.parts.map((p) => share(t, p.id)));
 
 	/**
-	 * The run is over, and with it every task still open. If the run was finished (`signedOff`: a
-	 * finish is accepted once the work is checked), one whose member delivered something is completed,
-	 * result post or not. Any other is canceled: no one works on it any more. What each delivered is
-	 * asked first, so that the tasks end together, and those that ended before stay as they are.
+	 * The run is over, and with it every task still open. If the run was finished, which is accepted
+	 * once the work is done, a task whose member delivered something is completed, result post or not.
+	 * Any other is canceled: no one works on it any more. What each delivered is asked first, so that
+	 * the tasks end together, and those that ended before stay as they are.
 	 */
-	async function finish(signedOff: boolean): Promise<void> {
+	async function endAll(finished: boolean): Promise<void> {
 		const open = tasks.flatMap((t) => t.parts.filter((p) => !isTerminal(p.now.state)).map((p) => ({ t, p })));
 		const done = new Set<Part>();
-		if (signedOff)
+		if (finished)
 			for (const { t, p } of open) {
 				const got = await src.delivered([share(t, p.id)]).catch(() => undefined);
 				if (got?.artifacts.length) done.add(p);
@@ -342,8 +342,8 @@ export function taskFiles(
 		for (const { p } of open)
 			if (!p.word)
 				p.now = done.has(p)
-					? { state: "completed", why: "the run was finished with its work signed off" }
-					: { state: "canceled", why: "the run ended with no result from it" };
+					? { state: "completed", why: `the run was finished with @${p.id}'s work in it` }
+					: { state: "canceled", why: `the run ended with no result from @${p.id}` };
 		ended = true;
 		const at = src.now();
 		for (const t of tasks) {
@@ -448,9 +448,10 @@ export function taskFiles(
 		closing(): void {
 			closing = true;
 		},
-		end(signedOff: boolean): Promise<void> {
+		/** The run is over: `finished`, or stopped, or finished early for a blocker. */
+		end(finished: boolean): Promise<void> {
 			closing = true;
-			ending ??= finish(signedOff);
+			ending ??= endAll(finished);
 			return ending;
 		},
 	};
