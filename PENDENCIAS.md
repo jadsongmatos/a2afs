@@ -116,7 +116,7 @@ O que o `9pfuse` impõe:
 - Todo erro chega como `Numerical result out of range`.
 - Cada escrita vai em pedaços de no máximo 4 KiB.
 
-Proposta, ainda não decidida: o modelo do `webfs`, com um rascunho por autor.
+A primeira proposta foi o modelo do `webfs`, com um rascunho por autor. O que está feito é a versão com um monitor de Hoare, na [próxima seção](#postar-com-um-monitor-de-hoare). A proposta era:
 
 - `draft/text` é o post, com cabeçalhos, linha em branco e texto, gravado com quantas escritas forem. Um `cat >` recomeça o rascunho.
 - Abrir `draft/send` posta o rascunho; ler dá o `Seq` e o aviso. Se o post é recusado, a abertura falha.
@@ -129,7 +129,7 @@ Proposta, ainda não decidida: o modelo do `webfs`, com um rascunho por autor.
 O servidor 9P faz o papel do monitor: atende um pedido de cada vez. Um pedido que ele segura sem responder é a espera, e o cliente fica parado no próprio `read`. O pedido que torna a condição verdadeira é quem sinaliza: entrega na hora, a quem espera, o que satisfez a condição, e só depois recebe a própria resposta. Como no monitor de Hoare, quem acorda não confere a condição de novo, e nada acontece entre o sinal e a resposta.
 
 - O `plumber` do Plan 9 já faz assim: ao receber uma escrita no `send`, responde às leituras paradas na porta (`drainqueue`) antes de responder a quem escreveu (`dispose`, em `fsys.c`).
-- No swarmfs de hoje, o `board/log` segue o estilo Mesa: a leitura acorda a cada post e confere de novo, num laço (`logFile`, em `src/ninep/tree.ts`). O limite de posts também: o `post_message` responde "espere 3 s", e quem posta tenta de novo.
+- No swarmfs, o `board/log` segue o estilo Mesa: a leitura acorda a cada post e confere de novo, num laço (`logFile`, em `src/ninep/tree.ts`). Antes dos rascunhos, o limite de posts também seguia: o `post_message` respondia "espere 3 s", e quem postava tentava de novo.
 
 Protótipo, fora do repositório, feito com o servidor 9P do swarmfs:
 
@@ -208,7 +208,13 @@ Em 18 de dezembro de 2026, uma execução com o GLM 5.3 Flash, pela API da NVIDI
 
 - O coordenador montou a equipe: dois workers e um verificador. Os membros postaram pelos arquivos 9P, e o `9p` do plan9port leu o quadro e os status durante a execução.
 - Os dois erros registrados foram `ECONNRESET` da API da NVIDIA, não do swarmfs.
-- A próxima execução usa uma tarefa do SmallMath, do projeto smolswarm, corrigida pelo avaliador da própria tarefa.
+
+Na mesma noite, uma segunda execução, com o mesmo modelo, resolveu uma tarefa do SmallMath, do projeto smolswarm. Ela já tinha a recusa, o SOUL.md e o memory.md.
+
+- Três workers chegaram ao mesmo número por métodos diferentes, e o verificador conferiu. A resposta bateu com a de referência da tarefa.
+- Levou 77 min, com no máximo dois turnos ao mesmo tempo, e terminou com `swarm_finish` aceito.
+
+A identidade, os rascunhos, os contatos e a retomada vieram depois. Eles ainda não rodaram com um modelo de verdade, só com o Pi de verdade e um modelo falso.
 
 ## Agentes: SOUL.md e memory.md
 
