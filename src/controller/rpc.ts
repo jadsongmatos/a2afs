@@ -19,7 +19,8 @@ export interface RpcChildOptions {
 	cwd: string;
 	env: NodeJS.ProcessEnv;
 	onEvent: (e: RpcEvent) => void;
-	onExit: (code: number | null, stderr: string) => void;
+	/** Its process ended: with an exit code, by a signal, or null when it could not start. */
+	onExit: (how: number | string | null, stderr: string) => void;
 	/** How long a command may take to be answered. */
 	timeoutMs?: number;
 }
@@ -47,23 +48,23 @@ export class RpcChild {
 		this.exitPromise = new Promise((res) => {
 			resolveExit = res;
 		});
-		const terminate = (code: number | null) => {
+		const terminate = (code: number | string | null) => {
 			if (this.exited) return;
 			this.exited = true;
 			for (const p of this.pending.values()) {
 				clearTimeout(p.timer);
 				p.rej(
 					new Error(
-						`pi exited (${code ?? "signal"})${this.stderr ? `: ${this.stderr.trim().split("\n").at(-1)}` : ""}`,
+						`pi exited (${code ?? "it did not start"})${this.stderr ? `: ${this.stderr.trim().split("\n").at(-1)}` : ""}`,
 					),
 				);
 			}
 			this.pending.clear();
-			this.opts.onExit(code, this.stderr.slice(-2000));
+			this.opts.onExit(code, this.stderr);
 			resolveExit();
 		};
-		proc.on("exit", (code) => terminate(code));
-		proc.on("close", (code) => terminate(code));
+		proc.on("exit", (code, signal) => terminate(code ?? signal));
+		proc.on("close", (code, signal) => terminate(code ?? signal));
 		proc.on("error", (err) => {
 			this.stderr += `\n${err.message}`;
 			// An error after a successful spawn (e.g. a failed kill) is not terminal.
@@ -87,6 +88,8 @@ export class RpcChild {
 	}
 
 	private dispatch(line: string): void {
+		// What it wrote just before it ended can be read after: its end has been dealt with by then.
+		if (this.exited) return;
 		let rec: RpcEvent;
 		try {
 			rec = JSON.parse(line) as RpcEvent;

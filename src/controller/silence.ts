@@ -4,7 +4,7 @@
 // sends empty keep-alive lines never reaches that limit. Meanwhile the turn holds one of the few turn
 // slots. The watch here ends such a turn after a limit of its own (policy modelSilenceS), and the turn
 // then resumes later, like one that failed on an API error (resume.ts).
-import { waitText } from "./resume.ts";
+import { ENDED, waitText } from "./resume.ts";
 
 /** The parts of a Pi event read here: the same in a member's `pi --mode rpc` and in Pi's extension API. */
 interface PiEvent {
@@ -109,36 +109,68 @@ const STOPPED = "the model stopped answering";
 /** A silence of `ms`, where an API error would give its text. */
 export const silenceText = (ms: number): string => `${STOPPED} (nothing for ${waitText(ms)} in the middle of a reply)`;
 
-/** The words for why a turn failed, for each place that says it: an API error, or a model that went silent. */
+/**
+ * The words for why a turn failed, for each place that says it: an API error, a model that went
+ * silent, or the end of the member's process.
+ */
 export interface FailureWords {
 	/** In the agent's row while the turn waits to resume. */
 	row: string;
 	/** In its row once it is not resumed any more. */
 	halted: string;
-	/** After "its turn failed". */
-	failed: string;
+	/** What failed, after "its". */
+	what: string;
+	/** What swarmfs does about it, after "swarmfs" and "swarmfs does not". */
+	does: [string, string];
+	/** One such try, and what makes the next one needed. */
+	attempt: string;
+	again: string;
 	/** Why the agent is still at work, for a refused finish. */
 	working: string;
 	/** What the resumed turn is told. */
 	note: string;
 }
 
+const RESUME = {
+	does: ["resumes it", "resume it"],
+	attempt: "resume",
+	again: "it failed again",
+} satisfies Partial<FailureWords>;
+const START = {
+	does: ["starts it again", "start it again"],
+	attempt: "start",
+	again: "it ended again",
+} satisfies Partial<FailureWords>;
+
 export function failureWords(error: string): FailureWords {
 	const note = (why: string) =>
 		`Your last turn stopped early because ${why}. This resumes it: carry on from where you stopped.`;
+	if (error.startsWith(ENDED)) {
+		const what = error.replace(/^its /, "");
+		return {
+			...START,
+			row: "process ended",
+			halted: `${what}, not started again`,
+			what,
+			working: error,
+			note: `Your ${what} in the middle of your last turn, and swarmfs started it again in the same session. A command that was running then may have stopped half-way, or still be running: check that first, then carry on from where you stopped.`,
+		};
+	}
 	if (error.startsWith(STOPPED))
 		return {
+			...RESUME,
 			row: "model stopped answering",
 			halted: "model stopped answering, not resumed",
-			failed: `because ${error}`,
+			what: `turn failed because ${error}`,
 			working: error,
 			// Some APIs send a tool call only once it is whole, so writing a long file is a long silence too.
 			note: `${note(error)} If you were writing a long file, write it in smaller parts.`,
 		};
 	return {
+		...RESUME,
 		row: "API error",
 		halted: `API error, not resumed: ${error}`,
-		failed: `on a model API error (${error})`,
+		what: `turn failed on a model API error (${error})`,
 		working: `the model's API cut its turn short, ${error}`,
 		note: note(`the model's API failed (${error})`),
 	};
