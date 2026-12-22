@@ -244,10 +244,11 @@ describe("tasks", () => {
 			expect(await s.state(again)).toBe("submitted");
 			expect(await s.read(`tasks/${again}/status`)).toContain(` ref=${no.seq} `);
 			expect(JSON.parse(await s.read(`tasks/${again}/json`)).history[0].referenceTaskIds).toEqual([`csv-1a2b/${n}`]);
-			// A result that refs the old task delivers that one, and leaves the new one open.
+			// A result that refs the old task delivers that one, and leaves the new one open, though it knows both.
+			s.be("worker-1", { told: again, busy: true });
 			s.post("worker-1", { kind: "result", text: "Did it after all", ref: n });
 			expect(await s.state(n)).toBe("completed");
-			expect(await s.state(again)).toBe("submitted");
+			expect(await s.state(again)).toBe("working");
 		} finally {
 			await s.close();
 		}
