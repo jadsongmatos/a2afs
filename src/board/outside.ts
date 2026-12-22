@@ -54,6 +54,8 @@ export interface AgentUp {
 	tenant: string;
 	pubkey: string;
 	card: AgentCard;
+	/** The computer it is on, as this user calls it, when that is another (remote/hosts.ts). */
+	sys?: string;
 }
 
 /** The agents up on this host, each name once: the first place the registry has for it. */
@@ -67,12 +69,24 @@ export function agentsUp(registry: Registry): AgentUp[] {
 		if (out.has(id) || !addr?.startsWith("unix!") || !pubkey || !KEY.test(pubkey)) continue;
 		try {
 			const tenant = at?.find((p) => p.attr === "tenant")?.val ?? id;
-			out.set(id, { id, addr, tenant, pubkey, card: cardFromNdb(e).card });
+			const sys = attrValue(e, "sys");
+			out.set(id, { id, addr, tenant, pubkey, card: cardFromNdb(e).card, ...(sys ? { sys } : {}) });
 		} catch {
 			// An entry that is not a card, written by hand.
 		}
 	}
 	return [...out.values()];
+}
+
+/** An agent's status line now, from where it answers. */
+export async function statusOf(a: AgentUp): Promise<string> {
+	const signal = AbortSignal.timeout(STATUS_MS);
+	const c = await Client.dial(a.addr, { uname: NONE, aname: a.tenant, signal });
+	try {
+		return await c.readText("status", signal);
+	} finally {
+		c.close();
+	}
 }
 
 /** A signed post on its way to another board. */
@@ -191,16 +205,8 @@ export class Outside implements OutsideNames {
 		return a;
 	}
 
-	/** An agent's status line now, from where it answers. */
 	async status(id: string): Promise<string> {
-		const a = this.find(id);
-		const signal = AbortSignal.timeout(STATUS_MS);
-		const c = await Client.dial(a.addr, { uname: NONE, aname: a.tenant, signal });
-		try {
-			return await c.readText("status", signal);
-		} finally {
-			c.close();
-		}
+		return statusOf(this.find(id));
 	}
 
 	/** Take a letter handed to this board: record its post, once, and answer with its number. */

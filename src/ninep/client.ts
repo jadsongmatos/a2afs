@@ -40,6 +40,8 @@ export interface AttachOptions {
 	auth?: (challenge: string) => string | Promise<string>;
 	/** Gives up connecting and attaching when it aborts. Once attached, the connection stays. */
 	signal?: AbortSignal;
+	/** The most bytes of a file that is read to its end, for a server that is not to be trusted with more. */
+	most?: number;
 }
 
 export class Client {
@@ -55,7 +57,10 @@ export class Client {
 	/** The fid of the attached root. */
 	readonly root = 0;
 
-	private constructor(private sock: Socket) {
+	private constructor(
+		private sock: Socket,
+		private most = Number.POSITIVE_INFINITY,
+	) {
 		sock.on("data", (chunk: Buffer) => this.input(chunk));
 		sock.on("error", (err) => this.shut(err));
 		sock.on("close", () => this.shut(new Error("9P connection closed")));
@@ -88,7 +93,7 @@ export class Client {
 
 	/** Attach over a connection already made, as dial does over the one it makes. */
 	static async over(sock: Socket, opts: AttachOptions): Promise<Client> {
-		const c = new Client(sock);
+		const c = new Client(sock, opts.most);
 		const { signal } = opts;
 		const stop = () => {
 			sock.destroy();
@@ -290,6 +295,7 @@ export class Client {
 			if (!b.length) return Buffer.concat(parts);
 			parts.push(b);
 			off += b.length;
+			if (off > this.most) throw new Error(`the file is over ${this.most} bytes`);
 		}
 	}
 

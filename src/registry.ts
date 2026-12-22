@@ -157,7 +157,8 @@ export class Registry {
 			const kept = old.filter((e) => attrValue(e, "sys") !== sys || attrValue(e, "agent") === undefined);
 			// A run of this host that started just now may have taken one of the names.
 			const taken = new Set(kept.map((e) => attrValue(e, "agent")));
-			return [...kept, ...entries.filter((e) => !taken.has(attrValue(e, "agent")))];
+			const next = [...kept, ...entries.filter((e) => !taken.has(attrValue(e, "agent")))];
+			return formatNdb(next) === formatNdb(old) ? old : next;
 		});
 	}
 
