@@ -25,7 +25,9 @@ import {
 	othersFiles,
 	remember,
 	soulSection,
+	unmakeHome,
 } from "../src/home.ts";
+import { makeKey } from "../src/identity.ts";
 
 /** A host of its own: Pi's agent folder in a fresh temporary folder. */
 function host() {
@@ -55,6 +57,30 @@ describe("an agent's own folder", () => {
 		writeFileSync(join(home, "memory.md"), "- 2026-12-01: keep me\n");
 		makeHome("worker-1", env);
 		expect(readFileSync(join(home, "memory.md"), "utf8")).toBe("- 2026-12-01: keep me\n");
+	});
+
+	it("is taken away again only while it holds no more than it was made with", () => {
+		const { env } = host();
+		const make = (id: string) => {
+			const home = makeHome(id, env);
+			makeKey(id, env);
+			return home;
+		};
+		const fresh = make("fresh");
+		unmakeHome("fresh", env);
+		expect(existsSync(fresh)).toBe(false);
+		unmakeHome("fresh", env);
+		for (const [file, text] of [
+			["memory.md", "- 2026-12-01: keep me\n"],
+			["SOUL.md", ""],
+			["contacts", ""],
+		] as const) {
+			const home = make("known");
+			writeFileSync(join(home, file), text);
+			unmakeHome("known", env);
+			expect(existsSync(join(home, "key")), file).toBe(true);
+			rmSync(join(home, file));
+		}
 	});
 
 	it("loads the agent's own SOUL.md, or its role's default when it has none or an empty one", () => {
