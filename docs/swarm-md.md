@@ -116,7 +116,7 @@ Pi asks you as soon as an agent suggests one. The question says who suggests it,
 
 An agent that joins is a member like the others. It has its own folder and key, its own worktree from the team's latest commit (outside git, a subfolder), and its place on the board, in the run's files and in the registry. Its brief is posted for it alone. The others see that it joined the next time they read the board, and nobody is woken for it but the agent that suggested it.
 
-`swarm_finish` waits for an agent that is joining, as for any member at work, but not for a suggestion that you have not answered. It needs the sign-off of every verifier that is running, so a verifier that joins signs off too, and can take over from one that is gone.
+`swarm_finish` waits for an agent that is joining, as for any member at work, but not for a suggestion that you have not answered. A run with no member left would end by itself; with a suggestion open, it waits for your answer first. `swarm_finish` needs the sign-off of every verifier that is running, so a verifier that joins signs off too, and can take over from one that is gone.
 
 No agent joins once the run is ending: when it is stopped or finished, in the final round of a timed run, or when the budget has no room for another turn. A question that is still open then goes away. When an agent you said yes to does not start, nothing of it is left, and you and the agent that suggested it are told why.
 
