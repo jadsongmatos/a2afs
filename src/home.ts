@@ -14,6 +14,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { foldersOf } from "./mount.ts";
 import { inside, landsAt } from "./paths.ts";
 import { agentDir } from "./registry.ts";
 import type { MemberId, MemberRole } from "./types.ts";
@@ -141,7 +142,10 @@ export interface OthersOpts {
 	sessions?: { root: string; own?: string };
 	/** Also Pi's own sessions folder, where the coordinator's session is (for a member). */
 	piSessions?: boolean;
-	/** The user's socket for the shell (board/files.ts USER_SOCKET): what comes through it is the user's. */
+	/**
+	 * The user's socket for the shell (board/files.ts USER_SOCKET): what comes through it, or through
+	 * the folder it is mounted in (mount.ts), is the user's.
+	 */
 	userSocket?: string;
 }
 
@@ -162,8 +166,15 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 	const pi = opts.piSessions ? real(join(agentDir(env), "sessions")) : undefined;
 	const userSocket = opts.userSocket && real(opts.userSocket);
 	const key = join(own, KEY_FILE);
+	const mounted = (p: string) => opts.userSocket && foldersOf(opts.userSocket).some((f) => inside(f, p));
+	const usersFolder = (abs: string) =>
+		`${abs} is in the folder where the user reads and posts, as @user, to this swarm: only the user uses it. You have read_board and post_message.`;
 	return (abs) => {
+		// Before anything asks the folder itself: for the coordinator, whose process serves the files in
+		// it, that would be a wait without an end (mount.ts).
+		if (mounted(abs)) return usersFolder(abs);
 		const p = real(abs);
+		if (mounted(p)) return usersFolder(abs);
 		if (inside(agents, p) && !inside(own, p)) {
 			const who = relative(agents, p).split(sep)[0];
 			return who

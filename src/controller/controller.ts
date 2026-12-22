@@ -20,9 +20,11 @@ import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts
 import { makeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../identity.ts";
 import { formatEntry } from "../member.ts";
+import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
 import { mirror } from "../ninep/mirror.ts";
 import { type AuthConversation, NONE, Server } from "../ninep/server.ts";
+import { shellPath } from "../paths.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
@@ -451,6 +453,12 @@ export class SwarmController implements SwarmSource {
 	/** The user's socket for the shell, `<private folder>/user`, once it is up (serveUser). */
 	userSocket: string | undefined;
 	private userFiles: { server: Server; client: Client } | undefined;
+	/** The user's folder of the run's files (mount.ts), once /swarm mount has been asked for. */
+	private folder: Promise<Mount> | undefined;
+	/** Where that folder is, while the files are there. */
+	mounted: string | undefined;
+	/** The user chose, for this run, to post without the coordinator (takeUserPosts). */
+	private userPostsTaken = false;
 	/** The coordinator's contacts (contacts.ts) as they were before this run. */
 	private coordinatorContacts: Contact[] = [];
 	private registry: Registry | undefined;
@@ -1118,9 +1126,56 @@ export class SwarmController implements SwarmSource {
 		this.userSocket = path;
 	}
 
+	/**
+	 * Mount the run's files, as the user, in `folder`, until unmount() or the end of the run. Throws,
+	 * with the reason, when it cannot.
+	 */
+	async mount(folder: string): Promise<void> {
+		if (this.folder)
+			throw new Error(this.mounted ? `they are at ${shellPath(this.mounted)} already` : "one mount is under way");
+		if (!this.userSocket) throw new Error("this run does not serve them to the user");
+		this.folder = mountRun({
+			socket: this.userSocket,
+			folder,
+			project: this.root,
+			onLost: (why) => {
+				this.folder = undefined;
+				this.mounted = undefined;
+				this.opts.onNotice?.(`The swarm's files are no longer at ${shellPath(folder)}: ${why}`);
+			},
+		});
+		try {
+			await this.folder;
+			this.mounted = folder;
+		} catch (err) {
+			this.folder = undefined;
+			throw err;
+		}
+	}
+
+	/** Take the user's folder of the run's files away, if there is one. */
+	async unmount(): Promise<void> {
+		const mount = await this.folder?.catch(() => undefined);
+		await mount?.unmount();
+		this.folder = undefined;
+		this.mounted = undefined;
+	}
+
+	/** Whether the user posts in this run without the coordinator. */
+	get takesUserPosts(): boolean {
+		return this.userPostsTaken || this.opts.policy.userPosts === "direct";
+	}
+
+	/** From now on, this run takes the user's own posts, whatever its policy says. */
+	takeUserPosts(): void {
+		this.userPostsTaken = true;
+	}
+
 	/** End the board's log, take the run out of the registry, stop serving the files, remove the socket's folder. */
 	private async closeFiles(): Promise<void> {
+		// The reads that wait for a post end first, then the user's folder goes, then the servers.
 		this.files.end();
+		await this.unmount();
 		await this.registry?.unregister(this.runId).catch(() => {});
 		if (this.userFiles) {
 			await this.userFiles.server.close();
@@ -1226,7 +1281,7 @@ export class SwarmController implements SwarmSource {
 				"permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.",
 			);
 		if (author === "user") {
-			if (this.opts.policy.userPosts !== "direct")
+			if (!this.takesUserPosts)
 				throw new Error(
 					"permission denied: this run takes your posts through the coordinator. Set userPosts to direct to post as you.",
 				);

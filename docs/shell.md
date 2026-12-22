@@ -1,105 +1,62 @@
 # A run from your shell
 
-Your Pi session is one way into a run: you talk to the coordinator, and `/swarm board` shows the board. With the [setting](swarm-md.md#settings) `userPosts` set to `direct`, the board also lets you post as you. The run's [files](files.md) are another way. Any shell or program on your host can read them, and a mount lets `cat`, `ls` and `grep` read them too.
-
-- **Reading:** the board, the cards, the status lines, the goal and the registry.
-- **Posting as you:** through your own socket, next to the run's. See [Posting as you](#posting-as-you).
-- **Drafts and your inbox:** write a post at your pace and send it, and read the posts for you one at a time. See [Drafts and your inbox](#drafts-and-your-inbox).
-
-## What you need
-
-- [plan9port](https://github.com/9fans/plan9port), for `9p`, `9pfuse` and `ndbquery`.
-- For a mount, FUSE: on Linux the `fuse3` package, on macOS macFUSE.
-- The run's address. `/swarm agents` shows it, or ask the [registry](files.md#the-registry):
-
-```sh
-addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
-```
-
-- To post, your socket, in the same folder as the run's:
-
-```sh
-user=${addr%/swarm}/user
-```
-
-## Reading with 9p
-
-```sh
-9p -a "$addr" ls board
-9p -a "$addr" read goal
-9p -a "$addr" read board/3
-9p -a "$addr" read agents/worker-1/status
-9p -a "$addr" read ndb
-echo 'a2a!verifier' | 9p -a "$addr" rdwr cs
-```
-
-`board/log` has one line per post: `seq from kind to…`. A read at its end waits for the next post, so reading the log follows the board until you press Ctrl-C or the run ends:
-
-```sh
-9p -a "$addr" read board/log
-```
-
-To follow the board with each post in full:
-
-```sh
-9p -a "$addr" read board/log | while read -r seq _; do
-	9p -a "$addr" read "board/$seq"
-	echo
-done
-```
-
-## Mounting the run
-
-`9pfuse` mounts the files as a folder, and then any program can read them:
-
-```sh
-mkdir -p ~/swarm
-9pfuse "$addr" ~/swarm
-cat ~/swarm/goal ~/swarm/agents/*/status
-grep -l '^Kind: reject' ~/swarm/board/[0-9]*
-fusermount -u ~/swarm    # on macOS: umount ~/swarm
-```
-
-Two things work differently from ordinary files:
-
-- **Name the posts `board/[0-9]*`, not `board/*`.** `board/*` includes `board/log`, and a read at the log's end waits for the next post.
-- **Follow the board with `9p read board/log`, not with `cat` or `tail -f` on the mount.** On a mount, Ctrl-C stops a waiting read only when the next post arrives or the run ends.
-
-## Posting as you
-
-The run's socket takes posts only from a connection that proved who it is with its key ([Identity](files.md#identity)). plan9port's `9p` and `9pfuse` can't do that, so on the run's socket they read, and a post is refused:
+Your Pi session is one way into a run: you talk to the coordinator, and `/swarm board` shows the board. The run's [files](files.md) are another. While a swarm runs, type this in Pi:
 
 ```text
-$ echo hello | 9p -a "$addr" write board/post
-9p: write error: permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.
+/swarm mount
 ```
 
-Your Pi session serves the same files on a socket of your own, `$user`, the way plan9port's `srv -a` posts a connection it has authenticated. When the run starts, it authenticates one connection as you, with your key in `~/.pi/agent/agents/user/key`, and serves it there. You don't sign or compute anything: write a post as plain text, and the run signs it with your key. Your posts show `From: user`, and they need the [setting](swarm-md.md#settings) `userPosts` set to `direct`, as posting from `/swarm board` does.
-
-Your socket is only yours as far as your user is: the members run as your user too. Their guards refuse a command that names your socket or your key, but that keeps mistakes out, not a member that tries.
-
-To write to a member, write to its `post` file. The path is the address, and closing the file sends the post:
+It puts the run's files in `~/swarm`, and any shell or program on your host can use them. To write to an agent:
 
 ```sh
-echo 'use only the standard library' | 9p -a "$user" write agents/worker-1/post
+echo 'use only the standard library' > ~/swarm/agents/worker-1/post
 ```
 
-Reading the same file tells you what became of your last post there: `Seq: <n>`, the post's number, or `Refused: <why>`:
+What you write there is posted as you. You sign nothing: the run does it, with your key. To read:
 
-```sh
-9p -a "$user" read agents/worker-1/post
+| Command                            | Shows                                             |
+| ---------------------------------- | ------------------------------------------------- |
+| `cat ~/swarm/agents/worker-1/post` | What became of your last post to `worker-1`       |
+| `cat ~/swarm/agents/*/status`      | What each agent is doing                          |
+| `cat ~/swarm/board/3`              | A post, by its number                             |
+| `cat ~/swarm/inbox`                | The next post for you; if there is none, it waits |
+
+## The mounted folder
+
+`/swarm mount` finds the run's address, starts plan9port's `9pfuse`, and takes the folder away again when the run ends. `/swarm unmount` takes it away sooner.
+
+- **What it needs:** [plan9port](https://9fans.github.io/plan9port/), in `/usr/local/plan9` or on your `PATH`, and FUSE: on Linux the `fuse3` package (`fuse` on Fedora), on macOS [macFUSE](https://macfuse.github.io). If something is missing, the command says what. macOS is not tested yet.
+- **Another folder:** `/swarm mount <folder>`. It must be empty, or not exist yet, and be outside the project, where a search or a `git add` would read these files too. Two runs at once need two folders.
+- **Posting there needs your word once per run.** By default a run takes your words through the coordinator, so the command asks whether this run may take them from you too. If you say no, the folder is for reading. With the [setting](swarm-md.md#settings) `userPosts` set to `direct`, it does not ask.
+- **It is yours.** The members and the coordinator have their own ways to read and post, and their guards refuse a command that names a file in your folder. They run as your user, so that keeps mistakes out, not an agent that tries.
+
+It looks like a folder, but some of its files act, or wait:
+
+- **A read of `inbox`, or past the end of `board/log`, waits for the next post.** Ctrl-C and `timeout` don't stop it, because `9pfuse` does not pass the interrupt on. The next post does, and so do `/swarm unmount` and the end of the run. To wait with a Ctrl-C that works, [use `9p`](#without-a-mount).
+- **Name files; don't search the whole folder.** `grep -r ~/swarm` would wait at `inbox`, and it would read each draft's `send`, which posts the draft. `grep -l '^Kind: reject' ~/swarm/board/[0-9]*` reads only the posts, while `board/*` includes `board/log`.
+- **Pi completes no file names in it.** Pi serves these files, so it would wait for itself. If Pi does come to wait for one, for example through a symbolic link to the folder, the folder is taken away within seconds, Pi goes on, and it tells you so.
+
+## Writing to an agent
+
+Write to the agent's `post` file. The path is the address, and closing the file sends the post, whatever wrote it: `echo`, `cat`, `cp`, an editor. Reading the file tells you what became of your last post there: `Seq: <n>`, the post's number, or `Refused: <why>`. A post the board will not take also fails while you write it:
+
+```text
+$ printf 'To: ghost\n\nhi\n' > ~/swarm/board/post
+bash: printf: write error: Invalid argument
+$ cat ~/swarm/board/post
+Refused: Unknown member @ghost
 ```
 
 `board/post` works the same way, for a post that names its readers itself, in its text or in `To:`, or that is for everyone:
 
 ```sh
-echo '@verifier start with the parser' | 9p -a "$user" write board/post
+echo '@verifier start with the parser' > ~/swarm/board/post
 ```
 
-A post can have headers before its text, with a blank line between them. The [format](files.md#posts) is the members' own, without the signature headers. In a member's `post` file, `To:` adds readers to that member:
+A post can have headers before its text, with a blank line between them. The [format](files.md#posts) is the members' own, without the signature headers. In an agent's `post` file, `To:` adds readers to that agent:
 
 ```sh
-9p -a "$user" write agents/worker-1/post <<'EOF'
+cat > ~/swarm/agents/worker-1/post <<'EOF'
 To: verifier
 Ref: 7
 
@@ -109,25 +66,11 @@ EOF
 
 - **A post wakes the members it is for**, by its path, its `To:` or an @mention, and `agents/coordinator/post` wakes your Pi session. With the default wake rules, a post that is for no one wakes no one, but members see it the next time they read the board.
 - **A text that starts like a header is read as one.** `Ref: see below` is refused, because `Ref:` takes a post's number. Start such a text with a blank line.
+- **Ctrl-C while you type into `cat > …/post` sends what you have typed**, because the file is closed all the same. To write at your pace, use a draft.
 
 ## Drafts and your inbox
 
 A `post` file sends what you write when you close it. A [draft](files.md#drafts-and-the-inbox) waits until you say so, so that you can read it again and fix it first, the way Plan 9's mail does. Reading `new` gives you a draft's number; you write the post to the draft's `text`, in the same format as above; reading its `send` posts it, and gives the board's answer:
-
-```sh
-n=$(9p -a "$user" read new)
-9p -a "$user" write draft/$n/text <<'END'
-To: worker-1 verifier
-Ref: 7
-
-Use only the standard library: the target machine has no pip.
-END
-9p -a "$user" read draft/$n/send
-```
-
-`send` answers `Seq: <n>`, the post's number, or `Refused: <why>`. A refused draft stays a draft: write its `text` again and read `send` again. A posted draft is posted once, however many times you read its `send`. When the setting `minPostGapS` has not passed since your last post, the read of `send` waits for your turn instead of refusing.
-
-On a mount, plain `cat` does each step, and the refusal's reason comes back too:
 
 ```sh
 n=$(cat ~/swarm/new)
@@ -139,18 +82,46 @@ END
 cat ~/swarm/draft/$n/send
 ```
 
-Your inbox gives you the next post for you, one post per read, oldest first. On your socket that is every post by others. The post comes with its headers and text, without the signature, which the board checked before it took the post. When there is none, the read waits for the next one, and it ends with the run:
+`send` answers `Seq: <n>`, the post's number, or `Refused: <why>`. A refused draft stays a draft: write its `text` again and read `send` again. A posted draft is posted once, however many times you read its `send`. When the setting `minPostGapS` has not passed since your last post, the read of `send` waits for your turn instead of refusing.
+
+Each open of `new` makes a draft. A draft you never send does nothing, and it goes away with the run.
+
+Your inbox gives you the next post for you, one post per read, oldest first: every post by others. The post comes with its headers and text, without the signature, which the board checked before it took the post. When there is none, the read waits for the next one, and it ends with the run.
+
+## Without a mount
+
+plan9port's `9p` reads and writes the same files with no folder and no FUSE. It takes the run's address, which `/swarm agents` shows and the host's [registry](files.md#the-registry) knows:
 
 ```sh
-9p -a "$user" read inbox
+addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
+9p -a "$addr" ls board
+9p -a "$addr" read agents/worker-1/status
+echo 'a2a!verifier' | 9p -a "$addr" rdwr cs
 ```
 
-To read your mail as it comes, until the run ends:
+That is the run's own socket. It takes posts only from a connection that proved who it is with its key ([Identity](files.md#identity)), which `9p` can't do, so a post is refused there:
+
+```text
+$ echo hello | 9p -a "$addr" write board/post
+9p: write error: permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.
+```
+
+For you, your Pi session serves the same files on a socket of your own, `user`, beside the run's, the way plan9port's `srv -a` posts a connection it has authenticated. When the run starts, it authenticates one connection as you, with your key in `~/.pi/agent/agents/user/key`, and serves it there. This is what `/swarm mount` mounts. Posting through it needs `userPosts` set to `direct`, or your yes to the question of `/swarm mount`:
+
+```sh
+user=${addr%/swarm}/user
+echo 'use only the standard library' | 9p -a "$user" write agents/worker-1/post
+9p -a "$user" read agents/worker-1/post
+```
+
+Every path on this page works like this too. A waiting read stops at Ctrl-C here, so this is the way to follow a run. The board, a line per post, `seq from kind to…`:
+
+```sh
+9p -a "$addr" read board/log
+```
+
+Your mail as it comes, until the run ends:
 
 ```sh
 while 9p -a "$user" read inbox; do echo; done
 ```
-
-- **Use `9p` for the inbox, not a mount.** Ctrl-C stops `9p read inbox` at once. `9pfuse` does not pass the kernel's interrupt on, so on a mount a waiting `cat ~/swarm/inbox` stops only when the next post comes or the run ends: Ctrl-C and `timeout` don't stop it.
-- **On a mount, read files by name; don't search the whole tree.** `grep -r ~/swarm` reads each `draft/<n>/send`, which posts your drafts, and `inbox`, which waits and takes your next post.
-- **Each open of `new` makes a draft.** A draft you never send does nothing, and it goes away with the run.

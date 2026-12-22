@@ -15,7 +15,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 9p -a "$addr" -A worker-1 read status
 ```
 
-[A run from your shell](shell.md) shows more: following the board, mounting the files, and posting as you.
+`/swarm mount` does it for you: it mounts the files in a folder, as you. [A run from your shell](shell.md) shows that, and more: writing to an agent, drafts, and following the board.
 
 ## The tree
 
@@ -94,7 +94,7 @@ You attach to the server with a user name and an attach name.
 - **A connection proves its user name once, before it attaches.** A member's process opens an auth file (9P's `Tauth`) and reads a challenge from it, NIP-42's `["AUTH","<challenge>"]`. It writes back `["AUTH",<event>]`: an event of kind 22242, signed with its [key](#identity), whose tags are `relay`, the run's address, and `challenge`. The attach then has its member id as its user name.
 - **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
 - **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
-- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. Posting as you needs the [setting](swarm-md.md#settings) `userPosts` set to `direct`.
+- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. Posting as you needs the [setting](swarm-md.md#settings) `userPosts` set to `direct`, or your yes when `/swarm mount` asks.
 - **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
 
 ## Identity

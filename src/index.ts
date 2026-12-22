@@ -9,6 +9,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import {
 	type AutocompleteItem,
+	type AutocompleteProvider,
 	Box,
 	type Component,
 	Markdown,
@@ -34,8 +35,9 @@ import {
 	soulSection,
 } from "./home.ts";
 import { formatEntry, formatPage, postedText, REMEMBER, WHOIS } from "./member.ts";
+import { foldersOf } from "./mount.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
-import { toolPath } from "./paths.ts";
+import { inside, shellPath, toolPath } from "./paths.ts";
 import {
 	buildPlan,
 	hostedModelFrom,
@@ -77,6 +79,8 @@ export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
 	{ name: "status", description: "Show members, tokens and cost" },
 	{ name: "agents", description: "List the agents this host knows: /swarm agents [<attr>=<value>]" },
+	{ name: "mount", description: "Mount the swarm's files, to read and post from a shell: /swarm mount [~/swarm]" },
+	{ name: "unmount", description: "Take the mounted folder away" },
 	{ name: "triage", description: "Open stall triage (alt+t)" },
 	{ name: "stop", description: "Stop the swarm, or one member: /swarm stop @worker-1" },
 	{ name: "plan", description: "Start a saved plan for approval: /swarm plan <file.json>" },
@@ -112,11 +116,32 @@ export const checkoutWarning = (r: Ended): string =>
 		? `Your checkout at ${r.checkout.root} changed during the run: ${r.checkout.changes.join("; ")}. Check it with git status before you merge.`
 		: "";
 
+/**
+ * Whether what is typed before the cursor may name a file in one of `folders`: from any word on, since
+ * a quoted path may have spaces. Decided from the text alone.
+ */
+export function namesFileIn(folders: string[], typed: string, cwd: string): boolean {
+	for (let i = 0; i < typed.length; i++) {
+		if (i > 0 && !/[\s"'=@]/.test(typed[i - 1]!)) continue;
+		const path = toolPath(typed.slice(i), cwd);
+		if (folders.some((f) => inside(f, path))) return true;
+	}
+	return false;
+}
+
 /** What the extension needs from a running swarm. SwarmController implements it; tests fake it. */
 export interface LiveSwarm extends SwarmSource {
 	readonly runId: string;
 	/** The user's socket for the shell (docs/shell.md), once the run serves it. */
 	readonly userSocket?: string;
+	/** Mounts the run's files, as the user, in a folder (mount.ts); throws, with the reason, when it cannot. */
+	mount?(folder: string): Promise<void>;
+	/** Where they are mounted, while they are. */
+	readonly mounted?: string;
+	unmount?(): Promise<void>;
+	/** Whether the user posts in this run without the coordinator; takeUserPosts lets them from now on. */
+	readonly takesUserPosts?: boolean;
+	takeUserPosts?(): void;
 	snapshot(): SwarmSnapshot;
 	start(): Promise<void>;
 	stop(): Promise<Ended>;
@@ -348,6 +373,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// it; and how many of the turn's model replies have ended since.
 		let turnEnd: string | undefined;
 		let repliesSinceTurnEnd = 0;
+		// Whether Pi's file completion already keeps out of the mounted folder (keepCompletionOut).
+		let completionKeptOut = false;
 		// Waits for members' posts in the coordinator's current turn (see COORDINATOR_WAITS_PER_TURN).
 		let waits = 0;
 		// The pages read_board returned in this turn, by position asked for (after, limit), with the last
@@ -502,6 +529,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.on("session_start", (_event, ctx) => {
 			uiCtx = ctx;
+			completionKeptOut = false;
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
 		});
 		pi.on("session_shutdown", async () => {
@@ -1056,7 +1084,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const openBoard = async (ctx: ExtensionContext) => {
 			const snap = requireSwarm(ctx);
 			if (!snap) return;
-			const view = new BoardView(snap, policy);
+			const view = new BoardView(snap, live?.takesUserPosts ? { ...policy, userPosts: "direct" } : policy);
 			const action = await ctx.ui.custom<ReturnType<BoardView["handleInput"]>>(
 				(tui, theme, _kb, done) => {
 					const unsubscribe = subscribeAll(() => {
@@ -1190,6 +1218,105 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			invalidate() {},
 		}));
 
+		/**
+		 * Pi completes a file name with synchronous calls on its folder. In the mounted folder, whose
+		 * files Pi itself serves, that would be a wait without an end (mount.ts), so no names are
+		 * completed there.
+		 */
+		const keepCompletionOut = (ctx: ExtensionContext) => {
+			if (completionKeptOut) return;
+			completionKeptOut = true;
+			ctx.ui.addAutocompleteProvider((current: AutocompleteProvider) => {
+				const mounted = (lines: string[], line: number, col: number) => {
+					const socket = running()?.userSocket;
+					const folders = socket ? foldersOf(socket) : [];
+					return folders.length > 0 && namesFileIn(folders, (lines[line] ?? "").slice(0, col), ctx.cwd);
+				};
+				return {
+					...(current.triggerCharacters ? { triggerCharacters: current.triggerCharacters } : {}),
+					getSuggestions: async (lines, line, col, options) =>
+						mounted(lines, line, col) ? null : current.getSuggestions(lines, line, col, options),
+					applyCompletion: (...args) => current.applyCompletion(...args),
+					shouldTriggerFileCompletion: (lines, line, col) =>
+						!mounted(lines, line, col) && (current.shouldTriggerFileCompletion?.(lines, line, col) ?? true),
+				};
+			});
+		};
+
+		/** The swarm whose files /swarm mount and unmount act on, or undefined once the user is told why there is none. */
+		const mountable = (ctx: ExtensionContext): LiveSwarm | undefined => {
+			const swarm = running();
+			if (!swarm?.mount)
+				ctx.ui.notify("No swarm is running, so there are no files to mount. Start one with /swarm <goal>.", "info");
+			return swarm?.mount ? swarm : undefined;
+		};
+
+		/** /swarm mount: the run's files as a folder, for a shell. `where` is ~/swarm unless given. */
+		const mountFiles = async (where: string, ctx: ExtensionContext) => {
+			const swarm = mountable(ctx);
+			if (!swarm) return;
+			if (swarm.mounted) {
+				ctx.ui.notify(
+					`The swarm's files are at ${shellPath(swarm.mounted)} already. /swarm unmount takes them away.`,
+					"info",
+				);
+				return;
+			}
+			const folder = toolPath(where.replace(/^(["'])(.*)\1$/, "$2") || "~/swarm", ctx.cwd);
+			keepCompletionOut(ctx);
+			try {
+				await swarm.mount!(folder);
+			} catch (err) {
+				ctx.ui.notify(`Could not mount the swarm's files: ${(err as Error).message}`, "warning");
+				return;
+			}
+			if (
+				!swarm.takesUserPosts &&
+				ctx.hasUI &&
+				(await ctx.ui.confirm(
+					"Post to the agents yourself?",
+					"This swarm takes your words through the coordinator (the setting userPosts). To post from the folder, and from /swarm board, it has to take them from you too. This is for this run only.",
+				))
+			)
+				swarm.takeUserPosts?.();
+			const at = shellPath(folder);
+			const agent = swarm.snapshot().members.find((m) => m.role !== "coordinator")?.id ?? "coordinator";
+			// Each command has a line of its own, to copy whole. After a quoted folder, a shell joins the rest.
+			const lines = swarm.takesUserPosts
+				? [
+						`The swarm's files are at ${at}. To write to an agent, as you:`,
+						`  echo 'use only the standard library' > ${at}/agents/${agent}/post`,
+						"What became of that post:",
+						`  cat ${at}/agents/${agent}/post`,
+					]
+				: [
+						`The swarm's files are at ${at}, for you to read. What @${agent} is doing:`,
+						`  cat ${at}/agents/${agent}/status`,
+					];
+			lines.push(
+				"The next post for you. It waits for one, and Ctrl-C does not stop it:",
+				`  cat ${at}/inbox`,
+				"/swarm unmount takes the folder away, and so does the end of the run.",
+			);
+			if (!swarm.takesUserPosts)
+				lines.push(
+					"To post from there too, set userPosts to direct (docs/swarm-md.md), or unmount them, mount them again and accept.",
+				);
+			ctx.ui.notify(lines.join("\n"), "info");
+		};
+
+		const unmountFiles = async (ctx: ExtensionContext) => {
+			const swarm = mountable(ctx);
+			if (!swarm) return;
+			const folder = swarm.mounted;
+			if (!folder) {
+				ctx.ui.notify("The swarm's files are not mounted. /swarm mount does it.", "info");
+				return;
+			}
+			await swarm.unmount?.();
+			ctx.ui.notify(`The swarm's files are no longer at ${shellPath(folder)}.`, "info");
+		};
+
 		const loadScene = async (scene: Scene, ctx: ExtensionContext) => {
 			if (running()) {
 				ctx.ui.notify("A swarm is running; stop it before loading a demo scene.", "warning");
@@ -1316,7 +1443,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · agents · triage · stop [@member] · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · agents · mount [folder] · triage · stop [@member] · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1340,7 +1467,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					case "":
 						if (active()) return showStatus(ctx);
 						ctx.ui.notify(
-							"Usage: /swarm <goal> · board · status · agents · triage · stop [@member] · demo <scene>",
+							"Usage: /swarm <goal> · board · status · agents · mount [folder] · unmount · triage · stop [@member] · demo <scene>",
 							"info",
 						);
 						return;
@@ -1350,6 +1477,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return showStatus(ctx);
 					case "agents":
 						return listAgents(rest, ctx);
+					case "mount": {
+						// The folder as typed: its spaces are its own. Several words that are no path are a goal.
+						const where = args.trim().slice(sub.length).trim();
+						return restParts.length > 1 && !/^[~/."']/.test(where) ? plan(args.trim(), ctx) : mountFiles(where, ctx);
+					}
+					case "unmount":
+						return rest ? plan(args.trim(), ctx) : unmountFiles(ctx);
 					case "triage":
 						return openTriage(ctx);
 					case "stop":

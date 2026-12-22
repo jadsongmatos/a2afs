@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 391 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 408 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -85,6 +85,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
 - **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
+  - O `/swarm mount` monta a pasta sozinho: ver [O comando `/swarm mount`](#o-comando-swarm-mount).
   - Pelo ponto de montagem, só chega o tipo do erro, não o motivo. O motivo se lê no próprio arquivo: no `post` de um agente ([O arquivo `post` de cada agente](#o-arquivo-post-de-cada-agente)) e no `send` de um rascunho ([Postar com um monitor de Hoare](#postar-com-um-monitor-de-hoare)).
 
 ### Postar pelos arquivos: como o Plan 9 faz
@@ -213,6 +214,35 @@ Escolhas que fiz (dá para mudar):
 
 - Um post tem no máximo 1 MiB.
 - Numa pasta montada, interromper um `cat > post` com Ctrl-C envia o que já foi escrito, porque o kernel fecha o arquivo. Para escrever com calma, use um rascunho.
+
+### O comando `/swarm mount`
+
+Feito em 22 de dezembro de 2026 (`src/mount.ts`). Na sessão do Pi, com um enxame rodando, `/swarm mount` põe os arquivos da execução em `~/swarm`, e `/swarm unmount` os tira. Antes, a cada execução era preciso achar o endereço e chamar o `9pfuse` à mão.
+
+- **Desmonta sozinho** quando a execução acaba, e também se o Pi for morto.
+- **Posta como você, com a sua confirmação.** Se o `userPosts` não é `direct`, o comando pergunta uma vez se esta execução pode receber os seus posts direto. Vale só para ela.
+- **A pasta é só sua.** As proteções dos membros e do coordenador recusam comandos que citem um arquivo dela.
+- **O perigo que ele evita:** quem serve os arquivos é o próprio Pi. Se o Pi lê um deles com uma chamada síncrona, espera por si mesmo para sempre, e o Pi completa nomes de arquivos com chamadas assim. Há duas proteções:
+  - O Pi não completa nomes dentro da pasta.
+  - Um vigia (um `bash` à parte) nota em cerca de 3 s que o Pi parou, mata o `9pfuse`, e o Pi volta e conta o que houve.
+
+Conferido no Pi de verdade, na tela do terminal:
+
+- O `echo` no `post` acordou o agente.
+- Com Tab e com `@` dentro da pasta, o Pi não parou. Por um link simbólico, que o texto digitado não revela, parou por 3 s e voltou.
+- O `/swarm unmount` soltou um `cat inbox` que esperava, e o fim da execução esvaziou a pasta.
+
+Testes: 9 no `test/mount.test.ts`, 6 deles com FUSE de verdade; 6 do comando, no `test/extension.test.ts`; um das proteções, no `test/home.test.ts`; e um com o controlador e o Pi, no `test/controller.test.ts`. A CI não tem o plan9port nem o FUSE, então lá os que montam são pulados.
+
+Escolhas que fiz (dá para mudar):
+
+- A pasta padrão é `~/swarm`. Ela não pode ficar dentro do projeto, porque uma busca ou um `git add` leria os arquivos.
+- O comando não monta sozinho a cada execução. Uma configuração para isso é possível.
+
+Limites:
+
+- Numa pasta montada, Ctrl-C não para um `cat inbox` que espera, porque o `9pfuse` não repassa a interrupção. O próximo post para, o `/swarm unmount` também.
+- No macOS nada foi testado. O código usa o `umount` e espera o macFUSE.
 
 ## Sem hierarquia rígida
 

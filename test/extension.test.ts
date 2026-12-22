@@ -1,8 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { CombinedAutocompleteProvider, Editor, type SlashCommand, type TUI } from "@earendil-works/pi-tui";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import {
+	type AutocompleteProvider,
+	CombinedAutocompleteProvider,
+	Editor,
+	type SlashCommand,
+	type TUI,
+} from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { memberCard } from "../src/card.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
@@ -49,6 +55,8 @@ function fakeFactory(
 		refusal?: { refused: string; endTurn?: boolean };
 		/** SWARM.md's wake: coordinator, as the controller renders it; unset, the fake has none. */
 		wake?: string;
+		/** Why the swarm's files cannot be mounted; unset, they can. */
+		noMount?: string;
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -115,6 +123,25 @@ function fakeFactory(
 				log.push(`usage ${u.costUsd}`);
 			},
 			...(seen.wake !== undefined ? { coordinatorWake: () => seen.wake! } : {}),
+			userSocket: join(mkdtempSync(join(tmpdir(), "swarm-run-")), "user"),
+			mounted: undefined,
+			// Lists the folder beside the socket, as mountRun does for the guards.
+			mount: async (folder) => {
+				if (seen.noMount) throw new Error(seen.noMount);
+				log.push(`mount ${folder}`);
+				writeFileSync(join(dirname(swarm.userSocket!), "mounts"), `${folder}\n`);
+				Object.assign(swarm, { mounted: folder });
+			},
+			unmount: async () => {
+				log.push(`unmount ${swarm.mounted}`);
+				rmSync(join(dirname(swarm.userSocket!), "mounts"));
+				Object.assign(swarm, { mounted: undefined });
+			},
+			takesUserPosts: opts.policy.userPosts === "direct",
+			takeUserPosts: () => {
+				log.push("take user posts");
+				Object.assign(swarm, { takesUserPosts: true });
+			},
 		};
 		return swarm;
 	};
@@ -199,6 +226,9 @@ function fakePi() {
 	const status = new Map<string, string | undefined>();
 	const notes: string[] = [];
 	const selects: string[][] = [];
+	const confirms: string[] = [];
+	let confirmAnswer = true;
+	const completions: ((current: AutocompleteProvider) => AutocompleteProvider)[] = [];
 	let selectAnswer = (choices: string[]) => choices[0];
 	// A git repository with a commit, as /swarm needs (see the tests for the cases without one).
 	const cwd = mkdtempSync(join(tmpdir(), "swarm-ext-"));
@@ -230,6 +260,12 @@ function fakePi() {
 				selects.push(choices);
 				return selectAnswer(choices);
 			},
+			confirm: async (title: string, text: string) => {
+				confirms.push(`${title} ${text}`);
+				return confirmAnswer;
+			},
+			addAutocompleteProvider: (wrap: (current: AutocompleteProvider) => AutocompleteProvider) =>
+				completions.push(wrap),
 			custom: async () => undefined as unknown,
 		},
 	};
@@ -272,6 +308,11 @@ function fakePi() {
 		answer: (f: (c: string[]) => string | undefined) => {
 			selectAnswer = f as typeof selectAnswer;
 		},
+		confirms,
+		confirm: (yes: boolean) => {
+			confirmAnswer = yes;
+		},
+		completions,
 		updates,
 		planArgs,
 		/** The plan card's text in swarm_plan's latest partial result. */
@@ -1152,4 +1193,127 @@ describe("swarm workspaces with and without git", () => {
 			expect(f.selects[0]?.includes("Use one shared checkout instead of worktrees")).toBe(!make);
 		});
 	}
+});
+
+describe("/swarm mount", () => {
+	const HOME_SWARM = join(homedir(), "swarm");
+	/** A running swarm, and `/swarm` typed with these arguments. */
+	const running = async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
+		f.log.length = 0;
+		f.notes.length = 0;
+		return { f, swarm };
+	};
+
+	it("mounts ~/swarm, asks once whether the run takes the user's posts, and shows what to type", async () => {
+		const { f, swarm } = await running();
+		await swarm("mount");
+		expect(f.log).toEqual([`mount ${HOME_SWARM}`, "take user posts"]);
+		expect(f.confirms).toEqual([expect.stringMatching(/^Post to the agents yourself\? .*for this run only\.$/)]);
+		// Each command is alone on its line, to copy it whole.
+		expect(f.notes.at(-1)!.split("\n")).toEqual([
+			"The swarm's files are at ~/swarm. To write to an agent, as you:",
+			"  echo 'use only the standard library' > ~/swarm/agents/worker-1/post",
+			"What became of that post:",
+			"  cat ~/swarm/agents/worker-1/post",
+			"The next post for you. It waits for one, and Ctrl-C does not stop it:",
+			"  cat ~/swarm/inbox",
+			"/swarm unmount takes the folder away, and so does the end of the run.",
+		]);
+
+		await swarm("mount ~/elsewhere");
+		expect(f.notes.at(-1)).toBe("The swarm's files are at ~/swarm already. /swarm unmount takes them away.");
+		await swarm("unmount");
+		expect(f.log.at(-1)).toBe(`unmount ${HOME_SWARM}`);
+		expect(f.notes.at(-1)).toBe("The swarm's files are no longer at ~/swarm.");
+		await swarm("unmount");
+		expect(f.notes.at(-1)).toContain("are not mounted");
+		// The run takes the user's posts now, so it does not ask again. A path may have spaces.
+		await swarm("mount '/tmp/my files'");
+		expect(f.log.at(-1)).toBe("mount /tmp/my files");
+		expect(f.confirms).toHaveLength(1);
+		expect(f.notes.at(-1)).toContain("cat '/tmp/my files'/inbox");
+	});
+
+	it("mounts for reading only when the user keeps posting through the coordinator", async () => {
+		const { f, swarm } = await running();
+		f.confirm(false);
+		await swarm("mount ~/my files");
+		expect(f.log).toEqual([`mount ${join(homedir(), "my files")}`]);
+		expect(f.notes.at(-1)).toContain(`The swarm's files are at '${homedir()}/my files', for you to read.`);
+		expect(f.notes.at(-1)).not.toContain("echo");
+		expect(f.notes.at(-1)).toContain("set userPosts to direct");
+	});
+
+	it("says why it cannot, and asks nothing then", async () => {
+		const { f, swarm } = await running();
+		f.seen.noMount = "9pfuse was not found.";
+		await swarm("mount");
+		expect(f.notes.at(-1)).toBe("Could not mount the swarm's files: 9pfuse was not found.");
+		expect(f.confirms).toEqual([]);
+
+		const idle = fakePi();
+		for (const sub of ["mount", "unmount"]) {
+			await idle.commands.get("swarm")!.handler(sub, idle.ctx);
+			expect(idle.notes.at(-1)).toContain("No swarm is running, so there are no files to mount.");
+		}
+	});
+
+	it("takes a goal that starts with the word mount for a goal", async () => {
+		const f = fakePi();
+		await f.commands.get("swarm")!.handler("mount the new disk and move the logs there", f.ctx);
+		expect(f.userMessages.at(-1)).toContain("mount the new disk and move the logs there");
+		expect(f.notes).toEqual([]);
+	});
+
+	it("completes no file names in the mounted folder, where Pi would wait for itself", async () => {
+		const { f, swarm } = await running();
+		await swarm("mount");
+		await swarm("unmount");
+		await swarm("mount");
+		expect(f.completions).toHaveLength(1);
+		const asked: string[] = [];
+		const item = { items: [], prefix: "" };
+		const provider = f.completions[0]!({
+			getSuggestions: async (lines) => {
+				asked.push(lines[0]!);
+				return item;
+			},
+			applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+		});
+		const suggest = (text: string) =>
+			provider.getSuggestions([text], 0, text.length, { signal: new AbortController().signal });
+		const triggers = (text: string) => provider.shouldTriggerFileCompletion!([text], 0, text.length);
+		for (const typed of [
+			"~/swarm/",
+			"look at ~/swarm/agents/wor",
+			"@~/swarm/goal",
+			`"${HOME_SWARM}/dra`,
+			`${HOME_SWARM}/agents/../`,
+		]) {
+			expect(await suggest(typed), typed).toBeNull();
+			expect(triggers(typed), typed).toBe(false);
+		}
+		expect(asked).toEqual([]);
+		for (const typed of ["~/swar", "~/swarm-notes/", "src/in", "the ~/other/swarm/x"]) {
+			expect(await suggest(typed), typed).toBe(item);
+			expect(triggers(typed), typed).toBe(true);
+		}
+		await swarm("unmount");
+		expect(await suggest("~/swarm/")).toBe(item);
+	});
+
+	it("keeps the coordinator's tools out of the mounted folder, without asking the folder itself", async () => {
+		const { f, swarm } = await running();
+		await swarm("mount /tmp/run-files");
+		const call = (toolName: string, input: object) =>
+			f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as { reason?: string } | undefined;
+		const why = /^Refused: \/tmp\/run-files\S* is in the folder where the user reads and posts, as @user/;
+		expect(call("read", { path: "/tmp/run-files/goal" })?.reason).toMatch(why);
+		expect(call("bash", { command: "cat /tmp/run-files/inbox" })?.reason).toMatch(why);
+		expect(call("bash", { command: "echo hi > /tmp/run-files/agents/worker-1/post" })?.reason).toMatch(why);
+		expect(call("bash", { command: "cat /tmp/other" })).toBeUndefined();
+	});
 });
