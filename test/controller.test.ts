@@ -167,6 +167,20 @@ function parked(c: SwarmController, id: string): boolean {
 	return m?.state === "waiting" && m.activity.startsWith("parked") && m.wakes > 0;
 }
 
+/** What the user's shell reads of a run's files: with plan9port's 9p where it is installed. */
+async function shellRead(c: SwarmController, path: string): Promise<string> {
+	const ninep = join(process.env.PLAN9 ?? "/usr/local/plan9", "bin", "9p");
+	const user = `unix!${c.userSocket}`;
+	if (existsSync(ninep))
+		return (await promisify(execFile)(ninep, ["-a", user, "read", path], { timeout: 60_000 })).stdout;
+	const client = await Client.dial(user, { uname: "user" });
+	return client.readText(path).finally(() => client.close());
+}
+
+/** The number of `id`'s task: its first brief's post. */
+const taskOf = (c: SwarmController, id: string) =>
+	c.board.entries.find((e) => e.kind === "brief" && e.to.includes(id))!.seq;
+
 function plan(): SwarmPlan {
 	return {
 		id: "t",
@@ -570,19 +584,6 @@ describe("SwarmController with real Pi children", () => {
 		expect(existsSync(c.userSocket!)).toBe(false);
 	}, 120_000);
 
-	/** What the user's shell reads of a run's files: with plan9port's 9p where it is installed. */
-	async function shellRead(c: SwarmController, path: string): Promise<string> {
-		const ninep = join(process.env.PLAN9 ?? "/usr/local/plan9", "bin", "9p");
-		const user = `unix!${c.userSocket}`;
-		if (existsSync(ninep))
-			return (await promisify(execFile)(ninep, ["-a", user, "read", path], { timeout: 60_000 })).stdout;
-		const client = await Client.dial(user, { uname: "user" });
-		return client.readText(path).finally(() => client.close());
-	}
-	/** The number of `id`'s task: its first brief's post. */
-	const taskOf = (c: SwarmController, id: string) =>
-		c.board.entries.find((e) => e.kind === "brief" && e.to.includes(id))!.seq;
-
 	it("serves each brief as a task, from its post to the commits that deliver it", async () => {
 		const cwd = repo();
 		const c = controller(cwd, { userPosts: "direct" });
@@ -680,21 +681,23 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 120_000);
 
+	/** worker-1 writes its files and says so in a message: it never posts a result. */
+	const writesFiles: typeof hook = (r) => {
+		if (r.member !== "worker-1") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		const steps: Call[] = [
+			{
+				tool: "bash",
+				args: { command: "mkdir -p src __pycache__ && printf 'x = 1\\n' > src/reader.py && touch __pycache__/a" },
+			},
+			{ tool: "post_message", args: { text: "@coordinator src/reader.py is there" } },
+		];
+		return (r.turn === 0 && steps[r.step]) || { tool: "swarm_wait" };
+	};
+
 	it("without git, gives a task its member's files, and ends the open tasks with the run", async () => {
 		const cwd = mkdtempSync(join(tmpdir(), "swarm-norepo-"));
 		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: folderPlan() });
-		// worker-1 writes its files and says so in a message: it never posts a result.
-		hook = (r) => {
-			if (r.member !== "worker-1") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
-			const steps: Call[] = [
-				{
-					tool: "bash",
-					args: { command: "mkdir -p src __pycache__ && printf 'x = 1\\n' > src/reader.py && touch __pycache__/a" },
-				},
-				{ tool: "post_message", args: { text: "@coordinator src/reader.py is there" } },
-			];
-			return (r.turn === 0 && steps[r.step]) || { tool: "swarm_wait" };
-		};
+		hook = writesFiles;
 		try {
 			await c.start();
 			const n = taskOf(c, "worker-1");
@@ -724,6 +727,27 @@ describe("SwarmController with real Pi children", () => {
 			await c.stop();
 		}
 	}, 90_000);
+
+	it("cancels the open tasks of a run finished early for a blocker, whatever they delivered", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "swarm-norepo-"));
+		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: folderPlan() });
+		hook = writesFiles;
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "both parked");
+			const n = taskOf(c, "worker-1");
+			expect(await shellRead(c, `tasks/${n}/artifacts/ndb`)).toContain("file=src/reader.py");
+			const user = await Client.dial(`unix!${c.userSocket}`, { uname: "user" });
+			const events = user.readText(`tasks/${n}/events`);
+			await user.readText("goal");
+			await c.finish("Stopped", "the provider is down");
+			expect(await events).toMatch(/state input-required\nstate canceled\n$/);
+			user.close();
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
 
 	it("lets a member refuse its brief, and holds the finish until the coordinator answers", async () => {
 		const cwd = repo();
@@ -2835,6 +2859,9 @@ describe("turns the model's API cut short, with real Pi children", () => {
 			expect(JSON.stringify(resumed.at(-1)!.messages)).toContain("New posts for you on the swarm board: #");
 			// The two failed turns count as errors; the turn that got through clears the rest.
 			expect(workerView(c)).toMatchObject({ wakes: 3, toolErrors: 2, state: "waiting" });
+			// Its task went on all the while: a turn that waits to resume is not over.
+			const events = await shellRead(c, `tasks/${taskOf(c, "worker-1")}/events`);
+			expect(events.match(/^state .*/gm)).toEqual(["state submitted", "state working", "state completed"]);
 			await until(() => c.idle(), 20_000, "everyone idle");
 		} finally {
 			hook = undefined;
@@ -2861,6 +2888,9 @@ describe("turns the model's API cut short, with real Pi children", () => {
 			expect(notices).toEqual(stopped);
 			await until(() => mentions.some((e) => e.text === stopped[0]), 10_000, "the coordinator told");
 			expect(workerView(c).activity).toBe("API error, not resumed: 401 Invalid API key");
+			expect(await shellRead(c, `tasks/${taskOf(c, "worker-1")}/status`)).toMatch(
+				/ state=input-required .* why="@worker-1's turn ended with no result and no refusal \(API error, not resumed: 401 Invalid API key\): a post that names it wakes it"\n$/,
+			);
 			await sleep(400);
 			// Pi does not retry a 401, and neither does swarmfs; the monitor leaves it alone too.
 			expect(stub.count("worker-1") - from).toBe(1);
