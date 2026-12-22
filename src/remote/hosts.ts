@@ -1,0 +1,127 @@
+// The other computers this user accepts: <Pi's agent folder>/ndb/hosts, which only the user writes.
+// swarmfs reads it, never writes it, and no project, agent, card or DNS answer can add to it. It is
+// ndb, one entry per computer, and an entry of its own for where this one listens, if it does:
+//
+//	listen=tcp!192.168.1.5!5640
+//
+//	sys=lab pubkey=3bf0c63f… addr=tcp!lab.example.org!5640
+//		offer=*
+//
+//	sys=     the name the user gives that computer here
+//	pubkey=  its user's public key: the computer that has that key is the one, wherever it answers
+//	addr=    where to dial it, and more than one if need be; without it, that computer dials this one
+//	offer=   which agents of this host it may use: an id, more than one if need be, or * for every
+//	         agent but the coordinator, which is the user's own session. Without it, none.
+//
+// Other entries, such as `dom=lab.example.org ip=192.168.1.9`, only say what an address means
+// (resolve.ts). Without this file nothing here listens, dials or makes a key.
+import { readFileSync, type Stats, statSync } from "node:fs";
+import { isIP } from "node:net";
+import { join } from "node:path";
+import { isAgentId } from "../a2a.ts";
+import { attrValue, attrValues, type Entry, parseNdb } from "../ndb.ts";
+
+export const HOSTS_FILE = "hosts";
+
+/** The file, in Pi's agent folder. */
+export const hostsPath = (agentDir: string): string => join(agentDir, "ndb", HOSTS_FILE);
+
+/** The longest sys=: an agent's name may end in it (names.ts), within an agent name's 32 characters. */
+export const SYS_MAX = 16;
+
+export interface Host {
+	sys: string;
+	pubkey: string;
+	addrs: string[];
+	offer: string[];
+}
+
+export interface Hosts {
+	/** Where this computer listens; undefined when it does not. */
+	listen?: string;
+	hosts: Host[];
+	/** What is wrong with the file, each for the user to fix. An entry with a problem is not used. */
+	problems: string[];
+	/** Every entry, for what they say of addresses. */
+	entries: Entry[];
+}
+
+/** tcp!<host>!<port>, or undefined when `dial` is something else. */
+function tcp(dial: string): { host: string; port: number } | undefined {
+	const m = /^tcp!([^!\s]+)!(\d{1,5})$/.exec(dial);
+	return m && Number(m[2]) <= 65535 ? { host: m[1]!, port: Number(m[2]) } : undefined;
+}
+
+/** What the text of a hosts file says, for the computer whose user has the key `self`. */
+export function parseHosts(text: string, self?: string): Hosts {
+	const out: Hosts = { hosts: [], problems: [], entries: parseNdb(text) };
+	const bad = (why: string) => out.problems.push(why);
+	if (text && !text.endsWith("\n")) bad("the last line has no line break at its end, so it is not read: add one");
+	for (const e of out.entries) {
+		const listens = attrValues(e, "listen");
+		const pubkey = attrValue(e, "pubkey")?.toLowerCase();
+		const sys = attrValue(e, "sys");
+		if (listens.length) {
+			const at = listens.length === 1 ? tcp(listens[0]!) : undefined;
+			if (pubkey) bad("listen= is for this computer: put it in an entry of its own, with no pubkey=");
+			else if (out.listen || listens.length > 1) bad("listen= is given twice: this computer listens in one place");
+			else if (!at || !isIP(at.host) || ["0.0.0.0", "::", "::0"].includes(at.host))
+				bad(
+					`listen=${listens[0]} must be tcp!<ip>!<port>, with one IP address of this computer: not a name, and not every address`,
+				);
+			else out.listen = listens[0]!;
+			continue;
+		}
+		const who = sys ? `sys=${sys}` : `pubkey=${pubkey}`;
+		if (pubkey === undefined) {
+			if (attrValue(e, "offer") !== undefined || attrValue(e, "addr") !== undefined)
+				bad(`${who} has no pubkey=: its user's /swarm hosts shows it`);
+			continue;
+		}
+		const addrs = attrValues(e, "addr");
+		const offer = attrValues(e, "offer").filter(Boolean);
+		const wrongAddr = addrs.find((a) => !tcp(a) || tcp(a)?.port === 0);
+		const wrongOffer = offer.find((o) => o !== "*" && !isAgentId(o));
+		if (!sys || !isAgentId(sys) || sys.length > SYS_MAX)
+			bad(
+				`the entry of pubkey=${pubkey.slice(0, 8)}… needs sys=, a name for that computer: lowercase letters, digits and inner hyphens, at most ${SYS_MAX}`,
+			);
+		else if (!/^[0-9a-f]{64}$/.test(pubkey)) bad(`${who}: pubkey= must be 64 hex digits`);
+		else if (pubkey === self) bad(`${who} has this computer's own key: each computer needs a key of its own`);
+		else if (out.hosts.some((h) => h.sys === sys)) bad(`${who} is given twice: only the first is used`);
+		else if (out.hosts.some((h) => h.pubkey === pubkey))
+			bad(`${who} has the key of another entry: only the first is used`);
+		else if (wrongAddr !== undefined) bad(`${who}: addr=${wrongAddr} must be tcp!<name or ip>!<port>`);
+		else if (wrongOffer !== undefined) bad(`${who}: offer=${wrongOffer} must be * or an agent's name`);
+		else out.hosts.push({ sys, pubkey, addrs, offer });
+	}
+	return out;
+}
+
+/** Whether `host` may use this host's agent `id`. The coordinator is the user's own session: * does not mean it. */
+export const offers = (host: Pick<Host, "offer">, id: string): boolean =>
+	host.offer.includes(id) || (host.offer.includes("*") && id !== "coordinator");
+
+/**
+ * The hosts file at `path` now, or undefined when there is none. A file that another user could
+ * write is not used at all: whoever writes it says whom this computer trusts.
+ */
+export function readHosts(path: string, self?: string): Hosts | undefined {
+	let st: Stats | undefined;
+	let text: string;
+	try {
+		st = statSync(path, { throwIfNoEntry: false });
+		if (!st) return undefined;
+		text = readFileSync(path, "utf8");
+	} catch (err) {
+		return { hosts: [], problems: [`cannot read it: ${(err as Error).message}`], entries: [] };
+	}
+	const uid = process.getuid?.();
+	if (st.mode & 0o022 || (uid !== undefined && st.uid !== uid && st.uid !== 0))
+		return {
+			hosts: [],
+			problems: ["another user could write it, so nothing in it is used: make it yours alone, chmod go-w"],
+			entries: [],
+		};
+	return parseHosts(text, self);
+}
