@@ -17,7 +17,18 @@ describe("policy", () => {
 			keepGoing: false,
 			resumeDelaysS: [30, 60, 120, 240],
 			modelSilenceS: 240,
+			suggestAgents: 3,
 		});
+	});
+
+	it("takes how many agents may be suggested as an integer ≥ 0, and 0 to turn suggestions off", () => {
+		const warnings: string[] = [];
+		const most = (v: unknown) =>
+			applyPolicy({ ...DEFAULT_POLICY }, { suggestAgents: v }, "x", (m) => warnings.push(m)).suggestAgents;
+		expect([most(0), most(5)]).toEqual([0, 5]);
+		expect(warnings).toEqual([]);
+		for (const bad of [-1, 1.5, "2", true]) expect(most(bad)).toBe(3);
+		expect(warnings).toEqual(Array(4).fill("x: suggestAgents must be an integer ≥ 0 (0 turns suggestions off)"));
 	});
 
 	it("takes resume waits as seconds ≥ 0, and an empty list to turn resuming off", () => {

@@ -28,6 +28,7 @@ import { signerOf } from "./identity.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { agentDir, Registry } from "./registry.ts";
+import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
 
 export { landsAt, toolPath };
@@ -52,8 +53,10 @@ export const ENV = {
 	own: "SWARMFS_OWN_BRANCH",
 	/** The run's team branch. */
 	team: "SWARMFS_TEAM_BRANCH",
-	/** Every member's own branch, space-separated: only its owner may move it. */
+	/** The file that lists every member's own branch, one per line, which grows when an agent joins: only its owner may move it. */
 	branches: "SWARMFS_BRANCHES",
+	/** "1" when the run's agents may suggest new ones to the user. */
+	suggest: "SWARMFS_SUGGEST",
 	/** "1" for a verifier in a git repository: report with each post where its last command ran. */
 	reportHead: "SWARMFS_REPORT_HEAD",
 	/** "1" for a verifier outside git: report with each post its folder before and after its last command. */
@@ -77,6 +80,16 @@ function readTools(): SwarmPrompts["tools"] {
 		return JSON.parse(readFileSync(file, "utf8"));
 	} catch {
 		return {};
+	}
+}
+
+/** The members' own branches now; undefined when the list cannot be read, and then every branch of the run is someone's. */
+function readBranches(): string[] | undefined {
+	const file = process.env[ENV.branches];
+	try {
+		return file ? readFileSync(file, "utf8").split("\n").filter(Boolean) : undefined;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -189,18 +202,23 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no
 	// CLAUDE.md. Its soul and memory come after them, each in a section of its own.
 	// The member's contacts (contacts.ts): when it starts work, its process adds the run's other
-	// authors, and keeps the list as it was before, so whois can say whom it has worked with.
+	// authors, and keeps the list as it was before, so whois can say whom it has worked with. An agent
+	// may join the run later, so it looks for one it has not met each time it is woken.
 	const runId = process.env[ENV.run] || addr;
-	let met: Promise<Contact[]> | undefined;
-	const meet = (): Promise<Contact[]> => {
-		met ??= board
-			.people()
-			.then((people) => meetTeam(member, runId, people))
-			.catch(() => {
-				met = undefined;
-				return loadContacts(member);
-			});
-		return met;
+	let before: Contact[] | undefined;
+	let met = 0;
+	const meet = async (): Promise<Contact[]> => {
+		try {
+			const people = await board.people();
+			if (people.size > met) {
+				const known = meetTeam(member, runId, people);
+				before ??= known;
+				met = people.size;
+			}
+		} catch {
+			// It looks again the next time.
+		}
+		return before ?? loadContacts(member);
 	};
 	pi.on("before_agent_start", (event) => {
 		void meet();
@@ -231,7 +249,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				refs: env[ENV.refs] || undefined,
 				own: env[ENV.own] || undefined,
 				team: env[ENV.team] || undefined,
-				branches: env[ENV.branches]?.split(" ").filter(Boolean),
+				branches: readBranches(),
 				home,
 				others,
 			});
@@ -327,13 +345,13 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
 		async execute(_id, params) {
 			const name = params.name.trim().replace(/^@/, "");
-			const before = await meet();
+			const contacts = await meet();
 			const here = await board.contact(name);
 			const pubkey = here ? (await board.people()).get(name) : undefined;
 			const answer = whoisText(
 				name,
 				here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
-				before,
+				contacts,
 				here ? [] : hostCards(name),
 			);
 			return { content: text(answer), details: {} };
@@ -350,6 +368,20 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			return { content: text(`Kept in your memory.md: ${remember(member, params.note)}`), details: {} };
 		},
 	});
+
+	if (process.env[ENV.suggest] === "1")
+		pi.registerTool({
+			name: "suggest_agent",
+			label: "Suggest an agent",
+			description: SUGGEST.description,
+			promptSnippet: SUGGEST.snippet,
+			promptGuidelines: [...SUGGEST.guidelines],
+			parameters: SUGGEST_PARAMETERS,
+			async execute(_id, params) {
+				await board.suggest(suggestionText(params));
+				return { content: text(suggestedText(params.id)), details: {} };
+			},
+		});
 
 	pi.registerTool({
 		name: "read_board",

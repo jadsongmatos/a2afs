@@ -3575,6 +3575,93 @@ describe("turns cut short, with real Pi children", () => {
 		}
 	}, 90_000);
 
+	const HELPER = { role: "worker" as const, why: "", brief: "Write HELP.md, then tell @verifier." };
+
+	it("starts an agent that joined the run again too, in the same session, and its turn goes on", async () => {
+		const cwd = repo();
+		hook = (r) => {
+			if (r.member !== "helper") return { tool: "swarm_wait" };
+			if (r.turn === 0) return r.step === 0 ? { tool: "read_board" } : { tool: "bash", args: { command: "sleep 3" } };
+			if (r.step === 0) return { tool: "post_message", args: { text: "HELP.md done, @verifier", kind: "result" } };
+			return { tool: "swarm_wait" };
+		};
+		const c = controller(cwd, { resumeDelaysS: [0.1] }, [], undefined, undefined, {
+			onSuggestion: async () => ({ add: true }),
+			finishGraceMs: 0,
+		});
+		const view = () => c.snapshot().members.find((m) => m.id === "helper")!;
+		try {
+			await c.start();
+			await until(() => c.idle(), 30_000, "the others parked");
+			await c.suggestions.add({ id: "helper", ...HELPER });
+			await until(() => view().activity.startsWith("bash"), 30_000, "the newcomer's command");
+			const first = pi(c, "helper");
+			first.kill("SIGKILL");
+			await until(() => view().state === "killed", 10_000, "the end noticed");
+			expect((await c.finishCheck(0)).join("\n")).toContain("@helper is still working (its process ended (SIGKILL)");
+			await until(() => c.board.entries.some((e) => e.from === "helper"), 30_000, "the newcomer's post");
+			await until(() => parked(c, "helper") && c.idle(), 20_000, "everyone parked");
+			expect(clockless(system(c, /^helper's process ended/))).toEqual([
+				"helper's process ended (SIGKILL). swarmfs starts it again in 100 ms, at hh:mm:ss (start 1 of 1).",
+			]);
+			expect(pi(c, "helper").pid).not.toBe(first.pid);
+			expect(readdirSync(join(c.runDir, "sessions", "helper"))).toHaveLength(1);
+			// It knows its brief, and the team, as before.
+			const resumed = stub.requests.filter((r) => r.member === "helper").find((r) => r.turn === 1)!;
+			expect(JSON.stringify(resumed.messages)).toContain(HELPER.brief);
+			expect(resumed.system).toContain("@worker-1 (worker), @verifier (verifier)");
+			expect(view()).toMatchObject({ wakes: 2, state: "waiting" });
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("does not start again an agent whose process ended while it was joining: it did not join", async () => {
+		const cwd = repo();
+		hook = () => ({ tool: "swarm_wait" });
+		const broken = join(cwd, "broken-pi.mjs");
+		writeFileSync(broken, "console.error('Error: out of luck');\nsetTimeout(() => process.exit(7), 200);\n");
+		const starts: string[] = [];
+		const notices: string[] = [];
+		const c = controller(cwd, { resumeDelaysS: [0.05, 0.05] }, [], undefined, undefined, {
+			onSuggestion: async () => ({ add: true }),
+			onNotice: (t) => notices.push(t),
+			finishGraceMs: 0,
+			pi: (m) => {
+				starts.push(m.id);
+				return { command: process.execPath, args: [m.id === "luckless" ? broken : CLI] };
+			},
+		});
+		try {
+			await c.start();
+			await until(() => c.idle(), 30_000, "the others parked");
+			const joining = c.suggestions.add({ id: "luckless", ...HELPER });
+			await until(() => starts.includes("luckless"), 10_000, "its process");
+			// The coordinator wants to finish, and is told to wait for it.
+			c.setCoordinatorBusy(true);
+			expect(await c.finish("Done")).toMatchObject({
+				refused: expect.stringContaining("@luckless is still working (it is joining the run)."),
+			});
+			c.setCoordinatorBusy(false);
+			await joining;
+			expect(notices).toEqual(["luckless could not join the run: pi exited (7): Error: out of luck"]);
+			// Nothing of it waits for a time, a turn or an answer, so the coordinator is told at once.
+			expect((c as unknown as { failures: Map<string, unknown> }).failures.size).toBe(0);
+			await until(() => system(c, /^Every member has ended its turn/).length > 0, 10_000, "the coordinator told");
+			await until(() => c.idle(), 10_000, "the run idle");
+			await sleep(500);
+			expect(starts.filter((id) => id === "luckless")).toHaveLength(1);
+			expect(system(c, /process ended|is stopped/)).toEqual([]);
+			expect(c.board.roster).not.toContain("luckless");
+			expect(c.snapshot().members.map((m) => m.id)).not.toContain("luckless");
+			expect((await c.finishCheck(0)).join("\n")).not.toContain("luckless");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
 	it("does not wait for the turn of a member that was stopped before it started", async () => {
 		const cwd = repo();
 		let go: () => void = () => {};

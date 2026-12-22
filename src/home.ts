@@ -7,11 +7,20 @@
 //
 // Only the agent reads and changes them, and no tool reads its key, the agent's own included. Its
 // own process loads them when it starts; the controller only makes the folder and the key, once the
-// user has started a plan that names the agent; and the guards refuse other agents' tool calls that
-// name them. The user and the system have a folder with a key too (agents/user, agents/system),
-// and the monitor (agents/monitor). The agents run as the same user, so this is a guardrail
-// against model mistakes, not a sandbox.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// user has started a plan that names the agent, or said yes to it for a run that is going; and the
+// guards refuse other agents' tool calls that name them. The user and the system have a folder with
+// a key too (agents/user, agents/system), and the monitor (agents/monitor). The agents run as the
+// same user, so this is a guardrail against model mistakes, not a sandbox.
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { foldersOf } from "./mount.ts";
@@ -52,6 +61,18 @@ export function makeHome(id: MemberId, env: NodeJS.ProcessEnv = process.env): st
 	const memory = join(home, MEMORY_FILE);
 	if (!existsSync(memory)) writeFileSync(memory, "", { mode: 0o600, flag: "wx" });
 	return home;
+}
+
+/**
+ * Take away the folder just made for an agent that did not come to be after all: an empty memory.md and
+ * its key. A folder with anything more in it is an agent's own, and stays.
+ */
+export function unmakeHome(id: MemberId, env: NodeJS.ProcessEnv = process.env): void {
+	const home = homeOf(id, env);
+	const made: readonly string[] = [MEMORY_FILE, KEY_FILE, PUBKEY_FILE];
+	if (!existsSync(home) || readdirSync(home).some((f) => !made.includes(f))) return;
+	if (statSync(join(home, MEMORY_FILE), { throwIfNoEntry: false })?.size) return;
+	rmSync(home, { recursive: true });
 }
 
 /** The role's default soul. */

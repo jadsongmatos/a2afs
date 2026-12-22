@@ -4,7 +4,7 @@ import type { MemberId } from "../types.ts";
 
 const FENCED = /```[\s\S]*?(```|$)/g;
 const INLINE = /`[^`\n]*`/g;
-const MENTION = /(^|[^\w@./-])@([a-z][\w-]*)/gi;
+const MENTION = /(^|[^\w@./-])@([a-z0-9][\w-]*)/gi;
 
 /** Roster members mentioned in `text`, in order of first mention, without duplicates. */
 export function parseMentions(text: string, roster: readonly MemberId[]): MemberId[] {

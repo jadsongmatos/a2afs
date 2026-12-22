@@ -71,6 +71,39 @@ describe("LocalBoard", () => {
 		expect(board.unreadFor("coordinator")).toEqual([1, 3]);
 	});
 
+	it("wakes exactly those a post of the run's own says, whoever its text mentions", () => {
+		const board = new LocalBoard(tmp(), [...ROSTER], () => 0, { wake: ["channel"] });
+		const brief = board.postSync("coordinator", {
+			to: ["worker-1"],
+			wake: ["worker-1"],
+			text: "then @verifier checks",
+		});
+		expect([brief.to, brief.wake]).toEqual([["worker-1", "verifier"], ["worker-1"]]);
+		expect([board.unreadFor("worker-1"), board.unreadFor("verifier"), board.unreadFor("worker-2")]).toEqual([
+			[1],
+			[],
+			[],
+		]);
+		const notice = board.postSync("system", { wake: [], text: "for @worker-2's next read" });
+		expect(board.unreadFor("worker-2")).toEqual([]);
+		expect(parseEntry(entryText(notice))).toMatchObject({ to: ["worker-2"], wake: [] });
+	});
+
+	it("takes a member that joins later, from the next post on", () => {
+		const board = new LocalBoard(tmp(), [...ROSTER, "monitor"]);
+		board.postSync("worker-1", { text: "ask @docs about it" });
+		expect(() => board.postSync("worker-1", { to: ["docs"], text: "hello" })).toThrow("Unknown member @docs");
+		board.join("docs", board.last);
+		expect(board.roster).toEqual([...ROSTER, "docs", "monitor"]);
+		// What was said before it joined is no mention of it.
+		expect(board.unreadFor("docs")).toEqual([]);
+		expect(board.postSync("worker-1", { text: "@docs, please write it down" }).to).toEqual(["docs"]);
+		expect(board.unreadFor("docs")).toEqual([2]);
+		// Joining twice changes nothing.
+		board.join("docs");
+		expect([board.roster.length, board.cursors.get("docs")]).toEqual([6, 1]);
+	});
+
 	it("tracks read cursors and unread mentions", () => {
 		const board = new LocalBoard(tmp(), ROSTER);
 		board.postSync("coordinator", { to: ["worker-1"], text: "one" });

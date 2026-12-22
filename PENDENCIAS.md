@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 483 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 535 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -316,6 +316,7 @@ Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/a
   - Também são recusadas as sessões dos colegas, porque o Pi guarda nelas o prompt de sistema, com o SOUL.md e o memory.md. Para os membros, também as sessões do Pi, onde está a do coordenador.
   - O coordenador segue a mesma regra enquanto uma execução roda.
 - **Agente novo só com a sua confirmação**: um id sem pasta é um agente novo. O coordenador pode sugerir agentes novos no plano, e a opção Start diz quais o plano cria. As pastas só são feitas depois que você escolhe Start.
+- **Agente novo no meio de uma execução**, feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal: qualquer agente, também o coordenador, pode sugerir um com a ferramenta `suggest_agent`. O Pi pergunta a você na hora, com o motivo e o pedido inteiro, e nada dele existe antes do seu sim. Se você diz não, quem sugeriu fica sabendo. Você também pode criar um com `/swarm add-agent`. Ver [docs/swarm-md.md](docs/swarm-md.md#new-agents-while-a-run-goes).
 
 Escolhas pequenas de implementação, que dá para mudar:
 
@@ -325,11 +326,15 @@ Escolhas pequenas de implementação, que dá para mudar:
 - O agente pode escrever na própria pasta, também pelo bash, então pode mudar o próprio SOUL.md.
 - O SOUL.md e o memory.md do coordenador entram no prompt da sua sessão só enquanto uma execução roda, e o `remember` dele só fica ativo nesse tempo.
 - O monitor não é um agente e não tem pasta.
+- Os agentes de uma execução podem sugerir 3 agentes novos, um de cada vez (`suggestAgents`; com 0, nenhum). `/swarm suggestions off` para isso na hora.
+- A pergunta começa em "Decide later", para uma tecla solta não criar um agente. Ela não abre por cima do quadro nem enquanto você digita.
+- Para terminar, todos os verificadores que estão rodando precisam aprovar. Antes, só contava o primeiro do plano.
+- Uma execução sem nenhum membro rodando espera a sua resposta a uma sugestão aberta, em vez de acabar sozinha.
 
 Limites:
 
 - É uma proteção contra erros do modelo, não um isolamento: todos os agentes rodam com o seu usuário Unix. Um comando que procura numa pasta acima (`grep -r ~/.pi`) e um script que o bash roda não são verificados.
-- Ainda não dá para criar um agente no meio de uma execução.
+- Um agente que entra no meio de uma execução não pode ser de outro computador, e isso ainda não foi testado com um modelo de verdade.
 
 ## Quedas da API do modelo
 

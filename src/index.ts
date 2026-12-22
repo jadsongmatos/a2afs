@@ -22,6 +22,7 @@ import { type ControllerOptions, SwarmController } from "./controller/controller
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import { shortError } from "./controller/resume.ts";
 import { SilenceWatch } from "./controller/silence.ts";
+import type { Suggestions } from "./controller/suggestions.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { othersRefusal, parseBash } from "./guard.ts";
 import {
@@ -50,6 +51,7 @@ import {
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
+import { type AgentAsk, type Decision, SUGGEST, SUGGEST_PARAMETERS, suggestedText } from "./suggestion.ts";
 import {
 	addUsage,
 	type BoardEntry,
@@ -67,11 +69,14 @@ import { BoardView } from "./ui/board.ts";
 import { clip, defaultClock, type RenderKit } from "./ui/format.ts";
 import { plainKit } from "./ui/plain.ts";
 import { planLines, startChoices, toggleWorkspaces } from "./ui/plan.ts";
+import { ADD_USAGE, addArgs, askLater, askUser, suggestionsText } from "./ui/suggest.ts";
 import { statusText, trayLines } from "./ui/tray.ts";
 import { TriageView } from "./ui/triage.ts";
 
 const WIDGET = "swarm-tray";
 const STATUS = "swarm";
+/** The footer's reminder of a suggested agent that waits for the user's answer. */
+const SUGGESTED = "swarm-suggested";
 const COORDINATOR_TOOLS = ["post_message", "read_board", "swarm_finish", "remember", "whois"];
 /** Pi's tools that take a file or folder in `path`. */
 const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
@@ -84,6 +89,8 @@ export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "unmount", description: "Take the mounted folder away" },
 	{ name: "triage", description: "Open stall triage (alt+t)" },
 	{ name: "stop", description: "Stop the swarm, or one member: /swarm stop @worker-1" },
+	{ name: "add-agent", description: "Add an agent to the run: /swarm add-agent <id> <worker|verifier> <brief>" },
+	{ name: "suggestions", description: "Answer a suggested agent, or take none: /swarm suggestions [on|off]" },
 	{ name: "plan", description: "Start a saved plan for approval: /swarm plan <file.json>" },
 	{ name: "demo", description: `Load a fixture scene: ${SCENES.join(", ")}` },
 ];
@@ -146,6 +153,8 @@ export interface LiveSwarm extends SwarmSource {
 	/** Where they are mounted, while they are. */
 	readonly mounted?: string;
 	unmount?(): Promise<void>;
+	/** New agents for this run, suggested by its agents or asked for by the user. */
+	readonly suggestions?: Suggestions;
 	/** Whether the user posts in this run without the coordinator; takeUserPosts lets them from now on. */
 	readonly takesUserPosts?: boolean;
 	takeUserPosts?(): void;
@@ -196,7 +205,15 @@ export interface LiveSwarm extends SwarmSource {
 export type SwarmFactory = (
 	opts: Pick<
 		ControllerOptions,
-		"cwd" | "plan" | "policy" | "onCoordinatorMention" | "onAlert" | "onUserPost" | "onNotice" | "coordinatorUsage"
+		| "cwd"
+		| "plan"
+		| "policy"
+		| "onCoordinatorMention"
+		| "onAlert"
+		| "onUserPost"
+		| "onNotice"
+		| "onSuggestion"
+		| "coordinatorUsage"
 	>,
 ) => LiveSwarm;
 
@@ -385,6 +402,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		let completionKeptOut = false;
 		// Waits for members' posts in the coordinator's current turn (see COORDINATOR_WAITS_PER_TURN).
 		let waits = 0;
+		// Why its last suggest_agent in this turn was refused.
+		let refusedSuggestion: string | undefined;
+		// The board's screen, while it is open.
+		let board: Promise<void> | undefined;
 		// The pages read_board returned in this turn, by position asked for (after, limit), with the last
 		// post each held: the same position again with no newer post is a poll, not progress.
 		const pagesThisTurn = new Map<string, number>();
@@ -419,6 +440,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const refresh = () => {
 			const ctx = uiCtx;
 			if (!ctx?.hasUI) return;
+			const asked = running()?.suggestions?.waiting?.member.id;
+			ctx.ui.setStatus(SUGGESTED, asked && ctx.ui.theme.fg("warning", `new agent @${asked}? /swarm suggestions`));
 			const snap = active();
 			if (!snap || snap.phase === "stopped" || snap.phase === "done") {
 				ctx.ui.setWidget(WIDGET, undefined);
@@ -567,6 +590,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			turnEnd = undefined;
 			repliesSinceTurnEnd = 0;
 			waits = 0;
+			refusedSuggestion = undefined;
 			pagesThisTurn.clear();
 			turnUsage = ZERO_USAGE;
 			turnBase = sessionUsage(ctx.sessionManager.getEntries());
@@ -779,6 +803,20 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			void stall;
 		};
 
+		/** Ask the user about a new agent for the run. An agent's suggestion opens this by itself. */
+		const onSuggestion = async (ask: AgentAsk, signal: AbortSignal): Promise<Decision | undefined> => {
+			// The board covers the screen: a question behind it would take its keys unseen.
+			while (board) await board;
+			const ui = uiCtx?.ui;
+			if (!ui || signal.aborted) return undefined;
+			// Nor does it take the keys of what the user is typing.
+			if (ask.by && ui.getEditorText().trim()) {
+				ui.notify(askLater(ask), "info");
+				return undefined;
+			}
+			return askUser(ui, ask, signal);
+		};
+
 		/** The plan with absolute paths into the repository rewritten as repo-relative ones. */
 		const repoRelative = async (plan: SwarmPlan, ctx: ExtensionContext): Promise<SwarmPlan> => {
 			const r = relativeBriefs(plan, (await repoRoot(ctx.cwd)) ?? ctx.cwd);
@@ -811,6 +849,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				onAlert,
 				onUserPost,
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
+				...(ctx.hasUI ? { onSuggestion } : {}),
 				coordinatorUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1),
 			});
 			fixture.clear();
@@ -827,7 +866,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				coordinatorSelf = undefined;
 			}
 			startedCards.add(cardId);
-			pi.setActiveTools([...new Set([...pi.getActiveTools(), ...COORDINATOR_TOOLS])]);
+			const suggest = swarm.suggestions?.on ? ["suggest_agent"] : [];
+			pi.setActiveTools([...new Set([...pi.getActiveTools(), ...COORDINATOR_TOOLS, ...suggest])]);
 			trayHidden = false;
 			if (ctx.hasUI) showTray(ctx);
 			refresh();
@@ -1035,6 +1075,33 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 
 		pi.registerTool({
+			name: "suggest_agent",
+			label: "Suggest an agent",
+			description: SUGGEST.description,
+			promptSnippet: SUGGEST.snippet,
+			promptGuidelines: [...SUGGEST.guidelines],
+			defaultActive: false,
+			parameters: SUGGEST_PARAMETERS,
+			executionMode: "sequential",
+			async execute(_id, params) {
+				const { suggestions } = needLive();
+				if (!suggestions) throw new Error("This run takes no new agents.");
+				try {
+					suggestions.suggest("coordinator", params);
+				} catch (err) {
+					const why = `Refused: ${(err as Error).message}.`;
+					const again = why === refusedSuggestion;
+					refusedSuggestion = why;
+					if (!again) throw new Error(why);
+					// The same answer twice in one turn: a third try would not change it.
+					turnEnd ??= why;
+					return { content: text(`${why} Your turn ends here.`), details: {}, isError: true, terminate: true };
+				}
+				return { content: text(suggestedText(params.id)), details: {} };
+			},
+		});
+
+		pi.registerTool({
 			name: "read_board",
 			label: "Read board",
 			description: "Read swarm board posts after a post number (default: after your last read).",
@@ -1114,7 +1181,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			invalidate() {},
 		}));
 
-		const openBoard = async (ctx: ExtensionContext) => {
+		const openBoard = (ctx: ExtensionContext): Promise<void> => {
+			const open = boardScreen(ctx).finally(() => {
+				if (board === open) board = undefined;
+			});
+			board = open;
+			return open;
+		};
+		const boardScreen = async (ctx: ExtensionContext) => {
 			const snap = requireSwarm(ctx);
 			if (!snap) return;
 			const view = new BoardView(snap, live?.takesUserPosts ? { ...policy, userPosts: "direct" } : policy);
@@ -1350,6 +1424,39 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			ctx.ui.notify(`The swarm's files are no longer at ${shellPath(folder)}.`, "info");
 		};
 
+		/** The running swarm's new agents, or undefined once the user is told that there is none. */
+		const joinable = (ctx: ExtensionContext): Suggestions | undefined => {
+			const s = running()?.suggestions;
+			if (!s)
+				ctx.ui.notify(
+					"No swarm is running, so there is none to add an agent to. Start one with /swarm <goal>.",
+					"info",
+				);
+			return s;
+		};
+
+		/** /swarm add-agent: the user's own request, with the same question and start as an agent's suggestion. */
+		const addAgent = async (rest: string, ctx: ExtensionContext) => {
+			const suggestions = joinable(ctx);
+			if (!suggestions) return;
+			const asked = addArgs(rest);
+			if (!asked) return ctx.ui.notify(ADD_USAGE, "info");
+			try {
+				await suggestions.add(asked);
+			} catch (err) {
+				ctx.ui.notify(`Could not add @${asked.id}: ${(err as Error).message}`, "warning");
+			}
+		};
+
+		/** /swarm suggestions: the one that waits for an answer; `on` and `off` say whether the agents may make any. */
+		const showSuggestions = async (arg: string, ctx: ExtensionContext) => {
+			const suggestions = joinable(ctx);
+			if (!suggestions) return;
+			if (arg) suggestions.set(arg === "on");
+			else if (await suggestions.review()) return;
+			ctx.ui.notify(suggestionsText(suggestions), "info");
+		};
+
 		const loadScene = async (scene: Scene, ctx: ExtensionContext) => {
 			if (running()) {
 				ctx.ui.notify("A swarm is running; stop it before loading a demo scene.", "warning");
@@ -1476,7 +1583,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · agents · mount [folder] · triage · stop [@member] · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · agents · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1500,7 +1607,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					case "":
 						if (active()) return showStatus(ctx);
 						ctx.ui.notify(
-							"Usage: /swarm <goal> · board · status · agents · mount [folder] · unmount · triage · stop [@member] · demo <scene>",
+							"Usage: /swarm <goal> · board · status · agents · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
 							"info",
 						);
 						return;
@@ -1521,6 +1628,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return openTriage(ctx);
 					case "stop":
 						return stop(rest, ctx);
+					case "add-agent":
+						return addAgent(args.trim().slice(sub.length).trim(), ctx);
+					case "suggestions":
+						return /^(on|off)?$/.test(rest) ? showSuggestions(rest, ctx) : plan(args.trim(), ctx);
 					case "plan":
 						if (!rest) {
 							ctx.ui.notify(

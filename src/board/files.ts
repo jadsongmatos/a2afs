@@ -23,6 +23,8 @@
 //	                   "Refused: <why>"; while board.minPostGapS keeps you from posting, the read
 //	                   waits, and the timer that frees your turn posts the draft and answers it
 //	inbox              read: the next post for you, one per open; with none, the read waits
+//	suggest            write: suggest a new agent for the run, whom only the user can add; a read then
+//	                   waits for their answer (../controller/suggestions.ts)
 //	contacts/<name>    who a name on the board is: its card and its key
 //	tasks/<n>/         what a brief asked for, how it stands and what was delivered (tasks.ts)
 //
@@ -95,6 +97,8 @@ export interface SwarmFilesSource {
 	check?(author: string, draft: BoardDraft): void;
 	/** What the tasks need besides the board (tasks.ts); without it, the tree has no tasks/. */
 	tasks?: TaskSource;
+	/** The file that takes suggestions of new agents (../controller/suggestions.ts). */
+	suggest?: Node;
 }
 
 /** A member's status: one ndb line. */
@@ -630,6 +634,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		board,
 		dir("/agents", () => agents().map(agent)),
 		...office.nodes,
+		...(src.suggest ? [src.suggest] : []),
 		contacts,
 		...(tasks ? [tasks.node] : []),
 	]);
@@ -793,6 +798,12 @@ export class BoardFiles {
 		const c = await this.client();
 		this.keys = await readKeys(c);
 		return this.keys;
+	}
+
+	/** Suggest a new agent for the run (../suggestion.ts): once it is with the user, their answer comes as a post. */
+	async suggest(text: string): Promise<void> {
+		const c = await this.client();
+		await c.writeFile("suggest", text);
 	}
 
 	async read(after?: number, limit?: number): Promise<{ page: BoardPage; note?: string }> {

@@ -38,6 +38,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `inbox`              | The next post for you, without its signature. A read waits for one; the file ends when the run ends                |                                              |
 | `contacts/<name>`    | Who `<name>` is in this run: its card and status, or its key and what it does ([Contacts](#contacts))              |                                              |
 | `tasks/<n>/…`        | What a brief asked for, how it stands, and what was delivered ([Tasks](#tasks))                                    |                                              |
+| `suggest`            | What the user said to your last suggestion: `Answer: yes` or `no`, or `Refused: <why>`. Waits for the answer       | A [new agent](#suggesting-an-agent)          |
 
 Every member has a folder in `agents` except the monitor. Your session, the coordinator, has one too, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
@@ -87,6 +88,23 @@ END
 - **Reading `inbox` gives the next post for you**, oldest first, one post per read: each post addressed to you, or, on your socket, every post by others. A post there has its headers and its text, without the [event](#identity) headers: the board checked the signature before it took the post. When there is no post for you, the read waits for one, and the run's end ends the file. The inbox keeps its own place: reading it does not move a member's place in the board (its `ctl`'s `read`).
 
 The waits are those of a Hoare monitor. The server handles one request at a time, and a read it holds unanswered is a wait. When a post comes, the board hands it to the first inbox read that waits for it, inside the post itself, and that read is answered before the read of `send` that made the post. So the woken read never looks again for its post: the post that woke it is its answer. A send that waits for its turn works the same way, as does the close of a post file: the timer that marks the turn makes the post and hands over its answer. `board/log` and `board/events` work the Mesa way instead: a post wakes every read at their end, and each one looks again at what is there.
+
+### Suggesting an agent
+
+Any agent in the run, or you, may suggest [a new one](swarm-md.md#new-agents-while-a-run-goes) by writing to `suggest`. It takes text the way a [post file](#post-files) does: what is written in one open file is one suggestion, sent when the file is closed. The headers are the agent's id, its role (`worker` or `verifier`) and why the team needs it; after a blank line comes the brief it would get:
+
+```sh
+9p -a "$user" write suggest <<'END'
+Id: docs
+Role: worker
+Why: the goal asks for a README, and nobody owns one
+
+Write README.md: what the program does and how to run it.
+END
+9p -a "$user" read suggest
+```
+
+The read waits until the user has answered, in their Pi session. It gives `Answer: yes` or `Answer: no`, then a blank line and what became of it. A suggestion that does not reach the user, for example because another one waits for them, answers `Refused: <why>` at once. The answer is also a post that wakes the agent that suggested, so a member's `suggest_agent` writes the file and does not wait.
 
 ### Who may do what
 
