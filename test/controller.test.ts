@@ -613,7 +613,8 @@ describe("SwarmController with real Pi children", () => {
 
 	it("serves each brief as a task, from its post to the commits that deliver it", async () => {
 		const cwd = repo();
-		const c = controller(cwd, { userPosts: "direct" });
+		// With no waits, swarmfs does not start a process that ended again.
+		const c = controller(cwd, { userPosts: "direct", resumeDelaysS: [] });
 		let dies = false;
 		let second: number | undefined;
 		// worker-1 asks before it works; answered, it lands a commit and reports it.
@@ -689,7 +690,7 @@ describe("SwarmController with real Pi children", () => {
 				artifacts: [{ artifactId: sha, name: "Add reader.py", parts: [{}, { filename: "reader.py" }] }],
 			});
 
-			// The verifier's: canceled when the user stops it, taken up by its replacement, failed when that dies.
+			// The verifier's: canceled when the user stops it, taken up by its replacement, failed when that ends too.
 			const v = taskOf(c, "verifier");
 			const stopped = shellRead(c, `tasks/${v}/wait`);
 			await c.stopMember("verifier");
@@ -699,9 +700,9 @@ describe("SwarmController with real Pi children", () => {
 			expect(await shellRead(c, `tasks/${v}/status`)).toContain(" state=input-required ");
 			dies = true;
 			c.post({ text: "@verifier check reader.py" });
-			await until(() => c.snapshot().members.find((m) => m.id === "verifier")?.state === "killed", 30_000, "its death");
+			await until(() => c.snapshot().members.find((m) => m.id === "verifier")?.state === "stopped", 30_000, "its end");
 			expect(await shellRead(c, `tasks/${v}/status`)).toMatch(
-				/ state=failed .* why="@verifier's process ended by itself: exited /,
+				/ state=failed .* why="@verifier's process ended \(SIGKILL\), not started again: /,
 			);
 			// The coordinator's word to it is about its latest task.
 			const last = "state canceled\nstate working\nstate input-required\n";
@@ -3403,6 +3404,8 @@ describe("turns cut short, with real Pi children", () => {
 			expect(context).toContain("Build reader.py");
 			// Four replies in all, two in each process, each counted once.
 			expect(workerView(c)).toMatchObject({ wakes: 2, state: "waiting" });
+			// Its task went on all the while.
+			expect(await statesOf(c, "worker-1")).toEqual(["submitted", "working", "completed"]);
 			await until(() => workerView(c).usage.output === 400, 5000, "the usage of both processes");
 			await until(() => c.idle(), 20_000, "everyone idle");
 			expect(mentions).toEqual([]);
@@ -3459,6 +3462,9 @@ describe("turns cut short, with real Pi children", () => {
 			expect(workerView(c)).toMatchObject({ state: "waiting", wakes: 1 });
 			await sleep(300);
 			expect(stub.count("worker-1")).toBe(n);
+			// Its task waits for an answer as before: no turn is on its way.
+			const states = ["submitted", "working", "input-required"];
+			expect(await statesOf(c, "worker-1")).toEqual(states);
 			// Posts that come while it is away wait for it: the run has not come to a stop.
 			const settled = () => (c as unknown as { settled(): boolean }).settled();
 			pi(c).kill("SIGKILL");
@@ -3466,8 +3472,12 @@ describe("turns cut short, with real Pi children", () => {
 			expect(settled()).toBe(true);
 			c.post({ text: "@worker-1 one more thing: add a docstring" });
 			expect(settled()).toBe(false);
+			// With a post to read, a turn is on its way before its process is back.
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working"]);
+			expect(workerView(c)).toMatchObject({ state: "killed", wakes: 1 });
 			// It starts and is woken like before, with all it knew.
 			await until(() => workerView(c).wakes === 2 && parked(c, "worker-1"), 20_000, "worker-1 parked again");
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working", "input-required"]);
 			const last = stub.requests.filter((r) => r.member === "worker-1").at(-1)!;
 			expect(last.turn).toBe(1);
 			expect(last.lastUser).not.toContain("process ended");
@@ -3492,6 +3502,9 @@ describe("turns cut short, with real Pi children", () => {
 		try {
 			await c.start();
 			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "everyone parked");
+			const task = `tasks/${taskOf(c, "worker-1")}`;
+			const next = shellRead(c, `${task}/wait`);
+			await sleep(300);
 			breaks = true;
 			pi(c).kill("SIGKILL");
 			await until(() => workerView(c).state === "stopped", 20_000, "worker-1 stopped");
@@ -3506,17 +3519,26 @@ describe("turns cut short, with real Pi children", () => {
 			]);
 			await until(() => mentions.some((e) => e.text === stopped[0]), 10_000, "the coordinator told");
 			expect(workerView(c).activity).toBe(`${why}, not started again`);
+			// Its task fails now, and not each time its process ended before.
+			expect(await next).toBe("failed\n");
+			const states = ["submitted", "working", "input-required", "failed"];
+			expect(await statesOf(c, "worker-1")).toEqual(states);
+			expect(await shellRead(c, `${task}/status`)).toContain(
+				` why="@worker-1's ${why}, not started again: a post that names it gives it one more try"`,
+			);
 			await until(() => c.idle(), 10_000, "everyone idle");
 			// One more try, which fails too: said once is enough.
 			c.post({ text: "@worker-1 are you there?" });
 			await until(() => workerView(c).state !== "stopped", 5000, "one more try");
 			await until(() => workerView(c).state === "stopped", 20_000, "worker-1 stopped again");
 			expect(system(c, /^worker-1 is stopped/)).toEqual(stopped);
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working", "failed"]);
 			// Once it can start, a post brings it back, in its session, to read what it missed.
 			breaks = false;
 			c.post({ text: "@worker-1 it is mended" });
 			await until(() => parked(c, "worker-1") && !c.board.unreadFor("worker-1").length, 20_000, "worker-1 back");
 			expect(workerView(c).wakes).toBe(2);
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working", "failed", "working", "input-required"]);
 			expect(JSON.stringify(stub.requests.filter((r) => r.member === "worker-1").at(-1)!.messages)).toContain(
 				"Build reader.py",
 			);
