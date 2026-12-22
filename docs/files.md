@@ -269,20 +269,20 @@ task=2 agent=worker-1 from=coordinator state=input-required since=2026-12-22T14:
 
 The states are A2A's. No one sets them: a task's state follows from the board and from how its member stands.
 
-| State            | When                                                                                                                                                                |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `submitted`      | The member has not been told of the brief yet. The work is offered                                                                                                  |
-| `working`        | The member knows of it, and is in a turn, or one is on its way: to read new posts, or to resume a turn that failed. Starting is accepting: there is no separate yes |
-| `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                   |
-| `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                       |
-| `rejected`       | The member's last word is a refusal of the brief                                                                                                                    |
-| `failed`         | The member's process ended by itself                                                                                                                                |
-| `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up                                                                               |
+| State            | When                                                                                                                                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submitted`      | The member has not been told of the brief yet. The work is offered                                                                                                                                    |
+| `working`        | The member knows of it, and is in a turn, or one is on its way: to read new posts, to resume a turn that failed, or to go on after its process ended. Starting is accepting: there is no separate yes |
+| `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                                                     |
+| `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                                                         |
+| `rejected`       | The member's last word is a refusal of the brief                                                                                                                                                      |
+| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends)                                                                         |
+| `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up                                                                                                                 |
 
 - **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.
 - **At the end of the run,** the tasks that are still open end with it. In a run that was finished, a task whose member delivered something is `completed`, with a result or without one. Any other is `canceled`, and so are all of them when the run was stopped, ran out of time, or was finished early for a blocker.
 - **A task for several members** goes on while one of them does. Then it has the worst of their states: `input-required`, `failed`, `canceled`, `rejected`, and `completed` only when all of them completed it. `why` has each one's.
-- **An ended task can go on**, which A2A does not have: a member replaced from `/swarm triage` takes its `canceled` or `failed` task up again, and a later result completes a `rejected` one. After the run nothing changes.
+- **An ended task can go on**, which A2A does not have: a member replaced from `/swarm triage` takes its `canceled` or `failed` task up again, a post that mentions a member whose process ended gives it one more try, and a later result completes a `rejected` one. After the run nothing changes.
 - **`auth-required`,** A2A's other state for a task that waits for someone, is not used.
 
 ### Waiting for a task
@@ -293,7 +293,7 @@ A read of `wait` gives the task's next state. When the state has changed since t
 9p -a "$addr" read tasks/2/wait && echo 'task 2 moved on'
 ```
 
-To follow a task, read its `events`: they have every state from the first, so nothing is missed between two reads. They end when the task does.
+To follow a task, read its `events`: they have every state from the first, so nothing is missed between two reads. They end when the task does. If it goes on after that, read them again.
 
 ```sh
 9p -a "$addr" read tasks/2/events | while read -r what value rest; do
