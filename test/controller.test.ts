@@ -709,6 +709,7 @@ describe("SwarmController with real Pi children", () => {
 			expect(Buffer.from(await user.read(wait, 0)).toString()).toBe("working\n");
 			user.close();
 			expect(await shellRead(c, `tasks/${n}/wait`)).toBe("completed\n");
+			const question = c.board.entries.find((e) => e.from === "worker-1")!.seq;
 			const answer = c.board.entries.find((e) => e.from === "user")!.seq;
 			const result = c.board.entries.find((e) => e.kind === "result")!.seq;
 			expect(await shellRead(c, `tasks/${n}/out`)).toBe("reader.py is on the team branch\n");
@@ -717,7 +718,7 @@ describe("SwarmController with real Pi children", () => {
 					`post ${n} coordinator brief`,
 					"state submitted",
 					"state working",
-					`post ${answer - 1} worker-1 message`,
+					`post ${question} worker-1 message`,
 					"state input-required",
 					`post ${answer} user message`,
 					"state working",
