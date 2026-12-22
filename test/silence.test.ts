@@ -167,7 +167,10 @@ describe("the words for a failed turn", () => {
 		expect(failureWords(silent)).toEqual({
 			row: "model stopped answering",
 			halted: "model stopped answering, not resumed",
-			failed: `because ${silent}`,
+			what: `turn failed because ${silent}`,
+			does: ["resumes it", "resume it"],
+			attempt: "resume",
+			again: "it failed again",
 			working: silent,
 			note: `Your last turn stopped early because ${silent}. This resumes it: carry on from where you stopped. If you were writing a long file, write it in smaller parts.`,
 		});
@@ -177,9 +180,25 @@ describe("the words for a failed turn", () => {
 		expect(failureWords("503 Overloaded")).toEqual({
 			row: "API error",
 			halted: "API error, not resumed: 503 Overloaded",
-			failed: "on a model API error (503 Overloaded)",
+			what: "turn failed on a model API error (503 Overloaded)",
+			does: ["resumes it", "resume it"],
+			attempt: "resume",
+			again: "it failed again",
 			working: "the model's API cut its turn short, 503 Overloaded",
 			note: "Your last turn stopped early because the model's API failed (503 Overloaded). This resumes it: carry on from where you stopped.",
+		});
+	});
+
+	it("say that a process ended, and tell the member what to check first", () => {
+		expect(failureWords("its process ended (SIGKILL)")).toEqual({
+			row: "process ended",
+			halted: "process ended (SIGKILL), not started again",
+			what: "process ended (SIGKILL)",
+			does: ["starts it again", "start it again"],
+			attempt: "start",
+			again: "it ended again",
+			working: "its process ended (SIGKILL)",
+			note: "Your process ended (SIGKILL) in the middle of your last turn, and swarmfs started it again in the same session. A command that was running then may have stopped half-way, or still be running: check that first, then carry on from where you stopped.",
 		});
 	});
 

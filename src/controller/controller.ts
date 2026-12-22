@@ -66,7 +66,7 @@ import {
 	type Worktree,
 } from "./git.ts";
 import { checkMonitor, DEFAULT_RULES, ModelWait, type MonitorRules } from "./monitor.ts";
-import { clockTime, lastingError, shortError, waitText } from "./resume.ts";
+import { clockTime, ENDED, endedText, lastingError, shortError, waitText } from "./resume.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
 import { failureWords, SilenceWatch } from "./silence.ts";
 
@@ -130,7 +130,7 @@ export interface PiCommand {
 	args: string[];
 }
 
-/** A resume of a turn the model's API cut short, waiting for its time. */
+/** A resume of a turn that the model's API, or the end of the member's process, cut short, waiting for its time. */
 interface Resume {
 	/** The failed turn's error, in short. */
 	error: string;
@@ -150,11 +150,13 @@ interface Resume {
  */
 const REPLIES_FOR_FRESH_WAITS = 5;
 
-/** Turns in a row the model's API cut short, for a member or the coordinator. */
+/** Turns in a row cut short by the model's API, or by the end of the process, for a member or the coordinator. */
 interface Failures {
 	count: number;
 	/** The last one's error, in short. */
 	error: string;
+	/** Whether it cut a turn short. If not, the process ended between turns, and only needs to start again. */
+	cut: boolean;
 	/** Why there are no more resumes until a turn ends well: waiting cannot fix the error, or they ran out. */
 	halted?: string;
 	resume?: Resume;
@@ -165,7 +167,7 @@ const FREE_TURN = "when another turn ends";
 
 /** A pending resume, for a member's row: when it comes, its turn queued once it is due, and which one it is. */
 const resumeActivity = (r: Resume) =>
-	`${failureWords(r.error).row} · resumes ${r.timer ? `at ${clockTime(r.at)}` : FREE_TURN} (${r.attempt} of ${r.of})`;
+	`${failureWords(r.error).row} · resumes ${r.timer ? `at ${clockTime(r.at)}` : FREE_TURN}${r.attempt > r.of ? "" : ` (${r.attempt} of ${r.of})`}`;
 
 /** A member in a system post: without the @, so that the post wakes no one. */
 const who = (id: MemberId) => (id === "coordinator" ? "The coordinator" : id);
@@ -197,9 +199,11 @@ interface Member {
 	recent: string[];
 	/** Board read cursor when the current turn started, to tell a productive turn from a failed one. */
 	cursorAtTurn: number;
+	/** The cursor when its session last kept the result of a tool: what it read after that ends with its process. */
+	cursorKept: number;
 	/** The board's last post when its latest turn started, which told it of the posts it had not read. */
 	toldAt?: number;
-	/** Why its session is over, once it is: the user stopped it, or its process ended by itself. */
+	/** Why its session is over, once it is: the user stopped it, or its process ended and is not started again. */
 	over?: Standing["over"];
 	/** Model replies without an error in the current turn. */
 	replies: number;
@@ -974,6 +978,7 @@ export class SwarmController implements SwarmSource {
 					modelWait: new ModelWait(this.opts.rules?.modelWaitMs),
 					recent: [],
 					cursorAtTurn: 0,
+					cursorKept: 0,
 					replies: 0,
 					silence: this.silenceWatch(pm.id),
 					posts: 0,
@@ -1214,17 +1219,19 @@ export class SwarmController implements SwarmSource {
 
 	/**
 	 * How a member stands, for its tasks. Between turns it still goes on by itself when a turn is
-	 * queued, or will be: to resume a failed one, for posts it has not read, or because its session is
-	 * starting. Once the model's API has halted it, only a post that names it starts another.
+	 * queued, or will be: to resume one that was cut short, for posts it has not read, or because its
+	 * session is starting. Once the model's API has halted it, only a post that names it starts another.
+	 * A process that ended between turns only starts again: no turn follows, unless it has posts to read.
 	 */
 	private standing(id: MemberId): Standing | undefined {
 		const m = this.members.get(id);
 		if (!m) return undefined;
 		const f = this.failures.get(id);
-		const goesOn = !f?.halted && (m.state !== "waiting" || this.board.unreadFor(id).length > 0);
+		const unread = this.board.unreadFor(id).length > 0;
+		const goesOn = f?.resume ? f.cut || unread : m.queued || (!f?.halted && (m.state !== "waiting" || unread));
 		return {
 			told: Math.max(this.board.cursors.get(id) ?? 0, m.toldAt ?? 0),
-			busy: m.turnActive || m.queued || f?.resume !== undefined || goesOn,
+			busy: m.turnActive || goesOn,
 			...(m.over ? { over: m.over } : {}),
 			activity: m.activity,
 		};
@@ -1249,7 +1256,8 @@ export class SwarmController implements SwarmSource {
 		if (this.serverDir) rmSync(this.serverDir, { recursive: true, force: true });
 	}
 
-	private async spawnChild(m: Member, addr: string): Promise<void> {
+	/** Start a member's Pi: in a session of its own, or `again` in the one it had. */
+	private async spawnChild(m: Member, addr: string, again = false): Promise<void> {
 		const plan = this.plan;
 		const pi = typeof this.opts.pi === "function" ? this.opts.pi(m.plan) : this.opts.pi;
 		const args = [
@@ -1268,6 +1276,7 @@ export class SwarmController implements SwarmSource {
 			fullModelId(plan.model),
 			"--session-dir",
 			m.sessionDir,
+			...(again ? ["--continue"] : []),
 			"--append-system-prompt",
 			// {{finish}} is the run's live rule, timed or not, in every section the controller renders.
 			memberSystemPrompt(this.prompts, {
@@ -1309,34 +1318,89 @@ export class SwarmController implements SwarmSource {
 			onEvent: (e) => {
 				if (m.generation === gen) this.onEvent(m, e);
 			},
-			onExit: (code, stderr) => {
-				if (m.generation !== gen) return;
-				const wasStopping = m.stopping;
-				m.turnActive = false;
-				// No session is left to resume.
-				this.clearFailures(m.plan.id);
-				m.silence.settled(false);
-				m.state = wasStopping ? "stopped" : "killed";
-				if (!wasStopping) m.over = "exited";
-				m.activity = wasStopping
-					? "stopped"
-					: `exited (${code ?? "signal"}) ${stderr.split("\n").filter(Boolean).at(-1) ?? ""}`;
-				if (!wasStopping && this.phase === "running") {
-					this.board.postSync("system", { kind: "system", text: `@${m.plan.id} exited unexpectedly: ${m.activity}` });
-				}
-				if (!wasStopping) this.wakeOnceIdle();
-				this.pump();
-				this.emit();
+			onExit: (how, stderr) => {
+				if (m.generation === gen) this.onExit(m, endedText(how, stderr));
 			},
 		});
 		m.child = child;
-		// A new session, of a member that was stopped or died too: its tasks go on.
-		m.over = undefined;
 		child.start();
+		// The tasks of a member that was stopped, or given up on, go on from here.
+		if (m.over) {
+			m.over = undefined;
+			this.emit();
+		}
 		// A cheap command proves the child is up and its extension loaded.
 		await child.send({ type: "get_state" });
 		m.state = "waiting";
 		m.activity = "ready";
+	}
+
+	/**
+	 * A member's process is gone. When it was not stopped, it starts again after the next of the policy's
+	 * waits, in the same session, like a turn that the model's API cut short (turnFailed).
+	 */
+	private onExit(m: Member, error: string): void {
+		const id = m.plan.id;
+		const waiting = this.failures.get(id);
+		const cut = m.turnActive || Boolean(waiting?.resume && waiting.cut);
+		if (m.turnActive) {
+			// What it had read of the board, and its session does not have, it reads again.
+			this.board.cursors.set(id, Math.min(this.board.cursors.get(id) ?? 0, m.cursorKept));
+		}
+		m.turnActive = false;
+		m.queued = false;
+		this.queue = this.queue.filter((q) => q !== id);
+		m.silence.settled(false);
+		m.modelWait.answered(this.clock());
+		if (m.stopping || this.ended) {
+			this.clearFailures(id);
+			m.state = "stopped";
+			m.activity = "stopped";
+		} else {
+			m.state = "killed";
+			m.activity = failureWords(error).what;
+			if (m.replies >= REPLIES_FOR_FRESH_WAITS) this.clearFailures(id);
+			m.replies = 0;
+			this.turnFailed(id, error, cut);
+			this.wakeOnceIdle();
+		}
+		this.pump();
+		this.emit();
+	}
+
+	/**
+	 * Start a member's process again, which ended by itself, in the same session: it keeps its context.
+	 * When a turn of its was cut short, or posts wait for it, a turn follows, behind the turn limit and
+	 * the budget like any other. When it ends again before that, onExit has said what comes next.
+	 */
+	private async startAgain(m: Member, r: Resume): Promise<void> {
+		const id = m.plan.id;
+		m.queued = true;
+		m.state = "starting";
+		m.activity = "process ended · starting again";
+		this.emit();
+		const up = this.spawnChild(m, this.addr, true);
+		const child = m.child!;
+		try {
+			await up;
+		} catch {
+			// One that runs and does not answer is ended, and so comes back like one that ended by itself.
+			if (!child.exited) await child.stop(3000);
+			return;
+		}
+		const f = this.failures.get(id);
+		if (m.child !== child || child.exited || m.stopping || f?.resume !== r) return;
+		if (f.cut) {
+			m.activity = resumeActivity(r);
+			this.queue.push(id);
+		} else {
+			m.queued = false;
+			f.resume = undefined;
+			if (this.board.unreadFor(id).length) this.wake(id);
+			this.wakeOnceIdle();
+		}
+		this.pump();
+		this.emit();
 	}
 
 	// ── Board traffic ────────────────────────────────────────────────────────
@@ -1691,12 +1755,20 @@ export class SwarmController implements SwarmSource {
 	/** Queue one wake. Repeated mentions while queued or mid-turn collapse into this one. */
 	wake(id: MemberId): void {
 		const m = this.members.get(id);
-		if (!m?.child || m.child.exited || m.stopping || this.phase === "stopped" || this.phase === "done") return;
+		if (!m?.child || m.stopping || this.phase === "stopped" || this.phase === "done") return;
 		// A run ending because it cannot go on: its explanation names members, but wakes no one.
 		if (this.stuckEnd) return;
 		if (m.turnActive || m.queued) return;
 		// A failed turn waits to resume: the resume brings the new posts too.
 		if (this.failures.get(id)?.resume) return;
+		if (m.child.exited) {
+			// Its process ended, and nothing starts it again by itself any more: this is one more try.
+			const f: Failures = this.failures.get(id) ?? { count: 0, error: ENDED, cut: false };
+			this.failures.set(id, f);
+			f.resume = { error: f.error, attempt: 1, of: 0, waitMs: 0, at: this.clock() };
+			this.resumeDue(id);
+			return;
+		}
 		m.queued = true;
 		m.activity = `woken · starts ${FREE_TURN}`;
 		this.queue.push(id);
@@ -1737,9 +1809,14 @@ export class SwarmController implements SwarmSource {
 			const cap = this.opts.policy.budgetUsd ?? 0;
 			return `the budget is spent ($${this.spent().toFixed(3)} of $${cap.toFixed(2)}), so no member can be woken`;
 		}
-		if (gone && !ms.some((m) => m.child && !m.child.exited && !m.stopping))
+		if (gone && !ms.some((m) => this.runs(m)))
 			return "no worker or verifier is running any more, so no one can be woken";
 		return undefined;
+	}
+
+	/** Whether a member's process runs, or ended and starts again by itself. */
+	private runs(m: Member | undefined): boolean {
+		return Boolean(m?.child && !m.stopping && (!m.child.exited || this.failures.get(m.plan.id)?.resume));
 	}
 
 	/** What members have done so far: their last post, and the team branch's head or the workers' files. */
@@ -1783,10 +1860,7 @@ export class SwarmController implements SwarmSource {
 		try {
 			const progress = await this.progress();
 			if (this.stuck !== refused || this.ended || this.finishing || !this.settled()) return;
-			const running = (id: MemberId) => {
-				const m = this.members.get(id);
-				return id === "coordinator" || Boolean(m?.child && !m.child.exited && !m.stopping);
-			};
+			const running = (id: MemberId) => id === "coordinator" || this.runs(this.members.get(id));
 			const named = [...new Set(refused.gaps.flatMap((g) => g.who))].filter(running);
 			const changed = progress !== refused.progress;
 			const who = changed || !named.length ? ["coordinator"] : named;
@@ -2054,6 +2128,7 @@ export class SwarmController implements SwarmSource {
 		m.lastProgressAt = this.clock();
 		m.modelWait.reset(m.lastProgressAt);
 		m.cursorAtTurn = this.board.cursors.get(m.plan.id) ?? 0;
+		m.cursorKept = m.cursorAtTurn;
 		m.toldAt = this.board.last;
 		m.replies = 0;
 		m.lastError = undefined;
@@ -2110,6 +2185,7 @@ export class SwarmController implements SwarmSource {
 				const msg = e.message as
 					| { role?: string; content?: unknown; stopReason?: string; errorMessage?: string }
 					| undefined;
+				if (msg?.role === "toolResult") m.cursorKept = this.board.cursors.get(m.plan.id) ?? 0;
 				// The turn's last reply decides: an error Pi's own retry got past is no error.
 				if (msg?.role === "assistant") {
 					m.modelWait.answered(this.clock());
@@ -2178,7 +2254,8 @@ export class SwarmController implements SwarmSource {
 	 * have all ended their turns: send it when they have. One that waits to resume its turn has not.
 	 */
 	private wakeOnceIdle(): void {
-		const done = (m: Member) => !m.turnActive && !m.queued && !this.failures.get(m.plan.id)?.resume;
+		const resuming = this.resuming();
+		const done = (m: Member) => !m.turnActive && !m.queued && !resuming.includes(m.plan.id);
 		if (!this.wakeWhenIdle || this.ended || ![...this.members.values()].every(done)) return;
 		this.wakeWhenIdle = false;
 		this.board.postSync("system", {
@@ -2188,7 +2265,7 @@ export class SwarmController implements SwarmSource {
 		});
 	}
 
-	// ── Resuming turns the model's API cut short ─────────────────────────────
+	// ── Resuming turns that were cut short ───────────────────────────────────
 
 	/** A watch that ends `id`'s turn when its model goes silent in the middle of a reply. */
 	private silenceWatch(id: MemberId): SilenceWatch {
@@ -2217,23 +2294,27 @@ export class SwarmController implements SwarmSource {
 		return Math.max(0, this.endingAt + this.opts.policy.finalMinutes * 60_000 - this.mono());
 	}
 
-	/** Who waits to resume a turn the model's API cut short: members, and the coordinator. */
+	/** Who waits to resume a turn that was cut short: members, and the coordinator. */
 	private resuming(): MemberId[] {
-		return [...this.failures].filter(([, f]) => f.resume).map(([id]) => id);
+		return [...this.failures].filter(([, f]) => f.resume && f.cut).map(([id]) => id);
 	}
 
 	/**
 	 * A turn of `id`'s (a member's or the coordinator's) ended on a model API error that Pi's own
 	 * retries did not get past. It resumes after the next of the policy's waits, in the same session,
 	 * so it keeps its context. Not when waiting cannot fix the error, when the waits have run out, or
-	 * when the next one would end after the run does: the board then says it stopped, and why.
+	 * when the next one would end after the run does: the board then says it stopped, and why. The same
+	 * goes for a member whose process ended, whether or not that cut a turn short (`cut`).
 	 */
-	private turnFailed(id: MemberId, error: string): void {
+	private turnFailed(id: MemberId, error: string, cut = true): void {
 		if (this.ended || this.stuckEnd || (this.phase !== "running" && this.phase !== "stalled")) return;
-		const f = this.failures.get(id) ?? { count: 0, error: "" };
+		const f: Failures = this.failures.get(id) ?? { count: 0, error: "", cut };
 		this.failures.set(id, f);
+		clearTimeout(f.resume?.timer);
+		f.resume = undefined;
 		f.count++;
 		f.error = shortError(error);
+		f.cut = cut;
 		const delays = this.resumeDelays();
 		const waitMs = delays[f.count - 1];
 		const why = f.halted ?? this.noResume(error, delays, waitMs);
@@ -2243,14 +2324,15 @@ export class SwarmController implements SwarmSource {
 
 	/** Why a failed turn is not resumed, or undefined when it is, after `waitMs`. */
 	private noResume(error: string, delays: number[], waitMs: number | undefined): string | undefined {
-		const lasting = lastingError(error);
+		const { attempt, again } = failureWords(error);
+		const lasting = error.startsWith(ENDED) ? undefined : lastingError(error);
 		if (lasting === "auth") return "the API refused the key, and waiting will not change that";
 		if (lasting === "quota") return "the account has no quota or credit left, and waiting will not change that";
 		if (!delays.length) return "resuming is off (resumeDelaysS is empty)";
-		if (waitMs === undefined) return `it failed again after ${delays.length} resume${delays.length > 1 ? "s" : ""}`;
+		if (waitMs === undefined) return `${again} after ${delays.length} ${attempt}${delays.length > 1 ? "s" : ""}`;
 		const left = this.turnsLeftMs();
 		if (left !== undefined && waitMs >= left)
-			return `the next resume, in ${waitText(waitMs)}, would come after the run's time is up`;
+			return `the next ${attempt}, in ${waitText(waitMs)}, would come after the run's time is up`;
 		return undefined;
 	}
 
@@ -2265,7 +2347,8 @@ export class SwarmController implements SwarmSource {
 		f.resume = r;
 		const m = this.members.get(id);
 		if (m) m.activity = resumeActivity(r);
-		const text = `${who(id)}'s turn failed ${failureWords(f.error).failed}. swarmfs resumes it in ${waitText(waitMs)}, at ${clockTime(r.at)} (resume ${r.attempt} of ${of}).`;
+		const { what, does, attempt } = failureWords(f.error);
+		const text = `${who(id)}'s ${what}. swarmfs ${does[0]} in ${waitText(waitMs)}, at ${clockTime(r.at)} (${attempt} ${r.attempt} of ${of}).`;
 		this.board.postSync("system", { kind: "system", to: [], mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
 		this.emit();
@@ -2284,6 +2367,8 @@ export class SwarmController implements SwarmSource {
 		if (m) {
 			m.state = "stopped";
 			m.activity = failureWords(f.error).halted;
+			// Its session is over, until a post that mentions it starts its process once more.
+			if (f.error.startsWith(ENDED)) m.over = "exited";
 		}
 		if (!first) {
 			this.emit();
@@ -2293,7 +2378,8 @@ export class SwarmController implements SwarmSource {
 			id === "coordinator"
 				? "A post that mentions the coordinator, or your next message in this session, gives it one more try."
 				: `A post that mentions ${id} gives it one more try, in the same session.`;
-		const text = `${who(id)} is stopped: its turn failed ${failureWords(f.error).failed}, and swarmfs does not resume it: ${why}. ${next}`;
+		const { what, does } = failureWords(f.error);
+		const text = `${who(id)} is stopped: its ${what}, and swarmfs does not ${does[1]}: ${why}. ${next}`;
 		const to = id === "coordinator" ? [] : ["coordinator"];
 		this.board.postSync("system", { kind: "system", to, mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
@@ -2320,7 +2406,11 @@ export class SwarmController implements SwarmSource {
 			}
 		} else {
 			const m = this.members.get(id);
-			if (!m?.child || m.child.exited || m.stopping || m.turnActive || m.queued) return;
+			if (!m?.child || m.stopping || m.turnActive || m.queued) return;
+			if (m.child.exited) {
+				void this.startAgain(m, r);
+				return;
+			}
 			m.queued = true;
 			m.activity = resumeActivity(r);
 			this.queue.push(id);
@@ -2546,9 +2636,10 @@ export class SwarmController implements SwarmSource {
 				text: `${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} still working (a turn is in progress).`,
 				who: [],
 			});
-		// A turn the model's API cut short is not over while it waits to resume.
+		// A turn that was cut short is not over while it waits to resume.
 		for (const m of this.members.values()) {
-			const r = m.turnActive || m.queued ? undefined : this.failures.get(m.plan.id)?.resume;
+			const f = this.failures.get(m.plan.id);
+			const r = f?.cut && !m.turnActive && !m.queued ? f.resume : undefined;
 			if (r)
 				unmet.push({
 					text: `@${m.plan.id} is still working (${failureWords(r.error).working}; it resumes at ${clockTime(r.at)}).`,

@@ -1,5 +1,5 @@
 // End-to-end tests of the controller with real Pi children and a scripted stub model.
-import { execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	cpSync,
@@ -231,7 +231,7 @@ function controller(
 			cwd,
 			plan: extra.plan ?? plan(),
 			policy: { ...DEFAULT_POLICY, ...policy },
-			pi: { command: process.execPath, args: [CLI] },
+			pi: extra.pi ?? { command: process.execPath, args: [CLI] },
 			memberExtension: MEMBER_EXT,
 			env: { HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), HF_TOKEN: "stub-token", PI_OFFLINE: "1" },
 			monitorIntervalMs: 60_000,
@@ -1919,15 +1919,18 @@ describe("SwarmController with real Pi children", () => {
 		const cwd = repo();
 		const mentions: BoardEntry[] = [];
 		const events: string[] = [];
+		// The test moves the run's clock on, once each step has come: a busy machine only takes longer.
+		let skipped = 0;
 		const c: SwarmController = track(
 			new SwarmController({
 				cwd,
 				plan: plan(),
-				policy: { ...DEFAULT_POLICY, timeLimitMinutes: 0.08, warnMinutes: 0.03, keepGoing: true },
+				policy: { ...DEFAULT_POLICY, timeLimitMinutes: 60, warnMinutes: 10, keepGoing: true },
 				pi: { command: process.execPath, args: [CLI] },
 				memberExtension: MEMBER_EXT,
 				env: { HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), HF_TOKEN: "stub-token", PI_OFFLINE: "1" },
 				monitorIntervalMs: 300,
+				monotonic: () => performance.now() + skipped * 60_000,
 				onMemberEvent: (id, e) => events.push(`${id}:${e.type}`),
 				onCoordinatorMention: (e, o) => {
 					mentions.push(...e);
@@ -1936,23 +1939,29 @@ describe("SwarmController with real Pi children", () => {
 			}),
 		);
 		hook = (r) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" });
+		const said = (re: RegExp) => c.board.entries.some((e) => e.from === "system" && re.test(e.text));
+		const WARNING = /^About \d+ minutes remain/;
+		const ENDING = /^The run is ending/;
 		try {
 			await c.start();
+			await until(() => said(/^There is still time left/), 30_000, "keep-going");
+			expect(said(WARNING)).toBe(false);
+			skipped = 51;
+			await until(() => said(WARNING), 10_000, "the time warning");
+			expect(said(ENDING)).toBe(false);
+			skipped = 60;
+			await until(() => said(ENDING), 10_000, "the final round");
 			await until(() => c.results !== undefined, 30_000, "the run to stop itself");
 		} finally {
 			hook = undefined;
 			await c.stop();
 		}
-		const system = c.board.entries.filter((e) => e.from === "system").map((e) => e.text);
-		expect(system.some((t) => t.startsWith("There is still time left"))).toBe(true);
-		expect(system.some((t) => /^About \d+ minutes remain/.test(t))).toBe(true);
-		expect(system.some((t) => t.startsWith("The run is ending"))).toBe(true);
 		expect(mentions.some((e) => e.text.startsWith("There is still time left"))).toBe(true);
 		expect(c.results).toMatchObject({ outcome: "stopped", summary: "Time limit reached" });
 		// onMemberEvent sees every member's RPC events.
 		expect(events).toContain("worker-1:agent_settled");
 		expect(events).toContain("verifier:tool_execution_end");
-	}, 60_000);
+	}, 90_000);
 
 	it("swarm_finish is refused until a commit lands and the verifier reports on it; a repeat in one turn ends the turn", async () => {
 		const cwd = repo();
@@ -2843,7 +2852,7 @@ describe("SwarmController with real Pi children", () => {
 	}, 90_000);
 });
 
-describe("turns the model's API cut short, with real Pi children", () => {
+describe("turns cut short, with real Pi children", () => {
 	// Pi's own retry: one more try, at once, so a failed turn is two requests and takes milliseconds.
 	let settings = "";
 	let before: string | undefined;
@@ -3333,6 +3342,230 @@ describe("turns the model's API cut short, with real Pi children", () => {
 			failure.through();
 			answer.through();
 			writeFileSync(go, "");
+			await c.stop();
+		}
+	}, 90_000);
+
+	/** A member's Pi process. */
+	const pi = (c: SwarmController, id = "worker-1") =>
+		(c as unknown as { members: Map<string, { child: { proc: ChildProcess } }> }).members.get(id)!.child.proc;
+	const alive = (p: ChildProcess) => p.exitCode === null && p.signalCode === null;
+
+	it("starts a member whose process was killed again, in the same session, and its turn goes on", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		hook = only((r) => {
+			if (r.turn === 0) return r.step === 0 ? { tool: "read_board" } : { tool: "bash", args: { command: "sleep 3" } };
+			if (r.step === 0) return { tool: "post_message", args: { text: "Reader done, @verifier", kind: "result" } };
+			return { tool: "swarm_wait" };
+		});
+		const notices: string[] = [];
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, { resumeDelaysS: [0.1, 0.2, 0.4, 0.8] }, mentions, undefined, undefined, {
+			onNotice: (t) => notices.push(t),
+			finishGraceMs: 0,
+		});
+		const activities = new Set<string>();
+		c.subscribe(() => activities.add(workerView(c).activity));
+		try {
+			await c.start();
+			await until(() => workerView(c).activity.startsWith("bash"), 30_000, "worker-1's command");
+			const first = pi(c);
+			first.kill("SIGKILL");
+			await until(() => workerView(c).state === "killed", 10_000, "the end noticed");
+			// Its turn is not over, so the run is not, and swarm_finish waits for it.
+			expect((await c.finishCheck(0)).join("\n").replace(/at \d\d:\d\d:\d\d/, "at hh:mm:ss")).toContain(
+				"@worker-1 is still working (its process ended (SIGKILL); it resumes at hh:mm:ss).",
+			);
+			await until(() => c.board.entries.some((e) => e.from === "worker-1"), 30_000, "worker-1's post");
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			const ended = system(c, /^worker-1's process ended/);
+			expect(clockless(ended)).toEqual([
+				"worker-1's process ended (SIGKILL). swarmfs starts it again in 100 ms, at hh:mm:ss (start 1 of 4).",
+			]);
+			// On the screen too, and in the member's row; the post wakes no one.
+			expect(notices).toEqual(ended);
+			expect(c.board.entries.find((e) => e.text === ended[0])!.to).toEqual([]);
+			expect([...activities].some((a) => /^process ended · resumes at \d\d:\d\d:\d\d \(1 of 4\)$/.test(a))).toBe(true);
+			expect([...activities]).toContain("process ended · starting again");
+			// The new process has the old one's session: the turn goes on with what it had, and knows what happened.
+			expect(pi(c).pid).not.toBe(first.pid);
+			expect(readdirSync(join(c.runDir, "sessions", "worker-1"))).toHaveLength(1);
+			const [resumed] = mine().filter((r) => r.turn === 1);
+			expect(resumed!.lastUser).toMatch(
+				/^Your process ended \(SIGKILL\) in the middle of your last turn, and swarmfs started it again in the same session\. A command/,
+			);
+			// It had read the board, so no post is new to it.
+			expect(resumed!.lastUser).not.toContain("New posts for you");
+			const context = JSON.stringify(resumed!.messages);
+			expect(context).toContain("New posts for you on the swarm board: #");
+			expect(context).toContain("Build reader.py");
+			// Four replies in all, two in each process, each counted once.
+			expect(workerView(c)).toMatchObject({ wakes: 2, state: "waiting" });
+			await until(() => workerView(c).usage.output === 400, 5000, "the usage of both processes");
+			await until(() => c.idle(), 20_000, "everyone idle");
+			expect(mentions).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+		expect(alive(pi(c))).toBe(false);
+	}, 90_000);
+
+	it("gives a member again the posts that its process ended with", async () => {
+		const cwd = repo();
+		hook = only((r) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" }));
+		const c = controller(cwd, { resumeDelaysS: [0.05] });
+		// The board has handed the posts over, and the process ends before its session has them.
+		const markRead = c.board.markRead.bind(c.board);
+		let read = 0;
+		c.board.markRead = (id, seq) => {
+			markRead(id, seq);
+			if (id === "worker-1" && !read++) pi(c).kill("SIGKILL");
+		};
+		const from = stub.count("worker-1");
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1"), 30_000, "worker-1 parked");
+			const mine = stub.requests.filter((r) => r.member === "worker-1").slice(from);
+			expect(read).toBeGreaterThan(1);
+			const again = mine.find((r) => r.turn === 1 && r.step === 0)!;
+			expect(again.lastUser).toContain("New posts for you on the swarm board: #");
+			expect(JSON.stringify(again.messages)).not.toContain("Build reader.py: ");
+			expect(JSON.stringify(mine.find((r) => r.turn === 1 && r.step === 1)!.messages.at(-1))).toContain(
+				"Build reader.py",
+			);
+			expect(c.board.unreadFor("worker-1")).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("starts a parked member again without a turn, and the run does not wait for it", async () => {
+		const cwd = repo();
+		hook = only((r) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" }));
+		const c = controller(cwd, { resumeDelaysS: [0.5] });
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier") && c.idle(), 30_000, "everyone parked");
+			const n = stub.count("worker-1");
+			pi(c).kill("SIGKILL");
+			await until(() => workerView(c).state === "killed", 10_000, "the end noticed");
+			expect(c.idle()).toBe(true);
+			expect((await c.finishCheck(0)).join("\n")).not.toContain("still working");
+			await until(() => workerView(c).activity === "ready", 20_000, "worker-1 up again");
+			expect(workerView(c)).toMatchObject({ state: "waiting", wakes: 1 });
+			await sleep(300);
+			expect(stub.count("worker-1")).toBe(n);
+			// It is woken like before, with all it knew.
+			c.post({ text: "@worker-1 one more thing: add a docstring" });
+			await until(() => workerView(c).wakes === 2 && parked(c, "worker-1"), 20_000, "worker-1 parked again");
+			const last = stub.requests.filter((r) => r.member === "worker-1").at(-1)!;
+			expect(last.turn).toBe(1);
+			expect(last.lastUser).not.toContain("process ended");
+			expect(JSON.stringify(last.messages)).toContain("Build reader.py");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("gives up on a process that ends each time, tells the coordinator, and tries once more for a post", async () => {
+		const cwd = repo();
+		hook = only((r) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" }));
+		const broken = join(cwd, "broken-pi.mjs");
+		writeFileSync(broken, "console.error('Error: out of luck\\n    at start');\nprocess.exit(7);\n");
+		let breaks = false;
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, { resumeDelaysS: [0.05, 0.05] }, mentions, undefined, undefined, {
+			pi: () => ({ command: process.execPath, args: [breaks ? broken : CLI] }),
+		});
+		const ended = () => clockless(system(c, /^worker-1's process ended/));
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "everyone parked");
+			breaks = true;
+			pi(c).kill("SIGKILL");
+			await until(() => workerView(c).state === "stopped", 20_000, "worker-1 stopped");
+			const why = "process ended (code 7: Error: out of luck)";
+			expect(ended()).toEqual([
+				"worker-1's process ended (SIGKILL). swarmfs starts it again in 50 ms, at hh:mm:ss (start 1 of 2).",
+				`worker-1's ${why}. swarmfs starts it again in 50 ms, at hh:mm:ss (start 2 of 2).`,
+			]);
+			const stopped = system(c, /^worker-1 is stopped/);
+			expect(stopped).toEqual([
+				`worker-1 is stopped: its ${why}, and swarmfs does not start it again: it ended again after 2 starts. A post that mentions worker-1 gives it one more try, in the same session.`,
+			]);
+			await until(() => mentions.some((e) => e.text === stopped[0]), 10_000, "the coordinator told");
+			expect(workerView(c).activity).toBe(`${why}, not started again`);
+			await until(() => c.idle(), 10_000, "everyone idle");
+			// One more try, which fails too: said once is enough.
+			c.post({ text: "@worker-1 are you there?" });
+			await until(() => workerView(c).state !== "stopped", 5000, "one more try");
+			await until(() => workerView(c).state === "stopped", 20_000, "worker-1 stopped again");
+			expect(system(c, /^worker-1 is stopped/)).toEqual(stopped);
+			// Once it can start, a post brings it back, in its session, to read what it missed.
+			breaks = false;
+			c.post({ text: "@worker-1 it is mended" });
+			await until(() => parked(c, "worker-1") && !c.board.unreadFor("worker-1").length, 20_000, "worker-1 back");
+			expect(workerView(c).wakes).toBe(2);
+			expect(JSON.stringify(stub.requests.filter((r) => r.member === "worker-1").at(-1)!.messages)).toContain(
+				"Build reader.py",
+			);
+			// A turn that ended well starts the count over.
+			pi(c).kill("SIGKILL");
+			await until(() => ended().length === 3, 10_000, "the end noticed");
+			expect(ended()[2]).toContain("(start 1 of 2)");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("leaves no process behind when the run stops while a member starts again", async () => {
+		const cwd = repo();
+		hook = only((r) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" }));
+		const c = controller(cwd, { resumeDelaysS: [0.05] });
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1"), 30_000, "worker-1 parked");
+			const first = pi(c);
+			first.kill("SIGKILL");
+			await until(() => pi(c) !== first, 10_000, "the new process");
+			expect(alive(pi(c))).toBe(true);
+			await c.stop();
+			expect(alive(pi(c))).toBe(false);
+			expect(workerView(c)).toMatchObject({ state: "stopped", activity: "stopped" });
+			const last = pi(c);
+			await sleep(300);
+			expect(pi(c)).toBe(last);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("does not wait for the turn of a member that was stopped before it started", async () => {
+		const cwd = repo();
+		let go: () => void = () => {};
+		const held = new Promise<void>((r) => {
+			go = r;
+		});
+		hook = only(() => ({ tool: "swarm_wait", after: held }));
+		const c = controller(cwd, { maxActiveTurns: 1 });
+		try {
+			await c.start();
+			const queued = () => c.snapshot().members.find((m) => m.activity === "woken · starts when another turn ends");
+			await until(() => queued() !== undefined, 30_000, "a member that waits for its turn");
+			await c.stopMember(queued()!.id);
+			go();
+			hook = only(() => ({ tool: "swarm_wait" }));
+			await until(() => c.idle(), 20_000, "the run idle");
+		} finally {
+			go();
+			hook = undefined;
 			await c.stop();
 		}
 	}, 90_000);

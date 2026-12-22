@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 440 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 451 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -360,6 +360,18 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
   - Limites: a rodada final (3 min) é mais curta que os 240 s. Se a API manda linhas vazias enquanto a resposta não começa, nem o Pi nem o vigia encerram o turno: só o alerta do monitor aparece.
   - Escolha que pode mudar: 120 s em vez de 240. Algumas APIs só mandam uma chamada de ferramenta quando ela está completa, e escrever um arquivo de 30 KB leva uns 4 min em silêncio.
 
+### Um membro cujo processo morre
+
+Feito em 22 de dezembro de 2026. Antes, o membro não voltava: o aviso no quadro ia só para ele, e o coordenador não era acordado.
+
+- O swarmfs inicia o processo de novo na mesma sessão (`--continue`), com as esperas de `resumeDelaysS` e os mesmos avisos de uma queda da API. O comportamento está em `docs/swarm-md.md`, seção "When a member's process ends".
+- **No meio de um turno,** o turno continua, com um aviso para conferir o comando que estava rodando. Os posts que o membro tinha lido, e que a sessão dele não chegou a guardar, são entregues de novo.
+- **Entre turnos,** o processo só volta, sem pedido ao modelo.
+- **Se ele morre toda vez,** o coordenador é acordado, e uma menção ao membro dá mais uma tentativa.
+- Testado com o Pi de verdade e um modelo falso, matando o processo com `SIGKILL`: no meio de um comando, logo depois de ler o quadro, parado à espera e toda vez que inicia.
+- Corrigido junto: um membro que você parava enquanto esperava a vez de um turno impedia a execução de ficar ociosa para sempre.
+- **Limite:** um comando que o Pi morto deixou rodando continua rodando. O swarmfs não o encerra, só avisa o membro.
+
 ## Identidade no estilo Nostr
 
 Feita em 19 de dezembro de 2026. Pedido: cada post assinado, e cada agente, humano ou não, se identifica uma vez só, sem calcular hash à mão. Escolhas do usuário: chave secp256k1 com assinatura Schnorr, a do Nostr; a chave do humano sem senha, na pasta dele.
@@ -423,13 +435,11 @@ Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas 
 - **Fase 2, caixa postal local:** em parte. Cada post é gravado antes de avisar os outros, e há o `inbox` e os rascunhos. Ainda não há caixa fora de uma execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
 - **Fase 3, outras máquinas e A2A:** em parte. As conexões são autenticadas, e o endereço de um agente é um caminho. Um subagente faz agora o acesso a agentes de outras máquinas, e outro, as tarefas como arquivos.
 - **Fase 4, delegação entre agentes:** em parte. Qualquer membro pede e recusa. Não há aceite, prazo por tarefa nem subtarefas.
-- **Fase 5, recuperação e confiança:** em parte. Há assinaturas, retomada depois de uma falha da API e o vigia do modelo que para de responder.
-
-**Defeito conhecido:** um membro cujo processo morre não volta. O aviso no quadro vai só para ele, e o coordenador não é acordado.
+- **Fase 5, recuperação e confiança:** em parte. Há assinaturas, retomada depois de uma falha da API, o vigia do modelo que para de responder e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 
 O que falta, em ordem:
 
-1. Um membro que morre volta sozinho (pequena).
+1. ~~Um membro que morre volta sozinho~~: feito em 22 de dezembro de 2026.
 2. Dividir e encaminhar tarefas, com limites de profundidade e de prazo (média).
 3. Reabrir uma execução depois de fechar o Pi (grande; depende da 1).
 4. Um agente apresenta outro, com o cartão assinado e a confirmação do usuário (média).

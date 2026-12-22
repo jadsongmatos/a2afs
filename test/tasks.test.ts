@@ -310,15 +310,17 @@ describe("tasks", () => {
 		}
 	});
 
-	it("is canceled when the user stops its member and failed when the member dies, until it is replaced", async () => {
+	it("is canceled when the user stops its member and failed when its process ends for good, until it is back", async () => {
 		const s = await servedTasks();
 		try {
 			const n = s.brief(["worker-1"], "The parser");
 			const also = s.brief(["worker-1"], "Its docs");
 			s.be("worker-1", { told: also, busy: true });
-			s.be("worker-1", { busy: false, over: "exited", activity: "exited (1) out of memory" });
+			s.be("worker-1", { busy: false, over: "exited", activity: "process ended (SIGKILL), not started again" });
 			expect(await s.state(n)).toBe("failed");
-			expect(await s.why(n)).toBe("@worker-1's process ended by itself: exited (1) out of memory");
+			expect(await s.why(n)).toBe(
+				"@worker-1's process ended (SIGKILL), not started again: a post that names it gives it one more try",
+			);
 			// The fresh session reads the board from its start, but the member has long had both tasks.
 			s.be("worker-1", { told: 0, busy: true, over: undefined, activity: "starting" });
 			expect([await s.state(n), await s.state(also)]).toEqual(["working", "working"]);
@@ -490,6 +492,44 @@ describe("waiting for a task", () => {
 			s.post("worker-1", { kind: "result", text: "Landed" });
 			expect(text(await s.c.read(fid, 0))).toBe("working\n");
 			expect(await s.read(`tasks/${n}/wait`)).toBe("completed\n");
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("gives an ended task's state at once, and waits again once the task goes on", async () => {
+		const s = await servedTasks();
+		const opened = async (path: string) => {
+			const fid = await s.c.walk(path);
+			await s.c.open(fid, OREAD);
+			return fid;
+		};
+		try {
+			const n = s.brief(["worker-1"], "The parser");
+			s.be("worker-1", { told: n, busy: true });
+			const events = await opened(`tasks/${n}/events`);
+			const upTo = async (at: number) => text(await s.c.read(events, at));
+			const first = await upTo(0);
+			const gone = { busy: false, over: "exited", activity: "process ended (SIGKILL), not started again" } as const;
+			const before = upTo(first.length);
+			await sleep(30);
+			s.be("worker-1", gone);
+			expect(await before).toBe("state failed\n");
+			const end = first.length + "state failed\n".length;
+			expect(await upTo(end)).toBe("");
+			expect(await s.read(`tasks/${n}/wait`)).toBe("failed\n");
+			const across = await opened(`tasks/${n}/wait`);
+			// A post gives it one more try: the same open files go on from there.
+			s.be("worker-1", { busy: true, over: undefined });
+			expect(text(await s.c.read(across, 0))).toBe("working\n");
+			expect(await upTo(end)).toBe("state working\n");
+			const wait = s.read(`tasks/${n}/wait`);
+			const more = upTo(end + "state working\n".length);
+			await sleep(30);
+			s.be("worker-1", gone);
+			expect([await wait, await more]).toEqual(["failed\n", "state failed\n"]);
+			// Whoever follows it from the start has it all, to the last end.
+			expect(await s.read(`tasks/${n}/events`)).toBe(`${first}state failed\nstate working\nstate failed\n`);
 		} finally {
 			await s.close();
 		}
