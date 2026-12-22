@@ -10,10 +10,18 @@ export interface SessionModel {
 	cost?: { input?: number; output?: number };
 }
 
+/** What is asked of one member, before it has an entry in a plan. */
+export interface MemberInput {
+	id: string;
+	role: "worker" | "verifier";
+	brief: string;
+	workspace?: "worktree" | "shared" | "readonly";
+}
+
 export interface PlanInput {
 	id: string;
 	goal: string;
-	members: { id: string; role: "worker" | "verifier"; brief: string; workspace?: "worktree" | "shared" | "readonly" }[];
+	members: MemberInput[];
 }
 
 const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -38,28 +46,55 @@ export const slug = (s: string): string =>
 	s
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
-		.slice(0, 32) || "swarm";
+		.replace(/^-+/, "")
+		.slice(0, 32)
+		.replace(/-+$/, "") || "swarm";
 
 /** Rough planning estimate: ~60k input and ~8k output tokens per member over a run, at uncached rates. */
 export function estimateCost(model: HostedModel, members: number): number {
 	return (members * (60_000 * model.price.input + 8_000 * model.price.output)) / 1e6;
 }
 
+/** Where a run's members can work: whether in a git repository, and whether that has no commits yet. */
+export interface GitState {
+	git?: boolean;
+	snapshot?: boolean;
+}
+
 /**
- * Bind a swarm_plan call to the session's model. With git false (the folder is not in a git
- * repository) every member gets a subfolder of its own, whatever the plan asked for: worktrees need
- * a repository. With snapshot (a repository with no commits) shared members get worktrees: the
+ * Names no member may have: the board's other authors, each with a key of its own (identity.ts); none,
+ * who reads the run's files without one; and main, the last part of the team branch's name.
+ */
+const RESERVED: ReadonlySet<string> = new Set(["coordinator", "monitor", "user", "system", "none", "main"]);
+
+/**
+ * A member's entry in a plan, from what is asked of it, for the members a run starts with and for one
+ * that joins it later. `team` are the members the plan has already. With git false (the folder is not
+ * in a git repository) it gets a subfolder of its own, whatever was asked for: worktrees need a
+ * repository. With snapshot (a repository with no commits) a shared member gets a worktree: the
  * user's checkout has no history to land work on.
  */
-export function buildPlan(
-	input: PlanInput,
-	model: HostedModel,
-	opts: { git?: boolean; snapshot?: boolean } = {},
-): SwarmPlan {
+export function planMember(input: MemberInput, team: readonly PlanMember[], opts: GitState = {}): PlanMember {
+	if (!/[a-z0-9]/i.test(input.id)) throw new Error("A member's id needs letters or digits, such as docs-writer");
+	const id = slug(input.id);
+	if (RESERVED.has(id)) throw new Error(`@${id} is a name swarmfs uses itself: give the member another id`);
+	if (team.some((m) => m.id === id)) throw new Error(`@${id} is taken: give the member an id of its own`);
+	const brief = input.brief.trim();
+	if (!brief) throw new Error(`@${id} needs a brief: what it is to do, and what done looks like`);
+	const asked = input.workspace ?? (input.role === "verifier" ? "readonly" : "worktree");
+	const kind = opts.git === false ? "folder" : opts.snapshot && asked === "shared" ? "worktree" : asked;
+	return {
+		id,
+		role: input.role,
+		workspace: kind === "worktree" ? { kind, branch: `swarm/${id}` } : { kind },
+		brief,
+	};
+}
+
+/** Bind a swarm_plan call to the session's model (see planMember for where each member works). */
+export function buildPlan(input: PlanInput, model: HostedModel, opts: GitState = {}): SwarmPlan {
 	const git = opts.git ?? true;
 	const id = slug(input.id || input.goal);
-	const seen = new Set(["coordinator", "monitor"]);
 	const members: PlanMember[] = [
 		{
 			id: "coordinator",
@@ -70,19 +105,7 @@ export function buildPlan(
 				: "Relays the user's instructions, answers questions and finishes the run when @verifier signs off.",
 		},
 	];
-	for (const m of input.members) {
-		const mid = slug(m.id);
-		if (seen.has(mid)) throw new Error(`Duplicate or reserved member id @${mid}`);
-		seen.add(mid);
-		const asked = m.workspace ?? (m.role === "verifier" ? "readonly" : "worktree");
-		const kind = !git ? "folder" : opts.snapshot && asked === "shared" ? "worktree" : asked;
-		members.push({
-			id: mid,
-			role: m.role,
-			workspace: kind === "worktree" ? { kind, branch: `swarm/${mid}` } : { kind },
-			brief: m.brief.trim(),
-		});
-	}
+	for (const m of input.members) members.push(planMember(m, members, opts));
 	if (!members.some((m) => m.role === "worker")) throw new Error("A swarm needs at least one worker");
 	members.push({
 		id: "monitor",
