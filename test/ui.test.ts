@@ -2,11 +2,13 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { fixturePlan, fixtureSnapshot, SCENES, type Scene } from "../src/fixtures/gguf-peek.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
+import type { AgentAsk } from "../src/suggestion.ts";
 import type { HostedModel } from "../src/types.ts";
 import { BoardView } from "../src/ui/board.ts";
 import { clip, duration, type RenderKit, type Th, tokens, usd } from "../src/ui/format.ts";
 import { plainKit } from "../src/ui/plain.ts";
 import { planLines, SNAPSHOT_NOTICE, startChoices, toggleWorkspaces } from "../src/ui/plan.ts";
+import { addArgs, askChoices, askText, askUser, suggestionsText } from "../src/ui/suggest.ts";
 import { statusText, trayLines } from "../src/ui/tray.ts";
 import { TriageView } from "../src/ui/triage.ts";
 
@@ -183,6 +185,136 @@ describe("plan card", () => {
 			}
 			expect(block.split("\n").length).toBeGreaterThanOrEqual(5);
 		}
+	});
+});
+
+describe("the question of a new agent for a run", () => {
+	const BRIEF = "Write README.md:\n- what it does\n- how to run it";
+	const ASK: AgentAsk = {
+		by: "worker-1",
+		member: {
+			id: "docs",
+			role: "worker",
+			workspace: { kind: "worktree", branch: "swarm/t-1/docs" },
+			brief: BRIEF,
+		},
+		why: "nobody owns the README",
+		known: false,
+		seq: 7,
+	};
+	/** A user who answers each dialog in turn, by the start of the choice or with a text; and what they saw. */
+	function user(...answers: (string | undefined)[]) {
+		const seen: string[] = [];
+		const answer = (title: string) => {
+			seen.push(title);
+			if (!answers.length) throw new Error(`asked once too often: ${title}`);
+			return answers.shift();
+		};
+		const ui = {
+			select: async (title: string, choices: string[]) => {
+				const a = answer(title);
+				return a === undefined ? undefined : choices.find((c) => c.startsWith(a));
+			},
+			input: async (title: string) => answer(title),
+			editor: async (_title: string, prefill?: string) => answer(`editor: ${prefill}`),
+		};
+		return { ui, seen };
+	}
+	const on = new AbortController().signal;
+
+	it("says who suggests it, whether this host knows it, and all of the brief, with the agent's words last", () => {
+		expect(askText(ASK)).toBe(
+			[
+				"@worker-1 suggests a new agent for this run, @docs (worker). Add it?",
+				"",
+				"@docs is a new agent on this host.",
+				"Workspace: swarm/t-1/docs",
+				"",
+				"Why: nobody owns the README",
+				"",
+				"Its brief:",
+				BRIEF,
+			].join("\n"),
+		);
+		const long = "Every line of it. ".repeat(220);
+		const known = askText({ ...ASK, known: true, minutesLeft: 12, member: { ...ASK.member, brief: long } });
+		expect(known).toContain("This host knows @docs: it keeps its SOUL.md and memory.md from earlier runs.\n");
+		expect(known).toContain("About 12 minutes of the run are left.\n");
+		expect(known.endsWith(long)).toBe(true);
+		// The user's own request gives no reason, and no one to name.
+		const { by: _, ...own } = { ...ASK, why: "" };
+		expect(askText(own)).toMatch(/^Add @docs \(worker\) to this run\?\n/);
+		expect(askText(own)).not.toContain("Why:");
+	});
+
+	it("adds nothing on Enter alone, nor after one key, when the question opened by itself", () => {
+		const labels = (ask: AgentAsk) => askChoices(ask).map(([, label]) => label);
+		expect(labels(ASK)).toEqual([
+			"Decide later  · /swarm suggestions shows this again",
+			"Edit its brief",
+			"Add @docs  · starts a Pi member (pi --mode rpc), creates a worktree, makes a new agent",
+			"No",
+			"No, and tell @worker-1 why",
+			"No, and take no more suggestions in this run",
+		]);
+		// Written to the file `suggest` by the user: there is no agent to tell, or to stop.
+		expect(labels({ ...ASK, by: "user" })).toEqual([...labels(ASK).slice(0, 3), "No"]);
+		// The user's own command: they are there to say yes. It names what the yes makes.
+		const { by: _, ...own } = ASK;
+		expect(labels(own)).toEqual([labels(ASK)[2], "Edit its brief", "Cancel"]);
+		const add = (kind: "readonly" | "folder" | "shared") =>
+			labels({ ...own, known: true, member: { ...ASK.member, workspace: { kind } } })[0]!.split(" · ")[1];
+		expect(add("readonly")).toBe("starts a Pi member (pi --mode rpc), creates a checkout");
+		expect(add("folder")).toBe("starts a Pi member (pi --mode rpc), creates a folder");
+		expect(add("shared")).toBe("starts a Pi member (pi --mode rpc)");
+	});
+
+	it("shows the brief again as the user edited it, before the yes", async () => {
+		const u = user("Edit", "Write README.md in Portuguese ", "Edit", "  ", "Edit", undefined, "Add");
+		expect(await askUser(u.ui, ASK, on)).toEqual({ add: true, brief: "Write README.md in Portuguese" });
+		expect(u.seen[1]).toBe(`editor: ${BRIEF}`);
+		// An empty text, or Escape in the editor, leaves it as it was.
+		for (const i of [2, 4, 6])
+			expect(u.seen[i]!.endsWith("Its brief, as you edited it:\nWrite README.md in Portuguese")).toBe(true);
+		expect(await askUser(user("Add").ui, ASK, on)).toEqual({ add: true });
+		expect(await askUser(user("Edit", BRIEF, "Add").ui, ASK, on)).toEqual({ add: true });
+	});
+
+	it("takes a no, with why, or with no more of them; Escape puts it off", async () => {
+		const says = async (...answers: (string | undefined)[]) => askUser(user(...answers).ui, ASK, on);
+		expect(await says("No")).toEqual({ add: false });
+		expect(await says("No, and take")).toEqual({ add: false, noMore: true });
+		expect(await says("No, and tell", " the README can wait ")).toEqual({ add: false, reason: "the README can wait" });
+		// Escape at the reason goes back to the question.
+		expect(await says("No, and tell", undefined, "Add")).toEqual({ add: true });
+		expect(await says("Decide later")).toBeUndefined();
+		expect(await says(undefined)).toBeUndefined();
+	});
+
+	it("is no yes once the run has ended, whatever was chosen", async () => {
+		const run = new AbortController();
+		const u = user("Edit", "Write less", "Add");
+		const { editor } = u.ui;
+		// The editor stays open when the run ends; the question does not come back.
+		u.ui.editor = async (title, prefill) => {
+			run.abort();
+			return editor(title, prefill);
+		};
+		expect(await askUser(u.ui, ASK, run.signal)).toBeUndefined();
+	});
+
+	it("reads what /swarm add-agent was given, and says how many suggestions are left", () => {
+		expect(addArgs(" @docs worker Write README.md:\n  how to run it ")).toEqual({
+			id: "docs",
+			role: "worker",
+			brief: "Write README.md:\n  how to run it",
+			why: "",
+		});
+		for (const bad of ["", "docs", "docs worker", "docs writer Write README.md", "docs workers Write"])
+			expect(addArgs(bad), bad).toBeUndefined();
+		expect(suggestionsText({ on: true, most: 3, left: 2 })).toContain("may suggest 2 more");
+		expect(suggestionsText({ on: false, most: 3, left: 2 })).toContain("/swarm suggestions on lets them");
+		expect(suggestionsText({ on: false, most: 0, left: 0 })).toContain("the setting suggestAgents is 0");
 	});
 });
 
