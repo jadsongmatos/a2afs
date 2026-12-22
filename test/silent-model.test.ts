@@ -328,7 +328,9 @@ describe("a coordinator whose model goes silent, in real Pi", () => {
 		if (r.member === "worker-1" && r.turn === 0 && r.step === 2)
 			return { tool: "post_message", args: { text: "reader.py landed, @verifier", kind: "result" } };
 		if (r.member === "verifier" && seen.includes("reader.py landed") && !seen.includes("signed off")) {
-			if (r.step === 1) return { tool: "bash", args: { command: `git rev-parse --short ${branch}` } };
+			// It may read of the commit in its first turn or be woken for it: either way it runs a command there first.
+			const check = `git rev-parse --short ${branch}`;
+			if (!seen.includes(check)) return { tool: "bash", args: { command: check } };
 			const sha = /\b[0-9a-f]{7,40}\b/.exec(JSON.stringify(r.messages.at(-1)))?.[0];
 			return {
 				tool: "post_message",
