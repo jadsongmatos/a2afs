@@ -59,7 +59,8 @@ const commit = (by: string, id: string, name: string, files: Record<string, stri
 async function servedTasks(opts: { keys?: boolean } = {}) {
 	let now = START;
 	const signers = new Map([...ROSTER, "user", "system"].map((id) => [id, Signer.generate()]));
-	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-tasks-")), ROSTER, () => now);
+	// The user may be named in a post too, and has no standing: they are no member.
+	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-tasks-")), [...ROSTER, "user"], () => now);
 	if (opts.keys !== false) board.keys = { pubkeyOf: (id) => signers.get(id)?.pubkey, signer: (id) => signers.get(id) };
 	const stand = new Map<string, Standing>(ROSTER.map((id) => [id, { told: 0, busy: false, activity: "parked" }]));
 	const gave: Delivery = { artifacts: [], left: [] };
@@ -136,8 +137,8 @@ describe("tasks", () => {
 			s.post("user", { text: "hello all" });
 			s.brief(["worker-1"], "Write the parser, src/csv.py.\nTell @verifier when it is ready.");
 			s.brief(["worker-2", "verifier"], "Agree on the test files");
-			s.brief([], "Notes for @worker-2, who is asked here only by name");
-			s.brief([], "For no one");
+			s.brief([], "@user wants notes from @worker-2, who is asked here only by name");
+			s.brief([], "For no one, and @user knows");
 			const entries = parseNdb(await s.read("tasks/ndb"));
 			expect(entries.map((e) => [attrValue(e, "task"), attrValues(e, "agent")])).toEqual([
 				["2", ["worker-1"]],
@@ -165,7 +166,7 @@ describe("tasks", () => {
 				"history",
 				"artifacts",
 			]);
-			// The brief for no one stays a post, and nothing here takes a write.
+			// The brief for no member stays a post, and nothing here takes a write.
 			await expect(s.read("tasks/5/status")).rejects.toThrow("file does not exist");
 			for (const f of ["ndb", "events", "2/status", "2/wait", "2/json"])
 				await expect(s.c.withOpen(`tasks/${f}`, OWRITE, async () => {})).rejects.toThrow("permission denied");

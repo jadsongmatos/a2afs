@@ -189,13 +189,13 @@ export function taskFiles(
 	/**
 	 * The members a brief is for: those its author named in To, whom its signature covers (its `p`
 	 * tags). The board adds to `to` whoever the text mentions, who is not asked for the work. Only
-	 * when To names no one is it for the first one mentioned.
+	 * when To names no one is it for the first member mentioned.
 	 */
 	function askedOf(e: BoardEntry): MemberId[] {
 		const byKey = new Map(keys().map(([id, key]) => [key, id]));
 		const named = (e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" && byKey.get(key ?? "")) || []);
 		const ids = [...new Set(named)].filter((id) => e.to.includes(id));
-		return ids.length ? ids : e.to.slice(0, 1);
+		return ids.length ? ids : e.to.filter((id) => src.standing(id)).slice(0, 1);
 	}
 
 	/** The tasks `id` knows it has, oldest first. The first is in its prompt; it is told of the others by a wake or a read. */
