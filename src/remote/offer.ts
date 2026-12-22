@@ -22,7 +22,7 @@ export const LIST_MAX = 256 * 1024;
 /** The largest message between two computers: a post has at most 32768 characters (../board/store.ts), which JSON may double. */
 export const WIRE_MSIZE = 128 * 1024;
 /** What one connection of another computer may make this end hold. */
-export const WIRE_LIMITS: ConnLimits = { fids: 128, requests: 64, unsent: 1024 * 1024 };
+export const WIRE_LIMITS: ConnLimits = { fids: 128, requests: 64, rate: 200, unsent: 1024 * 1024 };
 
 /** The list as the other end reads it. A list that is too long is cut at a whole card. */
 export function listText(agents: { id: string; card: AgentCard }[]): string {
@@ -59,10 +59,10 @@ export interface OfferOpts {
 
 export class Offer {
 	readonly server: Server;
-	private list = "";
+	private list = Buffer.alloc(0);
 	private given = 0;
 	/** The reads of the list that wait for the next one. */
-	private next = new Condition<string>();
+	private next = new Condition<Buffer>();
 
 	constructor(private o: OfferOpts) {
 		const status = (id: string): Node =>
@@ -78,10 +78,9 @@ export class Offer {
 
 	/** The list again and again, for as long as it is read. Each open file has a place of its own in it. */
 	private listNode(): Node {
+		/** The list it reads now, which every reader shares, and how much of it is read. */
 		interface Place {
-			/** The list it reads now, and how much of it is read. */
 			list?: Buffer;
-			text?: string;
 			at: number;
 		}
 		return {
@@ -98,8 +97,7 @@ export class Offer {
 				if (!p.list || p.at >= p.list.length) {
 					// What changed since this file's last list is given at once. Otherwise the read waits, and
 					// look() hands it the next list.
-					p.text = p.text !== this.list ? this.list : await this.next.wait(signal);
-					p.list = Buffer.from(p.text);
+					p.list = p.list !== this.list ? this.list : await this.next.wait(signal);
 					p.at = 0;
 				}
 				const part = p.list.subarray(p.at, p.at + count);
@@ -111,11 +109,12 @@ export class Offer {
 
 	/** Look at the agents again, and hand the list to the reads that wait when it changed or has stood long enough. */
 	look(now = Date.now()): void {
-		const list = listText(this.o.agents());
-		if (list === this.list && now - this.given < this.o.againMs) return;
-		this.list = list;
+		const list = Buffer.from(listText(this.o.agents()));
+		const same = list.equals(this.list);
+		if (same && now - this.given < this.o.againMs) return;
+		if (!same) this.list = list;
 		this.given = now;
-		this.next.signalAll(list);
+		this.next.signalAll(this.list);
 	}
 
 	close(): Promise<void> {

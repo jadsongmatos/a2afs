@@ -7,10 +7,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Signer } from "../src/identity.ts";
 import { Client } from "../src/ninep/client.ts";
 import { parseDial } from "../src/ninep/dial.ts";
-import { OREAD, pack } from "../src/ninep/fcall.ts";
+import { NOTAG, OREAD, pack } from "../src/ninep/fcall.ts";
 import { Gate } from "../src/ninep/gate.ts";
 import { type ConnLimits, Server } from "../src/ninep/server.ts";
-import { Change, dir, logFile, textFile } from "../src/ninep/tree.ts";
+import { Change, dir, logFile, type Node, textFile } from "../src/ninep/tree.ts";
 import { dialTls, type Listener, linkKey, listenTls, type Way } from "../src/remote/channel.ts";
 
 const cleanups: (() => unknown)[] = [];
@@ -195,7 +195,7 @@ async function limited(limits: ConnLimits) {
 
 describe("what one connection may make this end hold", () => {
 	it("bounds the open files and the requests that wait", async () => {
-		const dial = await limited({ fids: 4, requests: 2, unsent: 1024 });
+		const dial = await limited({ fids: 4, requests: 2, rate: 1000, unsent: 1024 });
 		const c = await Client.dial(dial, { uname: "x" });
 		cleanups.push(() => c.close());
 		// The root is one of them.
@@ -209,10 +209,52 @@ describe("what one connection may make this end hold", () => {
 		await expect(c.read(fids[0]!, 0)).rejects.toThrow("too many requests at once");
 	});
 
+	it("counts a request until its work is done, whatever became of its tag", async () => {
+		// A file whose reads never end, not even when they are flushed.
+		let began = 0;
+		const slow: Node = {
+			...textFile("/slow", () => ""),
+			read: () => {
+				began++;
+				return new Promise(() => {});
+			},
+		};
+		const server = new Server({
+			limits: { fids: 8, requests: 3, rate: 1000, unsent: 1024 * 1024 },
+			attach: () => dir("/", () => [slow]),
+		});
+		const dial = parseDial(await server.announce("tcp!127.0.0.1!0")) as { host: string; port: number };
+		cleanups.push(() => server.close());
+		const sock = netConnect(dial.port, dial.host);
+		cleanups.push(() => sock.destroy());
+		const c = await Client.over(sock, { uname: "x" });
+		const fid = await c.walk("slow");
+		await c.open(fid, OREAD);
+		// One tag again and again, and NOTAG, which only a Tversion may have; each read is given up on.
+		const read = (tag: number) => pack({ type: "Tread", tag, fid, offset: 0n, count: 1 });
+		const flush = pack({ type: "Tflush", tag: 901, oldtag: 900 });
+		sock.write(Buffer.concat(Array.from({ length: 20 }, () => Buffer.concat([read(900), flush, read(NOTAG)]))));
+		await expect(c.walk("slow")).rejects.toThrow("too many requests at once");
+		expect(began).toBe(3);
+	});
+
+	it("takes so many requests in a second, and the rest in the next", async () => {
+		const dial = await limited({ fids: 100, requests: 100, rate: 20, unsent: 1024 * 1024 });
+		const start = performance.now();
+		const c = await Client.dial(dial, { uname: "x" });
+		cleanups.push(() => c.close());
+		const done: number[] = [];
+		await Promise.all(Array.from({ length: 45 }, () => c.walk("a").then(() => done.push(performance.now() - start))));
+		// The two that attached count too. Nothing is refused.
+		expect(done).toHaveLength(45);
+		expect(done.filter((ms) => ms < 990)).toHaveLength(18);
+		expect(done.filter((ms) => ms < 1990)).toHaveLength(38);
+	});
+
 	it("reads no more requests while the client does not take its answers", async () => {
 		const big = new Server({
 			owner: "lab",
-			limits: { fids: 8, requests: 500, unsent: 64 * 1024 },
+			limits: { fids: 8, requests: 500, rate: 1_000_000, unsent: 64 * 1024 },
 			maxMsize: 8192,
 			attach: () => dir("/", () => [textFile("/a", () => "x".repeat(8000))]),
 		});

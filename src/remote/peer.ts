@@ -46,6 +46,8 @@ export interface Times {
 	answerMs: number;
 	/** How often a list of agents is given again when nothing changed. */
 	againMs: number;
+	/** How long the other computer's next list waits to be read: each one changes this host's registry. */
+	listMs: number;
 	/** The looks in a row that find nothing new heard on a connection before it counts as dead. */
 	quiet: number;
 	/** The wait before dialing again: doubled each time, up to the most. */
@@ -57,6 +59,7 @@ export const TIMES: Times = {
 	tickMs: 1000,
 	answerMs: 10_000,
 	againMs: 8000,
+	listMs: 100,
 	quiet: 25,
 	dialMs: 1000,
 	dialMostMs: 30_000,
@@ -66,7 +69,7 @@ const KEY = /^[0-9a-f]{64}$/;
 /** The posts one computer may hand over here in a minute: each may wake an agent, which costs its user money. */
 export const LETTERS_A_MINUTE = 20;
 /** The connections of one computer at once, those that are still being set up among them. */
-const LINKS_MAX = 8;
+export const LINKS_MAX = 4;
 /** The authors here that one computer can answer though they are not offered to it, and the posts remembered for that. */
 const WRITERS_MAX = 32;
 const SENT_MAX = 500;
@@ -298,6 +301,7 @@ export class Peer {
 						old?.close();
 					}
 					await this.listed(l.agents, c);
+					await new Promise((r) => setTimeout(r, this.o.times.listMs));
 				}
 				if (!part.length || parts > 64 || text.length > LIST_MAX) throw new Error("it gives no list of its agents");
 			}

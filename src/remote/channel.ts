@@ -73,6 +73,13 @@ export async function listenTls(
 	const where = parseDial(dial);
 	if ("path" in where) throw new Error(`cannot listen at ${dial}: use tcp!<ip>!<port>`);
 	const proved = new WeakMap<TLSSocket, string>();
+	// The key of each accepted computer, worked out once: whoever knows its public key can ask for it.
+	const keys = new Map<string, Buffer>();
+	const keyOf = (pubkey: string): Buffer => {
+		const key = keys.get(pubkey) ?? linkKey(opts.signer, pubkey, opts.signer.pubkey);
+		keys.set(pubkey, key);
+		return key;
+	};
 	const server = createServer({
 		...SUITE,
 		ALPNProtocols: Object.values(PROTOCOL),
@@ -82,7 +89,7 @@ export async function listenTls(
 		pskCallback(sock, identity) {
 			if (!KEY.test(identity) || !opts.accepted(identity)) return null;
 			proved.set(sock, identity);
-			return linkKey(opts.signer, identity, opts.signer.pubkey);
+			return keyOf(identity);
 		},
 	});
 	server.maxConnections = opts.connections;

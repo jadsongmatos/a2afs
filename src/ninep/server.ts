@@ -48,8 +48,10 @@ export interface AuthConversation {
 export interface ConnLimits {
 	/** Fids at once, open files among them. */
 	fids: number;
-	/** Requests at once that are not answered yet, reads that wait among them. */
+	/** Requests at once whose work is not done: reads that wait among them, and flushed ones that still run. */
 	requests: number;
+	/** Requests in one second: past it, the server reads no more of them until the second is over. */
+	rate: number;
 	/** Bytes of answers the client has not taken yet: past it, the server reads no more of its requests until it has. */
 	unsent: number;
 }
@@ -119,6 +121,14 @@ class Conn {
 	private buf: Buffer = Buffer.alloc(0);
 	private fids = new Map<number, FidState>();
 	private pending = new Map<number, AbortController>();
+	/** The requests whose work is not done, whatever became of their tags. */
+	private running = 0;
+	/** The requests taken since the time `second` began. */
+	private taken = 0;
+	private second = 0;
+	/** Why no more requests are read now: the client has not taken its answers, or it asked too much this second. */
+	private full = false;
+	private late = false;
 	private msize = DEFAULT_MSIZE;
 
 	constructor(
@@ -139,7 +149,7 @@ class Conn {
 				this.sock.destroy();
 				return;
 			}
-			if (this.buf.length < size) return;
+			if (this.buf.length < size || !this.inTime()) return;
 			const frame = this.buf.subarray(0, size);
 			this.buf = this.buf.subarray(size);
 			let f: Fcall;
@@ -153,13 +163,47 @@ class Conn {
 		}
 	}
 
+	/** Whether one more request may be taken now. When not, the rest is read once the second is over. */
+	private inTime(): boolean {
+		const { limits } = this.opts;
+		if (!limits) return true;
+		if (this.late) return false;
+		const at = performance.now();
+		if (at - this.second >= 1000) {
+			this.second = at;
+			this.taken = 0;
+		}
+		if (this.taken++ < limits.rate) return true;
+		this.late = true;
+		this.flow();
+		setTimeout(
+			() => {
+				this.late = false;
+				if (this.sock.destroyed) return;
+				this.flow();
+				this.input(Buffer.alloc(0));
+			},
+			1000 - (at - this.second),
+		).unref();
+		return false;
+	}
+
+	private flow(): void {
+		if (this.full || this.late) this.sock.pause();
+		else this.sock.resume();
+	}
+
 	private send(f: Fcall): void {
 		if (this.sock.destroyed) return;
 		this.sock.write(pack(f));
 		const { limits } = this.opts;
-		if (limits && this.sock.writableLength > limits.unsent && !this.sock.isPaused()) {
-			this.sock.pause();
-			this.sock.once("drain", () => this.sock.resume());
+		if (limits && !this.full && this.sock.writableLength > limits.unsent) {
+			this.full = true;
+			this.flow();
+			this.sock.once("drain", () => {
+				this.full = false;
+				this.flow();
+			});
 		}
 	}
 
@@ -171,18 +215,20 @@ class Conn {
 			this.send({ type: "Rflush", tag: f.tag });
 			return;
 		}
-		if (this.opts.limits && this.pending.size >= this.opts.limits.requests) {
+		if (this.opts.limits && this.running >= this.opts.limits.requests) {
 			this.send({ type: "Rerror", tag: f.tag, ename: "too many requests at once" });
 			return;
 		}
 		const ctl = new AbortController();
 		if (f.tag !== NOTAG) this.pending.set(f.tag, ctl);
+		this.running++;
 		let reply: Fcall;
 		try {
 			reply = await this.answer(f, ctl.signal);
 		} catch (err) {
 			reply = { type: "Rerror", tag: f.tag, ename: err instanceof Error ? err.message : String(err) };
 		}
+		this.running--;
 		if (this.pending.get(f.tag) === ctl) this.pending.delete(f.tag);
 		if (!ctl.signal.aborted) this.send(reply);
 	}

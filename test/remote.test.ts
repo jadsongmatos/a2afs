@@ -18,7 +18,7 @@ import { dir, type Node, textFile } from "../src/ninep/tree.ts";
 import { loadPolicy } from "../src/policy.ts";
 import { dialTls, listenTls } from "../src/remote/channel.ts";
 import { AGENTS_MAX, LIST_MAX } from "../src/remote/offer.ts";
-import { cardFrom, LETTERS_A_MINUTE } from "../src/remote/peer.ts";
+import { cardFrom, LETTERS_A_MINUTE, LINKS_MAX } from "../src/remote/peer.ts";
 import type { Lookup } from "../src/remote/resolve.ts";
 import { Remote } from "../src/remote/service.ts";
 import type { BoardEntry } from "../src/types.ts";
@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 /** The waits of the connections, short. */
-const FAST = { tickMs: 20, answerMs: 2000, againMs: 100, quiet: 75, dialMs: 20, dialMostMs: 100 };
+const FAST = { tickMs: 20, answerMs: 2000, againMs: 100, listMs: 10, quiet: 75, dialMs: 20, dialMostMs: 100 };
 
 type Computer = ReturnType<typeof computer>;
 
@@ -600,6 +600,25 @@ describe("the connections", () => {
 		expect([...c.notices, ...d.notices].filter((n) => n.includes("does not answer"))).toEqual([]);
 	});
 
+	it("are so many from one computer: a new one takes the place of the oldest", async () => {
+		const [a, b] = [computer(), computer()];
+		b.accept(`listen=tcp!127.0.0.1!0\n\nsys=home pubkey=${a.key}\n\toffer=*\n`);
+		await b.remote.start();
+		const wires: Client[] = [];
+		for (let i = 0; i < LINKS_MAX + 2; i++) wires.push(await wire(a, b));
+		const works = () =>
+			Promise.all(
+				wires.map((c) =>
+					c.readdir("agents").then(
+						() => true,
+						() => false,
+					),
+				),
+			);
+		await until(async () => (await works()).filter(Boolean).length === LINKS_MAX);
+		expect(await works()).toEqual([false, false, true, true, true, true]);
+	});
+
 	it("find a computer by a name, in ndb first and then in the DNS, and still know it by its key", async () => {
 		const [a, b, other] = [computer(), computer(), computer()];
 		await b.run(["tester"]);
@@ -722,6 +741,20 @@ describe("what comes from another computer", () => {
 		await hostile(c, once(`${many.join("\n")}\nend=${many.length}\n\n`));
 		await until(() => c.names().length > 0);
 		expect(c.names()).toHaveLength(AGENTS_MAX);
+	});
+
+	it("changes this host's registry only so many times a second", async () => {
+		const a = computer();
+		const { pubkey } = Signer.generate();
+		// A new list at every read, two at a time: the same agent, with another description.
+		let n = 0;
+		const card = () => `agent=w pubkey=${pubkey} description=${n++}\n\nend=1\n\n`;
+		await hostile(a, () => Buffer.from(card() + card()));
+		await until(() => n > 6);
+		const [from, start] = [n, performance.now()];
+		await new Promise((r) => setTimeout(r, 300));
+		// A timer may be a little early, and the two lists of a read have each a number before they are taken.
+		expect(n - from).toBeLessThanOrEqual((performance.now() - start) / (FAST.listMs - 1) + 2);
 	});
 
 	it("cannot say more in this host's registry than what each agent is", async () => {
