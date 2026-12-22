@@ -2,7 +2,16 @@
 // plan.json, members.json and results.json beside it. Members reach it through the run's files (files.ts).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanText, eventId, postTemplate, type Signer, SKEW_S, verifyEvent } from "../identity.ts";
+import {
+	cleanText,
+	eventId,
+	type NostrEvent,
+	postKindOf,
+	postTemplate,
+	type Signer,
+	SKEW_S,
+	verifyEvent,
+} from "../identity.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import type { BoardEntry, MemberId, PostKind, PostSignature } from "../types.ts";
@@ -32,6 +41,9 @@ export interface BoardKeys {
 	signer(author: string): Signer | undefined;
 }
 
+/** The most characters a post to an agent outside the run may have: it goes to another board as one message (outside.ts). */
+export const OUTSIDE_MAX = 32 * 1024;
+
 export interface BoardPage {
 	entries: BoardEntry[];
 	last: number;
@@ -58,6 +70,11 @@ export class LocalBoard implements BoardBackend {
 	readonly file: string;
 	/** The keys posts are signed and checked with; without them (as in some tests), posts are not signed. */
 	keys: BoardKeys | undefined;
+	/**
+	 * The public key of an agent outside the run, by its name on this host (outside.ts), or undefined
+	 * when there is none by that name. Without it, a post is only to the run's own.
+	 */
+	outside: ((id: string) => string | undefined) | undefined;
 
 	constructor(
 		readonly dir: string,
@@ -79,10 +96,18 @@ export class LocalBoard implements BoardBackend {
 		return this.entries.at(-1)?.seq ?? 0;
 	}
 
-	/** Mentioned roster members: explicit recipients plus @names in the text, minus the author. */
+	/** Whether `id` is an agent outside the run that a post may be to. */
+	private isOutside(id: string): boolean {
+		return !this.roster.includes(id) && this.outside?.(id) !== undefined;
+	}
+
+	/**
+	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. A name in the
+	 * text is a member's: a post goes to an agent outside the run only when its author says so in To.
+	 */
 	recipients(entry: Pick<BoardEntry, "from" | "to" | "text">): MemberId[] {
 		const ids = [...entry.to, ...parseMentions(entry.text, this.roster)];
-		return [...new Set(ids)].filter((id) => id !== entry.from && this.roster.includes(id));
+		return [...new Set(ids)].filter((id) => id !== entry.from && (this.roster.includes(id) || this.isOutside(id)));
 	}
 
 	/** Members a post wakes: its recipients, plus its thread or every member under the wake rules. */
@@ -157,11 +182,15 @@ export class LocalBoard implements BoardBackend {
 
 	/**
 	 * Whom a draft is to: those its author named, whom its signature covers (`named`), and with them
-	 * the author of a request it refuses (`to`). Throws when it names no member, or refuses no request.
+	 * the author of a request it refuses (`to`). Throws when it names someone who is not there, or
+	 * refuses no request, or is too long for someone outside the run.
 	 */
-	addressed(author: BoardEntry["from"], draft: Omit<BoardDraft, "text">): { to: MemberId[]; named: MemberId[] } {
+	addressed(
+		author: BoardEntry["from"],
+		draft: Omit<BoardDraft, "text"> & { text?: string },
+	): { to: MemberId[]; named: MemberId[] } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
-		const unknown = to.filter((t) => !this.roster.includes(t));
+		const unknown = to.filter((t) => !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const named = [...new Set(to)];
 		if (draft.kind === "reject") {
@@ -179,6 +208,12 @@ export class LocalBoard implements BoardBackend {
 				);
 			if (asked.from !== "user" && !to.includes(asked.from)) to.push(asked.from);
 		}
+		const far = to.find((t) => this.isOutside(t));
+		const len = draft.text?.length ?? 0;
+		if (far && len > OUTSIDE_MAX)
+			throw new Error(
+				`Post not sent: it is ${len} characters, and a post to an agent outside this run, such as @${far}, has at most ${OUTSIDE_MAX}. Shorten it and post again.`,
+			);
 		return { to, named };
 	}
 
@@ -196,9 +231,35 @@ export class LocalBoard implements BoardBackend {
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
 		entry.to = this.recipients(entry);
+		// The rules wake the run's own: an agent outside gets the post, and its own board wakes it.
 		const wake = draft.mentionsOnly ? entry.to : this.wakeesFor(entry);
-		if (wake.length !== entry.to.length) entry.wake = wake;
+		if (wake.length !== entry.to.filter((id) => this.roster.includes(id)).length) entry.wake = wake;
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
+		return this.record(entry);
+	}
+
+	/**
+	 * Record a post that an agent outside the run signed: its event `e`, which outside.ts has checked,
+	 * under the name `from` that its key has on this host. It is `to` the members it names by key, and
+	 * wakes them alone, whatever the board's wake rules: an @name in its text is a name on its author's host.
+	 */
+	take(from: string, e: NostrEvent, to: MemberId[]): BoardEntry {
+		const answered = e.tags.find((t) => t[0] === "e")?.[1];
+		const ref = answered && this.entries.find((x) => x.nostr?.id === answered)?.seq;
+		const { id, pubkey, created_at, tags, sig } = e;
+		return this.record({
+			seq: this.last + 1,
+			ts: this.clock(),
+			from,
+			to,
+			kind: postKindOf(e.kind)!,
+			text: e.content,
+			...(ref ? { ref } : {}),
+			nostr: { id, pubkey, created_at, tags, sig },
+		});
+	}
+
+	private record(entry: BoardEntry): BoardEntry {
 		appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
 		this.entries.push(entry);
 		// Posting does not advance the author's read cursor: a mention that arrived after its last
