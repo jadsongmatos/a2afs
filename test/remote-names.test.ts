@@ -62,6 +62,13 @@ describe("the hosts file", () => {
 		["listen=tcp!*!5640", /one IP address of this computer/],
 		["listen=tcp!0.0.0.0!5640", /one IP address of this computer/],
 		["listen=tcp!::!5640", /one IP address of this computer/],
+		// "Every address" has more spellings, which would open the port on every network.
+		["listen=tcp!0::0!5640", /one IP address of this computer/],
+		["listen=tcp!0:0:0:0:0:0:0:0!5640", /one IP address of this computer/],
+		["listen=tcp!::0.0.0.0!5640", /one IP address of this computer/],
+		["listen=tcp!::ffff:0.0.0.0!5640", /one IP address of this computer/],
+		["listen=tcp!::FFFF:0:0!5640", /one IP address of this computer/],
+		["listen=tcp!::%eth0!5640", /one IP address of this computer/],
 		["listen=tcp!my-laptop!5640", /one IP address of this computer/],
 		["listen=unix!/tmp/x", /one IP address of this computer/],
 		[`listen=tcp!127.0.0.1!1 pubkey=${B}`, /an entry of its own/],
@@ -71,6 +78,13 @@ describe("the hosts file", () => {
 		expect(h.hosts).toEqual([]);
 		expect(h.problems.join()).toMatch(why);
 	});
+
+	it.each(["127.0.0.1", "192.168.1.5", "::1", "fe80::1%eth0", "2001:db8::ffff:0:0", "::ffff:192.168.1.5"])(
+		"listens at the one address %s",
+		(ip) => {
+			expect(parseHosts(`listen=tcp!${ip}!5640\n`)).toMatchObject({ listen: `tcp!${ip}!5640`, problems: [] });
+		},
+	);
 
 	it.each([
 		[`pubkey=${B}`, /needs sys=/],

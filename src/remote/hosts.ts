@@ -53,6 +53,9 @@ function tcp(dial: string): { host: string; port: number } | undefined {
 	return m && Number(m[2]) <= 65535 ? { host: m[1]!, port: Number(m[2]) } : undefined;
 }
 
+/** Whether `ip` means every address of the computer, in any of its spellings: ::, 0::0, ::ffff:0.0.0.0… */
+const everyAddress = (ip: string): boolean => !/[1-9a-f]/i.test(ip.replace(/%.*$/, "").replace(/^[0:]*:ffff:/i, ""));
+
 /** What the text of a hosts file says, for the computer whose user has the key `self`. */
 export function parseHosts(text: string, self?: string): Hosts {
 	const out: Hosts = { hosts: [], problems: [], entries: parseNdb(text) };
@@ -66,7 +69,7 @@ export function parseHosts(text: string, self?: string): Hosts {
 			const at = listens.length === 1 ? tcp(listens[0]!) : undefined;
 			if (pubkey) bad("listen= is for this computer: put it in an entry of its own, with no pubkey=");
 			else if (out.listen || listens.length > 1) bad("listen= is given twice: this computer listens in one place");
-			else if (!at || !isIP(at.host) || ["0.0.0.0", "::", "::0"].includes(at.host))
+			else if (!at || !isIP(at.host) || everyAddress(at.host))
 				bad(
 					`listen=${listens[0]} must be tcp!<ip>!<port>, with one IP address of this computer: not a name, and not every address`,
 				);
