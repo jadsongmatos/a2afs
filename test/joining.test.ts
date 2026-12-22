@@ -512,6 +512,8 @@ describe("an agent that joins a run", () => {
 		t.c.suggestions.suggest("coordinator", DOCS);
 		expect(t.asked[0]!.ask.minutesLeft).toBe(6);
 		clock = 10 * 60_000;
+		// The time is up already before the monitor's next round, which ends the run.
+		expect(() => t.c.suggestions.suggest("worker-1", DOCS)).toThrow("no agent can join any more: the run's time is up");
 		t.c.runMonitor();
 		expect(t.asked[0]!.signal.aborted).toBe(true);
 		expect(t.posts(/^docs \(#\d+\) is not added: the run's time is up\.$/)).toHaveLength(1);
