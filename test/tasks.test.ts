@@ -59,8 +59,7 @@ const commit = (by: string, id: string, name: string, files: Record<string, stri
 async function servedTasks(opts: { keys?: boolean } = {}) {
 	let now = START;
 	const signers = new Map([...ROSTER, "user", "system"].map((id) => [id, Signer.generate()]));
-	// The user may be named in a post too, and has no standing: they are no member.
-	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-tasks-")), [...ROSTER, "user"], () => now);
+	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-tasks-")), ROSTER, () => now);
 	if (opts.keys !== false) board.keys = { pubkeyOf: (id) => signers.get(id)?.pubkey, signer: (id) => signers.get(id) };
 	const stand = new Map<string, Standing>(ROSTER.map((id) => [id, { told: 0, busy: false, activity: "parked" }]));
 	const gave: Delivery = { artifacts: [], left: [] };
@@ -138,13 +137,20 @@ describe("tasks", () => {
 			s.brief(["worker-1"], "Write the parser, src/csv.py.\nTell @verifier when it is ready.");
 			s.brief(["worker-2", "verifier"], "Agree on the test files");
 			s.brief([], "@user wants notes from @worker-2, who is asked here only by name");
-			s.brief([], "For no one, and @user knows");
+			s.brief(["user", "worker-1"], "Choose a license");
+			// The user is no member, and takes no task.
+			const forNoMember = [s.brief([], "For no one, and @user knows"), s.brief(["user"], "Tell us your budget")];
 			const entries = parseNdb(await s.read("tasks/ndb"));
 			expect(entries.map((e) => [attrValue(e, "task"), attrValues(e, "agent")])).toEqual([
 				["2", ["worker-1"]],
 				["3", ["worker-2", "verifier"]],
 				["4", ["worker-2"]],
+				["5", ["worker-1"]],
 			]);
+			for (const seq of forNoMember) {
+				expect(s.board.entries.find((e) => e.seq === seq)!.to).toEqual(["user"]);
+				await expect(s.read(`tasks/${seq}/status`)).rejects.toThrow("file does not exist");
+			}
 			expect(await s.read("tasks/2/status")).toBe(
 				"task=2 agent=worker-1 from=coordinator state=submitted since=2026-12-22T10:00:02.000Z" +
 					' subject="Write the parser, src/csv.py."\n',
@@ -153,7 +159,7 @@ describe("tasks", () => {
 			expect(await s.read("tasks/2/out")).toBe("");
 			expect(await s.read("tasks/2/id")).toBe("csv-1a2b/2\n");
 			expect(await s.read("tasks/2/context")).toBe("csv-1a2b\n");
-			expect((await s.c.readdir("tasks")).map((d) => d.name)).toEqual(["ndb", "events", "2", "3", "4"]);
+			expect((await s.c.readdir("tasks")).map((d) => d.name)).toEqual(["ndb", "events", "2", "3", "4", "5"]);
 			expect((await s.c.readdir("tasks/2")).map((d) => d.name)).toEqual([
 				"status",
 				"wait",
@@ -166,8 +172,7 @@ describe("tasks", () => {
 				"history",
 				"artifacts",
 			]);
-			// The brief for no member stays a post, and nothing here takes a write.
-			await expect(s.read("tasks/5/status")).rejects.toThrow("file does not exist");
+			// Nothing here takes a write.
 			for (const f of ["ndb", "events", "2/status", "2/wait", "2/json"])
 				await expect(s.c.withOpen(`tasks/${f}`, OWRITE, async () => {})).rejects.toThrow("permission denied");
 		} finally {

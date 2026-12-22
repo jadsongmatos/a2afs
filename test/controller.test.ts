@@ -748,14 +748,20 @@ describe("SwarmController with real Pi children", () => {
 				return fid;
 			};
 			const waits = [await opened(`tasks/${n}/wait`), await opened(`tasks/${v}/wait`)].map((fid) => user.read(fid, 0));
-			// In the user's folder too, where it is mounted.
+			// In the user's folder too, where it is mounted. A search of the artifacts waits for nothing.
 			const folder = join(mkdtempSync(join(tmpdir(), "swarm-user-")), "swarm");
 			if (FUSE) await c.mount(folder);
-			const cat = promisify(execFile)("cat", [join(folder, "tasks", String(n), "wait")], { timeout: 30_000 }).then(
-				(r) => r.stdout,
-				(err) => `${err.stderr}`,
-			);
-			if (FUSE) await sleep(500);
+			const shell = (command: string) =>
+				promisify(execFile)("bash", ["-c", command, "sh", join(folder, "tasks", String(n))], { timeout: 30_000 }).then(
+					(r) => r.stdout,
+					(err) => `${err.stderr}`,
+				);
+			const found = await shell('grep -r "x = 1" "$1/artifacts"');
+			const cat = shell('cat "$1/wait"');
+			if (FUSE) {
+				expect(found).toBe(`${folder}/tasks/${n}/artifacts/1/files/src/reader.py:x = 1\n`);
+				await sleep(500);
+			}
 			cpSync(join(c.runDir, "folders", "worker-1"), join(c.runDir, "folders", "verifier"), { recursive: true });
 			memberPost(c, "verifier", { text: "src/reader.py checked. @coordinator signed off.", kind: "result" });
 			const status = user.readText(`tasks/${n}/events`);
