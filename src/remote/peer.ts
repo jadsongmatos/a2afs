@@ -31,7 +31,7 @@ import { Client } from "../ninep/client.ts";
 import { OREAD } from "../ninep/fcall.ts";
 import { Condition } from "../ninep/tree.ts";
 import type { Registry } from "../registry.ts";
-import { USER } from "../types.ts";
+import { type BoardEntry, USER } from "../types.ts";
 import { dialTls, type Way } from "./channel.ts";
 import { type Host, offers } from "./hosts.ts";
 import { Import } from "./import.ts";
@@ -100,8 +100,10 @@ export interface PeerOpts {
 	times: Times;
 	/** The entries of the hosts file, for what an address means. */
 	entries(): readonly Entry[];
-	/** Whose a key is when it is not this computer's to list: words for the user, or undefined. */
+	/** Whose a key on its list is, when it is not that computer's to list: words for the user, or undefined. */
 	otherwise(pubkey: string): string | undefined;
+	/** Show the user a post to them that came to the address its agents have here. */
+	userPost(entry: BoardEntry): void;
 	/** The other computer began to answer, or stopped. */
 	changed(peer: Peer): void;
 }
@@ -187,6 +189,18 @@ export class Peer {
 
 	private get gone(): string {
 		return `${this.sys} does not answer: ${this.down ?? "the connection was lost"}`;
+	}
+
+	/**
+	 * What the user says of the other computer now. An agent that they no longer offer it is off its list
+	 * at once; so is one that had written there, until it writes there again.
+	 */
+	update(host: Host): void {
+		const had = this.host;
+		this.host = host;
+		if (had.offer.join() !== host.offer.join()) this.writers.clear();
+		if (had.addrs.join() !== host.addrs.join()) this.nextDial = 0;
+		this.offer.look();
 	}
 
 	private queue<T>(fn: () => Promise<T>): Promise<T> {
@@ -346,6 +360,7 @@ export class Peer {
 			system,
 			send: (letter) => this.send(letter),
 			status: (name) => this.status(name),
+			userPost: (entry) => this.o.userPost(entry),
 		});
 		if (!c || this.asking !== c) return;
 		this.here = here;

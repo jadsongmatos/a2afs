@@ -41,6 +41,8 @@ export interface ImportOpts {
 	send(letter: Letter): Promise<string>;
 	/** What an agent there is doing now, by its name here. */
 	status(name: string): Promise<string>;
+	/** Show the user an answer to what they wrote here. */
+	userPost(entry: BoardEntry): void;
 }
 
 const owner = (): string => {
@@ -187,7 +189,10 @@ export class Import {
 	/** An answer to what the user wrote here, from the agent called `from`: keep it on the board here. */
 	receive(from: string, letter: Letter): string {
 		const had = this.board.entries.find((e) => e.nostr?.id === letter.event.id);
-		return letterAnswer((had ?? this.board.take(from, letter.event, [USER])).seq);
+		if (had) return letterAnswer(had.seq);
+		const entry = this.board.take(from, letter.event, [USER]);
+		this.o.userPost(entry);
+		return letterAnswer(entry.seq);
 	}
 
 	/** Send the user's post to those it is for, and say here when it did not arrive. */
@@ -199,7 +204,8 @@ export class Import {
 			await this.o.send({ event, to, replyTo: this.addr });
 		} catch (err) {
 			const text = `#${e.seq} did not reach ${e.to.join(", ")}: ${plainReason(err)}`;
-			this.board.postSync("system", { kind: "system", ref: e.seq, mentionsOnly: true, text });
+			const said = { kind: "system" as const, to: [USER], ref: e.seq, mentionsOnly: true, text };
+			this.o.userPost(this.board.postSync("system", said));
 		}
 	}
 

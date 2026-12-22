@@ -14,7 +14,8 @@
 // The one that dials says which end asks and which end serves, as TLS's application protocol: a
 // computer that cannot be dialed (a laptop behind a router) serves its files on a connection it makes.
 import { constants, hkdfSync } from "node:crypto";
-import { connect, createServer, type TLSSocket } from "node:tls";
+import type { Socket } from "node:net";
+import { connect, createServer, getCiphers, type TLSSocket } from "node:tls";
 import type { Signer } from "../identity.ts";
 import { parseDial } from "../ninep/dial.ts";
 
@@ -32,6 +33,12 @@ const SUITE = {
 
 const KEY = /^[0-9a-f]{64}$/;
 
+/** Why this runtime cannot make such a connection, or undefined when it can. */
+export const linkProblem = (): string | undefined =>
+	getCiphers().includes(SUITE.ciphers.toLowerCase()) && !process.versions.bun
+		? undefined
+		: `this program's runtime has no ${SUITE.ciphers}, which connects two computers: run Pi with Node`;
+
 /**
  * The key of a connection that `client` dials to `server`, for the holder of either secret key
  * (`signer`). Both public keys go in, in their roles, so that a connection to one end can never be
@@ -45,6 +52,7 @@ export function linkKey(signer: Signer, client: string, server: string): Buffer 
 export interface Listener {
 	/** Where it listens, with the port it got. */
 	readonly dial: string;
+	/** Listen no more, and close every connection that came in. */
 	close(): Promise<void>;
 }
 
@@ -78,6 +86,11 @@ export async function listenTls(
 		},
 	});
 	server.maxConnections = opts.connections;
+	const socks = new Set<Socket>();
+	server.on("connection", (sock: Socket) => {
+		socks.add(sock);
+		sock.on("close", () => socks.delete(sock));
+	});
 	server.on("tlsClientError", (_err, sock) => sock.destroy());
 	server.on("secureConnection", (sock) => {
 		sock.on("error", () => {});
@@ -98,7 +111,11 @@ export async function listenTls(
 	const at = server.address();
 	return {
 		dial: `tcp!${where.host}!${typeof at === "object" && at ? at.port : where.port}`,
-		close: () => new Promise((res) => server.close(() => res())),
+		close: () =>
+			new Promise((res) => {
+				server.close(() => res());
+				for (const s of socks) s.destroy();
+			}),
 	};
 }
 
@@ -140,7 +157,7 @@ export async function dialTls(
 			sock.once("error", rej);
 			sock.once("close", () => rej(new Error("it closed the connection")));
 		});
-		if (sock.alpnProtocol !== PROTOCOL[way])
+		if (sock.alpnProtocol !== PROTOCOL[way] || sock.getCipher().name !== SUITE.ciphers)
 			throw new Error("it runs a version of swarmfs that this one cannot talk to");
 	} catch (err) {
 		sock.on("error", () => {});
