@@ -12,13 +12,13 @@
 // They are kept in <Pi's agent folder>/ndb/names, one ndb line per key, like the petnames of a Nostr
 // contact list. One process writes it: the one that has the connections (service.ts).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { isAgentId } from "../a2a.ts";
 import { hasHome } from "../home.ts";
 import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
 import { agentDir, type Registry } from "../registry.ts";
+import { namesPath } from "./hosts.ts";
 
-export const NAMES_FILE = "names";
 /** The authors every host has of its own. */
 const EVERYWHERE = ["user", "system", "monitor", "coordinator"];
 const NAME_MAX = 32;
@@ -60,7 +60,7 @@ export class Names {
 	}
 
 	static forHost(registry: Registry, env: NodeJS.ProcessEnv): Names {
-		return new Names(join(agentDir(env), "ndb", NAMES_FILE), (name) => ownName(name, registry, env));
+		return new Names(namesPath(agentDir(env)), (name) => ownName(name, registry, env));
 	}
 
 	private holder(name: string): Named | undefined {

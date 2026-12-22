@@ -21,10 +21,11 @@ import { join } from "node:path";
 import { isAgentId } from "../a2a.ts";
 import { attrValue, attrValues, type Entry, parseNdb } from "../ndb.ts";
 
-export const HOSTS_FILE = "hosts";
-
 /** The file, in Pi's agent folder. */
-export const hostsPath = (agentDir: string): string => join(agentDir, "ndb", HOSTS_FILE);
+export const hostsPath = (agentDir: string): string => join(agentDir, "ndb", "hosts");
+
+/** Beside it, the names that the other computers' agents have here (names.ts). */
+export const namesPath = (agentDir: string): string => join(agentDir, "ndb", "names");
 
 /** The longest sys=: an agent's name may end in it (names.ts), within an agent name's 32 characters. */
 export const SYS_MAX = 16;

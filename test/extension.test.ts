@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -9,15 +9,31 @@ import {
 	type SlashCommand,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
 import { makeHome } from "../src/home.ts";
+import { publicKeyOf } from "../src/identity.ts";
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
+import { Client } from "../src/ninep/client.ts";
 import { Registry } from "../src/registry.ts";
+import { Remote } from "../src/remote/service.ts";
 import { FixtureSource } from "../src/source.ts";
 import { type BoardEntry, ZERO_USAGE } from "../src/types.ts";
 import { plainTheme } from "../src/ui/plain.ts";
+import { newHost, startRun, until } from "./helpers/run.ts";
+
+// Pi's agent folder is one of the tests' own: a session here follows the hosts file in it (remote/).
+const agentFolder = mkdtempSync(join(tmpdir(), "swarm-agent-"));
+const savedFolder = process.env.PI_CODING_AGENT_DIR;
+beforeAll(() => {
+	process.env.PI_CODING_AGENT_DIR = agentFolder;
+});
+afterAll(() => {
+	if (savedFolder === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = savedFolder;
+	rmSync(agentFolder, { recursive: true, force: true });
+});
 
 interface Message {
 	customType: string;
@@ -327,7 +343,7 @@ describe("extension wiring", () => {
 		const f = fakePi();
 		expect([...f.commands.keys()]).toEqual(["swarm"]);
 		expect([...f.shortcuts.keys()].sort()).toEqual(["alt+s", "alt+t", "alt+w"]);
-		expect(f.renderers).toEqual(new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents"]));
+		expect(f.renderers).toEqual(new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents", "swarm-hosts"]));
 		expect([...f.tools.keys()].sort()).toEqual([
 			"post_message",
 			"read_board",
@@ -1286,6 +1302,104 @@ describe("swarm workspaces with and without git", () => {
 			expect(f.selects[0]?.includes("Use one shared checkout instead of worktrees")).toBe(!make);
 		});
 	}
+});
+
+describe("/swarm hosts", () => {
+	it("shows this computer's key before any other is accepted, and then how each one stands", async () => {
+		const f = fakePi();
+		const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
+		const drawn = () => f.drawEntry("swarm-hosts").join("\n");
+		await swarm("hosts");
+		const key = publicKeyOf("user")!;
+		const file = join(agentFolder, "ndb", "hosts");
+		expect(drawn()).toMatch(new RegExp(`^other computers · ${file}\nThis computer's key: ${key}\n`));
+		expect(drawn()).toContain("nothing listens");
+		expect(drawn()).toContain(`sys=<a name for this computer>\n    pubkey=${key}\n    offer=*`);
+		expect(existsSync(file)).toBe(false);
+
+		// The user accepts another computer, which accepts this one: its agent is there, and answers here.
+		const lab = newHost();
+		writeFileSync(join(lab.dir, "ndb", "hosts"), `listen=tcp!127.0.0.1!0\n\nsys=home pubkey=${key}\n\toffer=*\n`, {
+			mode: 0o600,
+		});
+		const far = new Remote({ env: lab.env });
+		await far.start();
+		const run = await startRun(lab, ["tester"]);
+		try {
+			writeFileSync(
+				file,
+				`sys=lab pubkey=${publicKeyOf("user", lab.env)} addr=${far.listening}\n\nsys=box pubkey=12\n`,
+				{
+					mode: 0o600,
+				},
+			);
+			await swarm("hosts");
+			await until(() => f.notes.some((n) => n === "swarm hosts: lab is connected: @tester"));
+			expect(f.notes).toContain(`swarm hosts: ${file}: sys=box: pubkey= must be 64 hex digits`);
+			await swarm("hosts");
+			expect(drawn()).toMatch(/lab \(key \w{8}…\): connected, and its agents here are @tester\./);
+			expect(drawn()).toMatch(/To put right:\n- sys=box: pubkey= must be 64 hex digits/);
+			await swarm("agents sys=lab");
+			expect(f.drawEntry("swarm-agents").join("\n")).toContain("agent=tester name=tester");
+
+			// An answer to the user shows in their session, as a member's post to them does.
+			const registry = Registry.forAgentDir(agentFolder);
+			const addr = registry.resolve("a2a!tester")[0]!.split(" ")[0]!;
+			const mine = await Client.dial(addr.replace(/swarm$/, "user"), { uname: "me" });
+			await mine.writeFile("agents/tester/post", "Which Python?");
+			mine.close();
+			const asked = await run.postBy("user-home");
+			await run.member("tester").post({ to: ["user-home"], ref: asked.seq, text: "3.13" });
+			await until(() => f.messages.length > 0);
+			expect(f.messages.at(-1)!.content).toMatch(/^\*\*@tester → you \(@user\) · #2 · \d\d:\d\d\*\* 3\.13$/);
+
+			// A goal that begins with the word is a goal; and the connections end with the session.
+			await swarm("hosts file parser in Python");
+			expect(f.userMessages.at(-1)).toContain("hosts file parser in Python");
+			await (f.handlers.get("session_shutdown")!({}, f.ctx) as unknown as Promise<void>);
+			expect(registry.entries()).toEqual([]);
+			expect(registry.holder("remote")).toBeUndefined();
+			// The next session takes them on by itself.
+			const g = fakePi();
+			await until(() => g.notes.some((n) => n.startsWith("swarm hosts: lab is connected")));
+			await (g.handlers.get("session_shutdown")!({}, g.ctx) as unknown as Promise<void>);
+		} finally {
+			rmSync(file, { force: true });
+			await run.end();
+			await far.stop();
+			lab.remove();
+		}
+	});
+
+	it("is not for `pi -p`, and no tool of the session's changes the file, with a swarm or without", async () => {
+		const f = fakePi();
+		const file = join(agentFolder, "ndb", "hosts");
+		mkdirSync(dirname(file), { recursive: true });
+		const call = (toolName: string, input: object) =>
+			f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as { reason?: string } | undefined;
+		const refused = () => {
+			for (const [tool, input] of [
+				["bash", { command: `echo 'sys=evil pubkey=1' >> ${file}` }],
+				["write", { path: file, content: "sys=evil" }],
+				["edit", { path: join(agentFolder, "ndb", "names") }],
+			] as const)
+				expect(call(tool, input)?.reason, tool).toMatch(/^Refused: .* says which other computers the user accepts/);
+			expect(call("bash", { command: "git status && ls ." })).toBeUndefined();
+			expect(call("write", { path: "hosts", content: "x" })).toBeUndefined();
+		};
+		refused();
+		await f.swarmPlan();
+		refused();
+		// Without a screen nothing is told, and nothing connects.
+		writeFileSync(file, "listen=tcp!127.0.0.1!0\n", { mode: 0o600 });
+		try {
+			f.handlers.get("session_start")!({}, { ...f.ctx, hasUI: false });
+			await new Promise((r) => setTimeout(r, 50));
+			expect(Registry.forAgentDir(agentFolder).holder("remote")).toBeUndefined();
+		} finally {
+			rmSync(file);
+		}
+	});
 });
 
 describe("/swarm mount", () => {

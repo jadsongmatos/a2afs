@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { foldersOf } from "./mount.ts";
 import { inside, landsAt } from "./paths.ts";
 import { agentDir } from "./registry.ts";
+import { hostsPath, namesPath } from "./remote/hosts.ts";
 import type { MemberId, MemberRole } from "./types.ts";
 
 export const SOUL_FILE = "SOUL.md";
@@ -149,14 +150,46 @@ export interface OthersOpts {
 	userSocket?: string;
 }
 
+const real = (p: string) => landsAt(p) ?? p;
+
+/** The user's socket (board/files.ts USER_SOCKET) of any run, or of another computer's agents (remote/import.ts). */
+const USERS_SOCKET = /\/swarmfs-[^/]+\/user$/;
+
 /**
- * For agent `self`: why a path is another agent's alone, or undefined when it is not. That is
- * another agent's own folder (or the folder of them all), a teammate's session in the run, and,
- * for a member, Pi's own sessions folder. Symbolic links are followed, so a link does not hide one.
+ * Why a path is the user's alone, whichever agent asks, or undefined when it is not:
+ *
+ *	- the files that say which other computers the user accepts, and what name each of their agents
+ *	  has here (remote/), and the folder they are in, where a file can be put without naming it;
+ *	- the socket of any run through which the user posts.
+ *
+ * Like the rest here, this keeps an agent from a mistake, or from doing what a text it read told it
+ * to. It is no wall: an agent's programs run as the user.
+ */
+export function usersFiles(env: NodeJS.ProcessEnv = process.env): (abs: string) => string | undefined {
+	const dir = agentDir(env);
+	const files = [hostsPath(dir), namesPath(dir)].map(real);
+	const folder = real(dirname(hostsPath(dir)));
+	return (abs) => {
+		const p = real(abs);
+		if (files.some((f) => inside(f, p)))
+			return `${abs} says which other computers the user accepts, and their agents' names here: only the user reads or changes it. To them, /swarm hosts explains it.`;
+		if (p === folder)
+			return `${abs} has the file that says which other computers the user accepts, so no agent uses the folder itself. Name the file you need in it: \`agents\` is the registry that ndbquery reads.`;
+		if (USERS_SOCKET.test(p))
+			return `${abs} is a socket of the user's for the shell: what comes through it is posted as @user, so only the user uses it.`;
+		return undefined;
+	};
+}
+
+/**
+ * For agent `self`: why a path is another agent's alone, or the user's, or undefined when it is
+ * neither. That is another agent's own folder (or the folder of them all), a teammate's session in the
+ * run, for a member, Pi's own sessions folder, and the user's files (usersFiles). Symbolic links are
+ * followed, so a link does not hide one.
  */
 export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string) => string | undefined {
 	const env = opts.env ?? process.env;
-	const real = (p: string) => landsAt(p) ?? p;
+	const users = usersFiles(env);
 	const agents = real(agentsDir(env));
 	const own = real(homeOf(self, env));
 	const sessions = opts.sessions && {
@@ -189,6 +222,6 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 			return `${abs} is the user's socket for the shell: what comes through it is posted as @user, so only the user uses it.`;
 		if (pi && inside(pi, p))
 			return `${abs} holds the user's Pi sessions, the coordinator's among them, with its SOUL.md and memory.md: only the coordinator reads it.`;
-		return undefined;
+		return users(abs);
 	};
 }

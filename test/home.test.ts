@@ -25,6 +25,7 @@ import {
 	othersFiles,
 	remember,
 	soulSection,
+	usersFiles,
 } from "../src/home.ts";
 
 /** A host of its own: Pi's agent folder in a fresh temporary folder. */
@@ -198,6 +199,27 @@ describe("other agents' files", () => {
 		expect(others(join(root, "my files 2"))).toBeUndefined();
 		rmSync(join(run, "mounts"));
 		expect(others(join(folder, "inbox"))).toBeUndefined();
+	});
+
+	it("are, whoever asks, the files that say which other computers the user accepts, and the user's sockets", () => {
+		const { root, env } = host();
+		makeHome("ana", env);
+		const ndb = join(env.PI_CODING_AGENT_DIR, "ndb");
+		for (const others of [othersFiles("ana", { env }), othersFiles("coordinator", { env }), usersFiles(env)]) {
+			// Before the file is there too: making it is what an agent must not do.
+			for (const f of ["hosts", "names"])
+				expect(others(join(ndb, f))).toBe(
+					`${join(ndb, f)} says which other computers the user accepts, and their agents' names here: only the user reads or changes it. To them, /swarm hosts explains it.`,
+				);
+			expect(others(ndb)).toContain("no agent uses the folder itself");
+			for (const f of ["agents", "presence", "local"]) expect(others(join(ndb, f))).toBeUndefined();
+			expect(others(join(root, "ndb", "hosts"))).toBeUndefined();
+			expect(others(join(root, "swarmfs-x1", "user"))).toContain("is a socket of the user's for the shell");
+			expect(others(join(root, "swarmfs-x1", "swarm"))).toBeUndefined();
+		}
+		mkdirSync(ndb);
+		symlinkSync(ndb, join(root, "elsewhere"));
+		expect(usersFiles(env)(join(root, "elsewhere", "hosts"))).toContain("which other computers the user accepts");
 	});
 
 	it("are found through a symbolic link too", () => {

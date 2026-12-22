@@ -267,7 +267,9 @@ export class Remote {
 
 	/** What /swarm hosts shows: this computer's key, how it stands with each computer, and how to accept one. */
 	text(): string {
+		// The user needs a key to give, and a folder for the file, before there is either.
 		const key = makeKey(USER, this.env);
+		this.registry.ensure();
 		const file = shellPath(this.path, this.env.HOME || homedir());
 		const now = this.hosts ?? readHosts(this.path, key);
 		const listens = this.listening ?? now?.listen;
@@ -289,14 +291,12 @@ export class Remote {
 			if (wrong.length) out.push(["To put right:", ...wrong.map((w) => `- ${w}`)].join("\n"));
 		}
 		out.push(
-			[
-				`To accept a computer, write its entry in ${file}, with the key that /swarm hosts shows there. Its user accepts this one with this entry, in their file:`,
-				"",
-				`sys=<a name for this computer> pubkey=${key}${listens ? ` addr=${listens}` : ""}`,
-				"\toffer=*",
-				"",
-				"offer=* lets this computer's agents write to every agent there but the coordinator; offer=worker-1 to that one alone.",
-			].join("\n"),
+			`To accept a computer, write its entry in ${file}, with the key that its own /swarm hosts shows. Its user accepts this one with this entry, in their file:`,
+			// One attribute per line: a line that the screen breaks in two is another entry when it is pasted.
+			["sys=<a name for this computer>", `pubkey=${key}`, ...(listens ? [`addr=${listens}`] : []), "offer=*"].join(
+				"\n\t",
+			),
+			"offer=* lets this computer's agents write to every agent there but the coordinator; offer=worker-1, to that one alone.",
 		);
 		return out.join("\n\n");
 	}

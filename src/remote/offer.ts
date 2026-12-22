@@ -88,8 +88,10 @@ export class Offer {
 			name: "ndb",
 			qid: { type: QTFILE, vers: 0, path: qidPath("/ndb") },
 			mode: 0o444,
-			open(fid: Fid) {
+			open: (fid: Fid) => {
 				fid.aux = { at: 0 } satisfies Place;
+				// Whoever begins to read gets the agents as they are now.
+				this.look();
 			},
 			read: async (fid, _offset, count, signal) => {
 				const p = fid.aux as Place;

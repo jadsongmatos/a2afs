@@ -640,7 +640,7 @@ describe("the hosts file", () => {
 		const text = a.remote.text();
 		expect(text).toContain(`This computer's key: ${a.key}`);
 		expect(text).toContain("No other computer is accepted, and nothing listens: there is no ");
-		expect(text).toContain(`sys=<a name for this computer> pubkey=${a.key}\n\toffer=*`);
+		expect(text).toContain(`sys=<a name for this computer>\n\tpubkey=${a.key}\n\toffer=*`);
 		expect([existsSync(a.remote.path), a.registry.holder("remote"), a.notices]).toEqual([false, undefined, []]);
 		// The key is made when the user asks for it, not before.
 		const fresh = newHost();
