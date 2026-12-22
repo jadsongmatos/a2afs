@@ -15,6 +15,7 @@ import {
 	USER_SOCKET,
 } from "../board/files.ts";
 import { type BoardDraft, LocalBoard } from "../board/store.ts";
+import type { Standing, TaskSource } from "../board/tasks.ts";
 import { memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { makeHome } from "../home.ts";
@@ -46,6 +47,7 @@ import {
 	ZERO_USAGE,
 } from "../types.ts";
 import { VERSION } from "../version.ts";
+import { deliveries } from "./deliveries.ts";
 import { type Collected, collectFolder, folderFiles, folderState, hasFiles } from "./folders.ts";
 import {
 	addScratchWorktree,
@@ -199,6 +201,10 @@ interface Member {
 	cursorAtTurn: number;
 	/** The cursor when its session last kept the result of a tool: what it read after that ends with its process. */
 	cursorKept: number;
+	/** The board's last post when its latest turn started, which told it of the posts it had not read. */
+	toldAt?: number;
+	/** Why its session is over, once it is: the user stopped it, or its process ended and is not started again. */
+	over?: Standing["over"];
 	/** Model replies without an error in the current turn. */
 	replies: number;
 	/** Ends a turn whose model goes silent in the middle of a reply. */
@@ -612,6 +618,7 @@ export class SwarmController implements SwarmSource {
 				return this.registry.resolve(query);
 			},
 			check: (author, draft) => this.checkPost(author, draft),
+			tasks: this.taskSource(),
 		});
 		this.server = new Server({
 			owner: ownerName(),
@@ -619,6 +626,7 @@ export class SwarmController implements SwarmSource {
 			auth: (uname) => this.authConversation(uname),
 		});
 		this.board.subscribe((e) => this.onPost(e));
+		this.subscribe(() => this.files.changed());
 	}
 
 	// ── SwarmSource ──────────────────────────────────────────────────────────
@@ -1190,14 +1198,57 @@ export class SwarmController implements SwarmSource {
 		this.userPostsTaken = true;
 	}
 
-	/** End the board's log, take the run out of the registry, stop serving the files, remove the socket's folder. */
-	private async closeFiles(): Promise<void> {
-		// The reads that wait for a post end first, then the user's folder goes, then the servers.
-		this.files.end();
+	/** What the tasks' files need (board/tasks.ts): how members stand, and what they delivered. */
+	private taskSource(): TaskSource {
+		return {
+			run: this.runId,
+			now: () => this.clock(),
+			standing: (id) => this.standing(id),
+			delivered: deliveries({
+				team: () =>
+					this.commit && !this.noGit ? { root: this.root, branch: this.branch, base: this.commit } : undefined,
+				places: () =>
+					[...this.members.values()].map((m) => ({
+						id: m.plan.id,
+						...(m.worktree ? { worktree: m.worktree.path } : {}),
+						...(this.noGit ? { folder: m.cwd } : {}),
+					})),
+			}),
+		};
+	}
+
+	/**
+	 * How a member stands, for its tasks. Between turns it still goes on by itself when a turn is
+	 * queued, or will be: to resume one that was cut short, for posts it has not read, or because its
+	 * session is starting. Once the model's API has halted it, only a post that names it starts another.
+	 * A process that ended between turns only starts again: no turn follows, unless it has posts to read.
+	 */
+	private standing(id: MemberId): Standing | undefined {
+		const m = this.members.get(id);
+		if (!m) return undefined;
+		const f = this.failures.get(id);
+		const unread = this.board.unreadFor(id).length > 0;
+		const goesOn = f?.resume ? f.cut || unread : m.queued || (!f?.halted && (m.state !== "waiting" || unread));
+		return {
+			told: Math.max(this.board.cursors.get(id) ?? 0, m.toldAt ?? 0),
+			busy: m.turnActive || goesOn,
+			...(m.over ? { over: m.over } : {}),
+			activity: m.activity,
+		};
+	}
+
+	/**
+	 * End the board's log and the tasks (`finished`: by a finish, not a stop), take the run out of the
+	 * registry, stop serving the files, remove the socket's folder.
+	 */
+	private async closeFiles(finished = false): Promise<void> {
+		// The reads that wait for a post or a task end first, then the user's folder goes, then the servers.
+		await this.files.end(finished);
 		await this.unmount();
 		await this.registry?.unregister(this.runId).catch(() => {});
 		if (this.userFiles) {
-			await this.userFiles.server.close();
+			// The user's reads get their end from the run's server: give it a moment to come through.
+			await this.userFiles.server.close(1000);
 			this.userFiles.client.close();
 			this.userFiles = undefined;
 		}
@@ -1273,6 +1324,11 @@ export class SwarmController implements SwarmSource {
 		});
 		m.child = child;
 		child.start();
+		// The tasks of a member that was stopped, or given up on, go on from here.
+		if (m.over) {
+			m.over = undefined;
+			this.emit();
+		}
 		// A cheap command proves the child is up and its extension loaded.
 		await child.send({ type: "get_state" });
 		m.state = "waiting";
@@ -2069,6 +2125,7 @@ export class SwarmController implements SwarmSource {
 		m.modelWait.reset(m.lastProgressAt);
 		m.cursorAtTurn = this.board.cursors.get(m.plan.id) ?? 0;
 		m.cursorKept = m.cursorAtTurn;
+		m.toldAt = this.board.last;
 		m.replies = 0;
 		m.lastError = undefined;
 		this.emit();
@@ -2306,6 +2363,8 @@ export class SwarmController implements SwarmSource {
 		if (m) {
 			m.state = "stopped";
 			m.activity = failureWords(f.error).halted;
+			// Its session is over, until a post that mentions it starts its process once more.
+			if (f.error.startsWith(ENDED)) m.over = "exited";
 		}
 		if (!first) {
 			this.emit();
@@ -2537,6 +2596,7 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (!m?.child) return `@${id} is not running`;
 		m.stopping = true;
+		m.over = "stopped";
 		this.clearFailures(id);
 		this.queue = this.queue.filter((q) => q !== id);
 		if (m.turnActive) await m.child.abort().catch(() => {});
@@ -2737,6 +2797,7 @@ export class SwarmController implements SwarmSource {
 
 	private async doShutdown(outcome: RunResults["outcome"], summary?: string): Promise<RunResults> {
 		clearInterval(this.monitorTimer);
+		this.files.closing();
 		// Turns waiting to resume do not: the run is over.
 		for (const id of [...this.failures.keys()]) this.clearFailures(id);
 		this.queue = [];
@@ -2761,7 +2822,7 @@ export class SwarmController implements SwarmSource {
 			m.state = "stopped";
 			m.activity = outcome === "done" ? "done" : "stopped";
 		}
-		await this.closeFiles();
+		await this.closeFiles(outcome === "done" && !this.earlyFinish);
 		const trees = ms.flatMap((m) => (m.worktree ? [m.worktree] : []));
 		const cleaned = trees.length ? await cleanupWorktrees(this.root, trees) : { removed: [], kept: [] };
 		if (this.commit) this.branchHead = await git(this.root, "rev-parse", this.branch).catch(() => undefined);

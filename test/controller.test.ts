@@ -167,6 +167,36 @@ function parked(c: SwarmController, id: string): boolean {
 	return m?.state === "waiting" && m.activity.startsWith("parked") && m.wakes > 0;
 }
 
+/** What the user's shell reads of a run's files: with plan9port's 9p where it is installed. */
+async function shellRead(c: SwarmController, path: string): Promise<string> {
+	const ninep = join(process.env.PLAN9 ?? "/usr/local/plan9", "bin", "9p");
+	const user = `unix!${c.userSocket}`;
+	if (existsSync(ninep))
+		return (await promisify(execFile)(ninep, ["-a", user, "read", path], { timeout: 60_000 })).stdout;
+	const client = await Client.dial(user, { uname: "user" });
+	return client.readText(path).finally(() => client.close());
+}
+
+/** The number of `id`'s task: its first brief's post. */
+const taskOf = (c: SwarmController, id: string) =>
+	c.board.entries.find((e) => e.kind === "brief" && e.to.includes(id))!.seq;
+
+/** The states `id`'s task has gone through so far. */
+async function statesOf(c: SwarmController, id: string): Promise<string[]> {
+	const client = await Client.dial(`unix!${c.userSocket}`, { uname: "user" });
+	try {
+		const fid = await client.walk(`tasks/${taskOf(c, id)}/events`);
+		await client.open(fid, 0);
+		// One read, from the start: it gives what there is, and does not wait for more.
+		const lines = Buffer.from(await client.read(fid, 0))
+			.toString()
+			.split("\n");
+		return lines.filter((l) => l.startsWith("state ")).map((l) => l.slice("state ".length));
+	} finally {
+		client.close();
+	}
+}
+
 function plan(): SwarmPlan {
 	return {
 		id: "t",
@@ -580,6 +610,194 @@ describe("SwarmController with real Pi children", () => {
 		}
 		expect(existsSync(c.userSocket!)).toBe(false);
 	}, 120_000);
+
+	it("serves each brief as a task, from its post to the commits that deliver it", async () => {
+		const cwd = repo();
+		// With no waits, swarmfs does not start a process that ended again.
+		const c = controller(cwd, { userPosts: "direct", resumeDelaysS: [] });
+		let dies = false;
+		let second: number | undefined;
+		// worker-1 asks before it works; answered, it lands a commit and reports it.
+		hook = (r) => {
+			if (r.member === "verifier") {
+				if (dies) return { tool: "bash", args: { command: "kill -9 $PPID" } };
+				// A second brief comes while its first turn is under way, and its read tells it.
+				second ??= c.board.postSync("coordinator", { to: ["verifier"], kind: "brief", text: "And its speed" }).seq;
+				return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			}
+			if (r.member !== "worker-1") return undefined;
+			const land = `printf 'x = 1\\n' > reader.py && git add reader.py && git commit -qm 'Add reader.py' && git push -q . HEAD:${c.branch}`;
+			const steps: Call[] =
+				r.turn === 0
+					? [{ tool: "post_message", args: { text: "@coordinator what do I call it?" } }]
+					: [
+							{ tool: "read_board" },
+							{ tool: "bash", args: { command: land } },
+							{ tool: "post_message", args: { text: "reader.py is on the team branch", kind: "result" } },
+						];
+			return steps[r.step] ?? { tool: "swarm_wait", args: { reason: "needs its name" } };
+		};
+		try {
+			await c.start();
+			const n = taskOf(c, "worker-1");
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "both parked");
+			expect(await shellRead(c, `tasks/${n}/status`)).toMatch(
+				/^task=\d+ agent=worker-1 from=coordinator state=input-required since=\S+ subject="Build reader.py" why="@worker-1's turn ended with no result and no refusal \(parked · needs its name\): /,
+			);
+			expect(await shellRead(c, `tasks/${n}/artifacts/ndb`)).toBe("");
+			expect(await shellRead(c, `tasks/${second}/status`)).toMatch(/ agent=verifier .* state=input-required /);
+			// The user answers from the shell, and one waits for the task there.
+			const user = await Client.dial(`unix!${c.userSocket}`, { uname: "user" });
+			const wait = await user.walk(`tasks/${n}/wait`);
+			await user.open(wait, 0);
+			await user.writeFile("agents/worker-1/post", "reader.py\n");
+			expect(Buffer.from(await user.read(wait, 0)).toString()).toBe("working\n");
+			user.close();
+			expect(await shellRead(c, `tasks/${n}/wait`)).toBe("completed\n");
+			const answer = c.board.entries.find((e) => e.from === "user")!.seq;
+			const result = c.board.entries.find((e) => e.kind === "result")!.seq;
+			expect(await shellRead(c, `tasks/${n}/out`)).toBe("reader.py is on the team branch\n");
+			expect(await shellRead(c, `tasks/${n}/events`)).toBe(
+				[
+					`post ${n} coordinator brief`,
+					"state submitted",
+					"state working",
+					`post ${answer - 1} worker-1 message`,
+					"state input-required",
+					`post ${answer} user message`,
+					"state working",
+					`post ${result} worker-1 result`,
+					"state completed",
+					"",
+				].join("\n"),
+			);
+			// Its artifact is the commit it landed, whatever its checkout holds now.
+			const sha = execFileSync("git", ["rev-parse", c.branch], { cwd, encoding: "utf8" }).trim();
+			writeFileSync(join(c.runDir, "worktrees", "worker-1", "reader.py"), "x = 2\n");
+			expect(await shellRead(c, `tasks/${n}/artifacts/ndb`)).toMatch(
+				new RegExp(
+					`^artifact=1 agent=worker-1 id=${sha} date=\\S+ name="Add reader.py"\\n\\tfile=reader.py size=6\\n$`,
+				),
+			);
+			expect(await shellRead(c, `tasks/${result}/artifacts/${sha.slice(0, 7)}/files/reader.py`)).toBe("x = 1\n");
+			expect(await shellRead(c, `tasks/${n}/artifacts/1/body.patch`)).toMatch(
+				new RegExp(`^From ${sha} [^]*\\nSubject: Add reader.py\\n[^]*\\n\\+x = 1\\n$`),
+			);
+			expect(JSON.parse(await shellRead(c, `tasks/${n}/json`))).toMatchObject({
+				id: `${c.runId}/${n}`,
+				contextId: c.runId,
+				status: { state: "TASK_STATE_COMPLETED", message: { messageId: `${c.runId}/${result}`, role: "ROLE_AGENT" } },
+				artifacts: [{ artifactId: sha, name: "Add reader.py", parts: [{}, { filename: "reader.py" }] }],
+			});
+
+			// The verifier's: canceled when the user stops it, taken up by its replacement, failed when that ends too.
+			const v = taskOf(c, "verifier");
+			const stopped = shellRead(c, `tasks/${v}/wait`);
+			await c.stopMember("verifier");
+			expect(await stopped).toBe("canceled\n");
+			await c.replace("verifier");
+			await until(() => parked(c, "verifier") && c.idle(), 30_000, "the new verifier parked");
+			expect(await shellRead(c, `tasks/${v}/status`)).toContain(" state=input-required ");
+			dies = true;
+			c.post({ text: "@verifier check reader.py" });
+			await until(() => c.snapshot().members.find((m) => m.id === "verifier")?.state === "stopped", 30_000, "its end");
+			expect(await shellRead(c, `tasks/${v}/status`)).toMatch(
+				/ state=failed .* why="@verifier's process ended \(SIGKILL\), not started again: /,
+			);
+			// The coordinator's word to it is about its latest task.
+			const last = "state canceled\nstate working\nstate input-required\n";
+			expect(await shellRead(c, `tasks/${v}/events`)).toMatch(new RegExp(`${last}state working\nstate failed\n$`));
+			expect(await shellRead(c, `tasks/${second}/events`)).toMatch(
+				new RegExp(`${last}post \\d+ coordinator message\nstate working\nstate failed\n$`),
+			);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 120_000);
+
+	/** worker-1 writes its files and says so in a message: it never posts a result. */
+	const writesFiles: typeof hook = (r) => {
+		if (r.member !== "worker-1") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		const steps: Call[] = [
+			{
+				tool: "bash",
+				args: { command: "mkdir -p src __pycache__ && printf 'x = 1\\n' > src/reader.py && touch __pycache__/a" },
+			},
+			{ tool: "post_message", args: { text: "@coordinator src/reader.py is there" } },
+		];
+		return (r.turn === 0 && steps[r.step]) || { tool: "swarm_wait" };
+	};
+
+	it("without git, gives a task its member's files, and ends the open tasks with the run", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "swarm-norepo-"));
+		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: folderPlan() });
+		hook = writesFiles;
+		try {
+			await c.start();
+			const n = taskOf(c, "worker-1");
+			const v = taskOf(c, "verifier");
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "both parked");
+			expect(await shellRead(c, `tasks/${n}/artifacts/ndb`)).toMatch(
+				/^artifact=1 agent=worker-1 id=folder-worker-1 date=\S+ name="@worker-1's folder as it is now"\n\tfile=src\/reader.py size=6\n\tleft=__pycache__ why="a cache or an installed dependency"\n$/,
+			);
+			expect(await shellRead(c, `tasks/${n}/artifacts/1/files/src/reader.py`)).toBe("x = 1\n");
+			const user = await Client.dial(`unix!${c.userSocket}`, { uname: "user" });
+			const opened = async (path: string) => {
+				const fid = await user.walk(path);
+				await user.open(fid, 0);
+				return fid;
+			};
+			const waits = [await opened(`tasks/${n}/wait`), await opened(`tasks/${v}/wait`)].map((fid) => user.read(fid, 0));
+			// In the user's folder too, where it is mounted. A search of the artifacts waits for nothing.
+			const folder = join(mkdtempSync(join(tmpdir(), "swarm-user-")), "swarm");
+			if (FUSE) await c.mount(folder);
+			const shell = (command: string) =>
+				promisify(execFile)("bash", ["-c", command, "sh", join(folder, "tasks", String(n))], { timeout: 30_000 }).then(
+					(r) => r.stdout,
+					(err) => `${err.stderr}`,
+				);
+			const found = await shell('grep -r "x = 1" "$1/artifacts"');
+			const cat = shell('cat "$1/wait"');
+			if (FUSE) {
+				expect(found).toBe(`${folder}/tasks/${n}/artifacts/1/files/src/reader.py:x = 1\n`);
+				await sleep(500);
+			}
+			cpSync(join(c.runDir, "folders", "worker-1"), join(c.runDir, "folders", "verifier"), { recursive: true });
+			memberPost(c, "verifier", { text: "src/reader.py checked. @coordinator signed off.", kind: "result" });
+			const status = user.readText(`tasks/${n}/events`);
+			expect(((await c.finish("Done")) as RunResults).outcome).toBe("done");
+			// The finish ended the worker's task, and the reads that waited for it had that before the files went.
+			expect((await Promise.all(waits)).map((b) => Buffer.from(b).toString())).toEqual(["completed\n", "completed\n"]);
+			expect(await cat).toBe(FUSE ? "completed\n" : expect.stringContaining("No such file"));
+			expect(await status).toMatch(/state input-required\nstate completed\n$/);
+			user.close();
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("cancels the open tasks of a run finished early for a blocker, whatever they delivered", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "swarm-norepo-"));
+		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: folderPlan() });
+		hook = writesFiles;
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "both parked");
+			const n = taskOf(c, "worker-1");
+			expect(await shellRead(c, `tasks/${n}/artifacts/ndb`)).toContain("file=src/reader.py");
+			const user = await Client.dial(`unix!${c.userSocket}`, { uname: "user" });
+			const events = user.readText(`tasks/${n}/events`);
+			await user.readText("goal");
+			await c.finish("Stopped", "the provider is down");
+			expect(await events).toMatch(/state input-required\nstate canceled\n$/);
+			user.close();
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
 
 	it("lets a member refuse its brief, and holds the finish until the coordinator answers", async () => {
 		const cwd = repo();
@@ -2701,6 +2919,8 @@ describe("turns cut short, with real Pi children", () => {
 			expect(JSON.stringify(resumed.at(-1)!.messages)).toContain("New posts for you on the swarm board: #");
 			// The two failed turns count as errors; the turn that got through clears the rest.
 			expect(workerView(c)).toMatchObject({ wakes: 3, toolErrors: 2, state: "waiting" });
+			// Its task went on all the while: a turn that waits to resume is not over.
+			expect(await statesOf(c, "worker-1")).toEqual(["submitted", "working", "completed"]);
 			await until(() => c.idle(), 20_000, "everyone idle");
 		} finally {
 			hook = undefined;
@@ -2727,6 +2947,9 @@ describe("turns cut short, with real Pi children", () => {
 			expect(notices).toEqual(stopped);
 			await until(() => mentions.some((e) => e.text === stopped[0]), 10_000, "the coordinator told");
 			expect(workerView(c).activity).toBe("API error, not resumed: 401 Invalid API key");
+			expect(await shellRead(c, `tasks/${taskOf(c, "worker-1")}/status`)).toMatch(
+				/ state=input-required .* why="@worker-1's turn ended with no result and no refusal \(API error, not resumed: 401 Invalid API key\): a post that names it wakes it"\n$/,
+			);
 			await sleep(400);
 			// Pi does not retry a 401, and neither does swarmfs; the monitor leaves it alone too.
 			expect(stub.count("worker-1") - from).toBe(1);
@@ -2941,6 +3164,8 @@ describe("turns cut short, with real Pi children", () => {
 			await until(() => mine().length === 10 && parked(c, "worker-1"), 40_000, "worker-1 parked");
 			expect(system(c, /^worker-1's turn failed.*\(resume 1 of 1\)/)).toHaveLength(2);
 			expect(system(c, /^worker-1 is stopped/)).toEqual([]);
+			// Its task waited for no one in between, though it had read every post when the turn failed.
+			expect(await statesOf(c, "worker-1")).toEqual(["submitted", "working", "input-required"]);
 		} finally {
 			hook = undefined;
 			await c.stop();
@@ -3179,6 +3404,8 @@ describe("turns cut short, with real Pi children", () => {
 			expect(context).toContain("Build reader.py");
 			// Four replies in all, two in each process, each counted once.
 			expect(workerView(c)).toMatchObject({ wakes: 2, state: "waiting" });
+			// Its task went on all the while.
+			expect(await statesOf(c, "worker-1")).toEqual(["submitted", "working", "completed"]);
 			await until(() => workerView(c).usage.output === 400, 5000, "the usage of both processes");
 			await until(() => c.idle(), 20_000, "everyone idle");
 			expect(mentions).toEqual([]);
@@ -3235,6 +3462,9 @@ describe("turns cut short, with real Pi children", () => {
 			expect(workerView(c)).toMatchObject({ state: "waiting", wakes: 1 });
 			await sleep(300);
 			expect(stub.count("worker-1")).toBe(n);
+			// Its task waits for an answer as before: no turn is on its way.
+			const states = ["submitted", "working", "input-required"];
+			expect(await statesOf(c, "worker-1")).toEqual(states);
 			// Posts that come while it is away wait for it: the run has not come to a stop.
 			const settled = () => (c as unknown as { settled(): boolean }).settled();
 			pi(c).kill("SIGKILL");
@@ -3242,8 +3472,12 @@ describe("turns cut short, with real Pi children", () => {
 			expect(settled()).toBe(true);
 			c.post({ text: "@worker-1 one more thing: add a docstring" });
 			expect(settled()).toBe(false);
+			// With a post to read, a turn is on its way before its process is back.
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working"]);
+			expect(workerView(c)).toMatchObject({ state: "killed", wakes: 1 });
 			// It starts and is woken like before, with all it knew.
 			await until(() => workerView(c).wakes === 2 && parked(c, "worker-1"), 20_000, "worker-1 parked again");
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working", "input-required"]);
 			const last = stub.requests.filter((r) => r.member === "worker-1").at(-1)!;
 			expect(last.turn).toBe(1);
 			expect(last.lastUser).not.toContain("process ended");
@@ -3268,6 +3502,9 @@ describe("turns cut short, with real Pi children", () => {
 		try {
 			await c.start();
 			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "everyone parked");
+			const task = `tasks/${taskOf(c, "worker-1")}`;
+			const next = shellRead(c, `${task}/wait`);
+			await sleep(300);
 			breaks = true;
 			pi(c).kill("SIGKILL");
 			await until(() => workerView(c).state === "stopped", 20_000, "worker-1 stopped");
@@ -3282,17 +3519,26 @@ describe("turns cut short, with real Pi children", () => {
 			]);
 			await until(() => mentions.some((e) => e.text === stopped[0]), 10_000, "the coordinator told");
 			expect(workerView(c).activity).toBe(`${why}, not started again`);
+			// Its task fails now, and not each time its process ended before.
+			expect(await next).toBe("failed\n");
+			const states = ["submitted", "working", "input-required", "failed"];
+			expect(await statesOf(c, "worker-1")).toEqual(states);
+			expect(await shellRead(c, `${task}/status`)).toContain(
+				` why="@worker-1's ${why}, not started again: a post that names it gives it one more try"`,
+			);
 			await until(() => c.idle(), 10_000, "everyone idle");
 			// One more try, which fails too: said once is enough.
 			c.post({ text: "@worker-1 are you there?" });
 			await until(() => workerView(c).state !== "stopped", 5000, "one more try");
 			await until(() => workerView(c).state === "stopped", 20_000, "worker-1 stopped again");
 			expect(system(c, /^worker-1 is stopped/)).toEqual(stopped);
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working", "failed"]);
 			// Once it can start, a post brings it back, in its session, to read what it missed.
 			breaks = false;
 			c.post({ text: "@worker-1 it is mended" });
 			await until(() => parked(c, "worker-1") && !c.board.unreadFor("worker-1").length, 20_000, "worker-1 back");
 			expect(workerView(c).wakes).toBe(2);
+			expect(await statesOf(c, "worker-1")).toEqual([...states, "working", "failed", "working", "input-required"]);
 			expect(JSON.stringify(stub.requests.filter((r) => r.member === "worker-1").at(-1)!.messages)).toContain(
 				"Build reader.py",
 			);

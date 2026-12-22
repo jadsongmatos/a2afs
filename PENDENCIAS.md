@@ -27,7 +27,7 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
 - **`AgentId`** (`src/a2a.ts`): letras minúsculas, algarismos e hífens, até 32 caracteres. Não pode começar nem terminar com hífen.
 - **`AgentCard`** (`src/card.ts`): os mesmos campos do A2A, como uma entrada do ndb. O endereço de cada interface é uma dial string (`unix!/caminho`, `tcp!host!porta`); na forma JSON do A2A ele vira URL.
 - **`AgentMessage`** (`src/message.ts`): um post do quadro, com cabeçalhos como os de e-mail (`Seq`, `Date`, `From`, `To`, `Kind`, `Ref`, `Wake`), uma linha em branco e o texto. `entryToA2a` converte para a `Message` do A2A.
-- **`Task` e `Artifact`** (`src/a2a.ts`): por enquanto, só os tipos, os estados da tarefa e a conversão para JSON. O enxame ainda não serve tarefas como arquivos.
+- **`Task` e `Artifact`** (`src/a2a.ts`): os tipos, os estados da tarefa e a conversão para JSON. O enxame serve as tarefas [como arquivos](#tarefas-e-artefatos-como-arquivos).
 
 ### Manutenção
 
@@ -73,12 +73,11 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 451 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 483 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
 
-- **Tarefas e artefatos como arquivos** (`tasks/<id>/…`): os tipos existem, mas a árvore ainda não tem essas pastas.
 - **Descoberta entre hosts.**
   - O servidor aceita `tcp!host!porta`, mas nenhuma execução escuta em TCP.
   - A autenticação por conexão (NIP-42) já serve para TCP. Falta decidir em que chaves de outro host confiar.
@@ -243,6 +242,21 @@ Limites:
 
 - Numa pasta montada, Ctrl-C não para um `cat inbox` que espera, porque o `9pfuse` não repassa a interrupção. O próximo post para, o `/swarm unmount` também.
 - No macOS nada foi testado. O código usa o `umount` e espera o macFUSE.
+
+### Tarefas e artefatos como arquivos
+
+Feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal (`src/board/tasks.ts`, `src/board/artifacts.ts`, `src/controller/deliveries.ts`). Cada brief é uma tarefa, com uma pasta em `tasks/<n>/`, em que `<n>` é o número do post do brief. A referência está em [docs/files.md](docs/files.md#tasks).
+
+- **O quadro é a única fonte.** A pasta é uma vista de posts que já existem, e nada nela aceita escrita.
+- **Os estados são os do A2A:** oferecida é `submitted`, aceita é `working` (quem começa já aceitou), bloqueada é `input-required`, e vencida ou cancelada é `canceled`, com o motivo em `why`.
+- **Se o processo do membro morre,** a tarefa só vira `failed` quando o swarmfs desiste dele.
+- **Esperar é ler:** `wait` dá o próximo estado, e `events`, todos. Numa pasta montada, um `grep -r` ou um `find -exec cat` para neles, como no `inbox`.
+- **Os artefatos** são os commits do membro na branch da equipe ou, sem git, os arquivos da pasta dele. O que fica de fora aparece em `artifacts/ndb`, com o motivo.
+- **Escolhas que dá para mudar:**
+  - Um `result` sem `Ref` responde a todas as tarefas abertas que o autor conhece.
+  - `completed` quer dizer entregue, não conferido.
+  - Os prompts não falam das tarefas: os agentes continuam trabalhando só pelo quadro.
+- **Limites:** as pastas somem com a execução, e não dá para cancelar uma tarefa por um arquivo.
 
 ## Sem hierarquia rígida
 
@@ -433,7 +447,7 @@ Escolhas que fiz (dá para mudar):
 Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas parte de cada uma já existe.
 
 - **Fase 2, caixa postal local:** em parte. Cada post é gravado antes de avisar os outros, e há o `inbox` e os rascunhos. Ainda não há caixa fora de uma execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
-- **Fase 3, outras máquinas e A2A:** em parte. As conexões são autenticadas, e o endereço de um agente é um caminho. Um subagente faz agora o acesso a agentes de outras máquinas, e outro, as tarefas como arquivos.
+- **Fase 3, outras máquinas e A2A:** em parte. As conexões são autenticadas, e o endereço de um agente é um caminho. As tarefas já são arquivos. Um subagente faz agora o acesso a agentes de outras máquinas.
 - **Fase 4, delegação entre agentes:** em parte. Qualquer membro pede e recusa. Não há aceite, prazo por tarefa nem subtarefas.
 - **Fase 5, recuperação e confiança:** em parte. Há assinaturas, retomada depois de uma falha da API, o vigia do modelo que para de responder e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 
