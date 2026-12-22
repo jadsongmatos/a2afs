@@ -3446,7 +3446,7 @@ describe("turns cut short, with real Pi children", () => {
 	it("starts a parked member again without a turn, and the run does not wait for it", async () => {
 		const cwd = repo();
 		hook = only((r) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" }));
-		const c = controller(cwd, { resumeDelaysS: [0.5] });
+		const c = controller(cwd, { resumeDelaysS: [0.5, 0.5] });
 		try {
 			await c.start();
 			await until(() => parked(c, "worker-1") && parked(c, "verifier") && c.idle(), 30_000, "everyone parked");
@@ -3459,8 +3459,14 @@ describe("turns cut short, with real Pi children", () => {
 			expect(workerView(c)).toMatchObject({ state: "waiting", wakes: 1 });
 			await sleep(300);
 			expect(stub.count("worker-1")).toBe(n);
-			// It is woken like before, with all it knew.
+			// Posts that come while it is away wait for it: the run has not come to a stop.
+			const settled = () => (c as unknown as { settled(): boolean }).settled();
+			pi(c).kill("SIGKILL");
+			await until(() => workerView(c).state === "killed", 10_000, "the second end noticed");
+			expect(settled()).toBe(true);
 			c.post({ text: "@worker-1 one more thing: add a docstring" });
+			expect(settled()).toBe(false);
+			// It starts and is woken like before, with all it knew.
 			await until(() => workerView(c).wakes === 2 && parked(c, "worker-1"), 20_000, "worker-1 parked again");
 			const last = stub.requests.filter((r) => r.member === "worker-1").at(-1)!;
 			expect(last.turn).toBe(1);
