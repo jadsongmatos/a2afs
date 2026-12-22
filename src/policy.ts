@@ -35,6 +35,12 @@ export interface SwarmPolicy {
 	 * session after each of these waits in turn, in seconds. Empty: never resume.
 	 */
 	resumeDelaysS: number[];
+	/**
+	 * End a turn whose model sends nothing for this many seconds in the middle of a reply, and resume
+	 * it as after an API error. 0: never. Not for the wait before a reply starts, which is Pi's
+	 * (httpIdleTimeoutMs), nor for a member that makes no progress, which is the monitor's.
+	 */
+	modelSilenceS: number;
 }
 
 export type WakeOn = "mention" | "thread" | "channel";
@@ -63,6 +69,9 @@ export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
 	finalMinutes: 3,
 	keepGoing: false,
 	resumeDelaysS: Object.freeze([30, 60, 120, 240]) as number[],
+	// Some APIs send a tool call only once it is whole: at 45 tokens a second, a file of 30 KB in one
+	// call is about 4 minutes of silence from a model that works.
+	modelSilenceS: 240,
 });
 
 const WAKE_ON: readonly WakeOn[] = ["mention", "thread", "channel"];
@@ -124,6 +133,9 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 			if (Array.isArray(v) && v.every((s) => typeof s === "number" && Number.isFinite(s) && s >= 0))
 				out.resumeDelaysS = [...(v as number[])];
 			else warn(`${source}: resumeDelaysS must be a list of numbers ≥ 0 (seconds)`);
+		} else if (key === "modelSilenceS") {
+			if (typeof v === "number" && Number.isFinite(v) && v >= 0) out.modelSilenceS = v;
+			else warn(`${source}: modelSilenceS must be a number ≥ 0 (seconds; 0 turns it off)`);
 		} else if (k !== "$schema") {
 			warn(`${source}: unknown key ${k}`);
 		}

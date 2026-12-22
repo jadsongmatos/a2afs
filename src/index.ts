@@ -21,6 +21,7 @@ import { Type } from "typebox";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import { shortError } from "./controller/resume.ts";
+import { SilenceWatch } from "./controller/silence.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { othersRefusal, parseBash } from "./guard.ts";
 import {
@@ -173,7 +174,8 @@ export interface LiveSwarm extends SwarmSource {
 	recent(id: MemberId): string[];
 	/**
 	 * The coordinator's turn started or settled; `failed` is the model API error a settled turn ended
-	 * with, which Pi's own retries did not get past: the swarm resumes that turn later, with its posts.
+	 * with, which Pi's own retries did not get past, or the silence of its model that swarmfs ended it
+	 * for (silence.ts): the swarm resumes that turn later, with its posts.
 	 */
 	setCoordinatorBusy(busy: boolean, failed?: string): void;
 	recordCoordinatorUsage(delta: Usage): void;
@@ -527,6 +529,20 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			requeue = requeue ? `${requeue}\n\n${restored}` : restored;
 		};
 
+		// While a swarm runs, a coordinator turn whose model goes silent in the middle of a reply is ended
+		// too, and the swarm resumes it as after an API error (see agent_settled).
+		const silence = new SilenceWatch(
+			() => policy.modelSilenceS,
+			() => {
+				if (!uiCtx || !running()) return false;
+				abortKeepingQueue(uiCtx);
+				return true;
+			},
+		);
+		pi.on("message_update", (event) => {
+			if (usageTarget) silence.see(event);
+		});
+
 		pi.on("session_start", (_event, ctx) => {
 			uiCtx = ctx;
 			completionKeptOut = false;
@@ -535,6 +551,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		pi.on("session_shutdown", async () => {
 			trayTui = undefined;
 			uiCtx = undefined;
+			silence.settled(false);
 			if (running()) await live?.stop();
 		});
 
@@ -553,6 +570,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			usageTarget?.setCoordinatorBusy(true);
 		});
 		pi.on("message_end", (event) => {
+			silence.see(event);
 			const msg = (
 				event as { message?: { role?: string; usage?: PiUsage; stopReason?: string; errorMessage?: string } }
 			).message;
@@ -593,8 +611,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			}
 			// The turn's entries are all in the session now: refresh a finished run's results.
 			usageTarget?.recordCoordinatorUsage(ZERO_USAGE);
-			// A turn the user aborted is not resumed.
-			const failed = (event as { aborted?: boolean }).aborted ? undefined : replyError;
+			// A turn the user aborted is not resumed; one that swarmfs ended because its model went silent is.
+			const aborted = Boolean((event as { aborted?: boolean }).aborted);
+			const failed = silence.settled(aborted) ?? (aborted ? undefined : replyError);
 			replyError = undefined;
 			usageTarget?.setCoordinatorBusy(false, failed);
 			if (!running()) usageTarget = undefined;
