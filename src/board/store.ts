@@ -123,12 +123,22 @@ export class LocalBoard implements BoardBackend {
 			throw new Error(
 				`Post not sent: you have used all ${maxPosts} of your posts in this run. Keep working without posting.`,
 			);
-		const last = mine.at(-1);
-		if (minPostGapS && last) {
-			const wait = Math.ceil(minPostGapS - (this.clock() - last.ts) / 1000);
-			if (wait > 0)
-				throw new Error(`Post not sent: wait ${wait}s; the board allows one post every ${minPostGapS}s per member.`);
-		}
+		const gap = this.gapLeft(author);
+		if (gap > 0)
+			throw new Error(
+				`Post not sent: wait ${Math.ceil(gap / 1000)}s; the board allows one post every ${minPostGapS}s per member.`,
+			);
+	}
+
+	/**
+	 * Milliseconds until `author` may post again under board.minPostGapS, counted from its last post
+	 * that is not a brief; 0 when it may post now.
+	 */
+	gapLeft(author: MemberId): number {
+		const { minPostGapS } = this.rules;
+		if (!minPostGapS) return 0;
+		const last = this.entries.findLast((e) => e.from === author && e.kind !== "brief");
+		return last ? Math.max(0, minPostGapS * 1000 - (this.clock() - last.ts)) : 0;
 	}
 
 	/** How many more posts `author` may make in this run under board.maxPosts (Infinity without it). */

@@ -175,3 +175,15 @@ Park until you are mentioned on the swarm board
 ### guidelines
 
 - End every turn with swarm_wait as the only tool call once your work is posted; you will be woken when someone mentions you.
+
+## tool: whois
+
+Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.
+
+### snippet
+
+Look up who a name on the board is
+
+### guidelines
+
+- Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.

@@ -298,7 +298,16 @@ describe("board files", () => {
 		const c = await Client.dial(addr, { uname: "jadson" });
 		try {
 			board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Parse CSV" });
-			expect((await c.readdir("/")).map((d) => d.name)).toEqual(["ndb", "goal", "board", "agents"]);
+			expect((await c.readdir("/")).map((d) => d.name)).toEqual([
+				"ndb",
+				"goal",
+				"board",
+				"agents",
+				"new",
+				"draft",
+				"inbox",
+				"contacts",
+			]);
 			expect(await c.readText("goal")).toBe("Build a CSV parser\n");
 			expect((await c.readdir("agents")).map((d) => d.name)).toEqual(ROSTER);
 			expect((await c.readdir("board")).map((d) => d.name)).toEqual(["log", "events", "post", "1"]);

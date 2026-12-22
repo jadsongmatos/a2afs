@@ -18,6 +18,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { authFor, BoardFiles } from "../src/board/files.ts";
 import type { BoardDraft } from "../src/board/store.ts";
 import { cardFromNdb } from "../src/card.ts";
+import { loadContacts, shortKey } from "../src/contacts.ts";
 import {
 	COORDINATOR_POSTS_PER_TURN,
 	type FinishRefusal,
@@ -465,6 +466,23 @@ describe("SwarmController with real Pi children", () => {
 					["e", eventOf(mine)!.id, "", "reply"],
 				]);
 				expect(verifyEvent(eventOf(last)!)).toBeUndefined();
+				// The post office through the user's socket: a draft from new, its text, then its send.
+				const n = (await run(["-a", user, "read", "new"])).stdout.trim();
+				expect(n).toMatch(/^[1-9]\d*$/);
+				const wrote = await run(["-a", user, "write", `draft/${n}/text`], "To: verifier\n\nPASS on my machine too\n");
+				expect(wrote.failed).toBe(false);
+				const sent = await run(["-a", user, "read", `draft/${n}/send`]);
+				const office = Number(/^Seq: (\d+)$/m.exec(sent.stdout)?.[1]);
+				expect(parseEntry(await fs.readText(`board/${office}`))).toMatchObject({
+					from: "user",
+					to: ["verifier"],
+					text: "PASS on my machine too",
+				});
+				// The user's inbox: every post by others, oldest first, without the signatures the board checked.
+				const inbox = await run(["-a", user, "read", "inbox"]);
+				expect(inbox.stdout).toMatch(/^Seq: 1\nDate: \S+\nFrom: coordinator\n/);
+				expect(inbox.stdout).not.toMatch(/^(Sig|Pubkey):/m);
+				expect((await run(["-a", user, "read", "contacts/worker-1"])).stdout).toMatch(/^agent=worker-1 /);
 			}
 		} finally {
 			fs.close();
@@ -585,6 +603,57 @@ describe("SwarmController with real Pi children", () => {
 		} finally {
 			hook = undefined;
 			rmSync(own, { recursive: true, force: true });
+			await c.stop();
+		}
+	}, 120_000);
+
+	it("tells a member and the coordinator who a name is, from the run and each one's own contacts", async () => {
+		const cwd = repo();
+		const agents = join(home, ".pi", "agent", "agents");
+		// Earlier tests ran these agents in this home: start their contact lists afresh.
+		for (const id of ["worker-1", "coordinator"]) rmSync(join(agents, id, "contacts"), { force: true });
+		const from = stub.requests.length;
+		const mine = () => stub.requests.slice(from);
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			if (r.turn === 0 && r.step === 0) return { tool: "whois", args: { name: "@verifier" } };
+			if (r.turn === 0 && r.step === 1) return { tool: "whois", args: { name: "ghost" } };
+			return r.step === 2 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const c = controller(cwd);
+		try {
+			await c.start();
+			const stepAt = (step: number) => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === step);
+			await until(() => stepAt(2) !== undefined, 30_000, "worker-1 asked whois twice");
+			const keyOf = (id: string) => readFileSync(join(agents, id, "pubkey"), "utf8").trim();
+			expect(stepAt(0)!.tools.map((t) => t.name)).toContain("whois");
+			const answer = (step: number) => {
+				const last = stepAt(step)!.messages.at(-1)!;
+				return typeof last.content === "string" ? last.content : JSON.stringify(last.content);
+			};
+			// Who @verifier is: in the run, its posts checked against its key, its card, and new to worker-1.
+			const verifier = answer(1);
+			expect(verifier).toContain(
+				`@verifier is in this run. Every post from @verifier on this board was checked against its key before anyone read it, signed with its key ${shortKey(keyOf("verifier"))}.`,
+			);
+			expect(verifier).toMatch(/agent=verifier name=verifier/);
+			expect(verifier).toContain(
+				"From your contacts: @verifier is new to you: you have not worked with its key before.",
+			);
+			expect(answer(2)).toContain("No one is called @ghost in this run.");
+			// worker-1's process added the run's other authors to its contacts, by key; its own folder holds them.
+			const contacts = loadContacts("worker-1", { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") });
+			expect(contacts.map((x) => x.name)).toEqual(expect.arrayContaining(["coordinator", "verifier", "user"]));
+			expect(contacts.find((x) => x.name === "verifier")?.pubkey).toBe(keyOf("verifier"));
+			expect(contacts.some((x) => x.name === "worker-1")).toBe(false);
+			// The coordinator's whois, in this process, from its own contacts.
+			expect(c.whois("@worker-1")).toContain("@worker-1 is in this run.");
+			expect(c.whois("worker-1")).toContain("@worker-1 is new to you");
+			expect(c.whois("ghost")).toBe("No one is called @ghost in this run.\n\nYour contacts have no @ghost either.");
+			expect(c.whois("../x")).toContain("No one is called @../x in this run.");
+		} finally {
+			hook = undefined;
 			await c.stop();
 		}
 	}, 120_000);

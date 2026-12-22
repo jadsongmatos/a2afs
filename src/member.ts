@@ -1,7 +1,8 @@
 // The extension each swarm member's Pi child loads (`pi --mode rpc -e src/member.ts`).
-// It gives the member three board tools, each a few file operations on the run's file server
-// (board/files.ts, over 9P): post_message, read_board and swarm_wait (a terminating call that
-// parks the member).
+// It gives the member its board tools, each a few file operations on the run's file server
+// (board/files.ts, over 9P): post_message, read_board, swarm_wait (a terminating call that parks
+// the member) and whois, which says who a name on the board is, from the run and the member's
+// contacts (contacts.ts).
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -9,6 +10,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
+import { type Contact, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
 import {
@@ -25,6 +27,7 @@ import {
 import { signerOf } from "./identity.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
+import { agentDir, Registry } from "./registry.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
 
 export { landsAt, toolPath };
@@ -33,6 +36,8 @@ export const ENV = {
 	/** The dial string of the run's file server (unix!/path). */
 	addr: "SWARMFS_ADDR",
 	member: "SWARMFS_MEMBER",
+	/** The run's id, for the member's contacts (contacts.ts). */
+	run: "SWARMFS_RUN",
 	/** The member's role, for its default soul when it has no SOUL.md of its own. */
 	role: "SWARMFS_ROLE",
 	/** The member's own Pi session folder; its teammates' are next to it. */
@@ -132,6 +137,20 @@ export function outsideWorkspace(path: string, cwd: string, scratch?: string, ho
 /** Pi's tools that take a file or folder in `path`. */
 const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
+/** The whois tool's texts, for members and the coordinator. */
+export const WHOIS = {
+	description:
+		"Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.",
+	snippet: "Look up who a name on the board is",
+	guidelines: [
+		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
+	],
+	name: "The name, such as worker-1 or @user",
+} as const;
+
+/** The host registry's cards for `name` (registry.ts), for a name that is not in the run. */
+export const hostCards = (name: string): string[] => registryCards(Registry.forAgentDir(agentDir()), name);
+
 /** The remember tool's description, for members and the coordinator. */
 export const REMEMBER = {
 	description:
@@ -169,7 +188,22 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	});
 	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no
 	// CLAUDE.md. Its soul and memory come after them, each in a section of its own.
+	// The member's contacts (contacts.ts): when it starts work, its process adds the run's other
+	// authors, and keeps the list as it was before, so whois can say whom it has worked with.
+	const runId = process.env[ENV.run] || addr;
+	let met: Promise<Contact[]> | undefined;
+	const meet = (): Promise<Contact[]> => {
+		met ??= board
+			.people()
+			.then((people) => meetTeam(member, runId, people))
+			.catch(() => {
+				met = undefined;
+				return loadContacts(member);
+			});
+		return met;
+	};
 	pi.on("before_agent_start", (event) => {
+		void meet();
 		const options = event.systemPromptOptions;
 		options.contextFiles = onlyAgentsMd(options.contextFiles);
 		options.sections = {
@@ -280,6 +314,26 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				...(byFolder && ran ? { ran } : {}),
 			});
 			return { content: text(withNote(postedText(entry), note)), details: { seq: entry.seq } };
+		},
+	});
+
+	pi.registerTool({
+		name: "whois",
+		label: "Who is",
+		...texts("whois", { ...WHOIS, guidelines: [...WHOIS.guidelines] }),
+		parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
+		async execute(_id, params) {
+			const name = params.name.trim().replace(/^@/, "");
+			const before = await meet();
+			const here = await board.contact(name);
+			const pubkey = here ? (await board.people()).get(name) : undefined;
+			const answer = whoisText(
+				name,
+				here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
+				before,
+				here ? [] : hostCards(name),
+			);
+			return { content: text(answer), details: {} };
 		},
 	});
 

@@ -16,6 +16,7 @@ import {
 } from "../board/files.ts";
 import { LocalBoard } from "../board/store.ts";
 import { memberCard, writesSpecs } from "../card.ts";
+import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { makeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../identity.ts";
 import { formatEntry } from "../member.ts";
@@ -409,6 +410,8 @@ export class SwarmController implements SwarmSource {
 	/** The user's socket for the shell, `<private folder>/user`, once it is up (serveUser). */
 	userSocket: string | undefined;
 	private userFiles: { server: Server; client: Client } | undefined;
+	/** The coordinator's contacts (contacts.ts) as they were before this run. */
+	private coordinatorContacts: Contact[] = [];
 	private registry: Registry | undefined;
 	/** The members whose card lists the skill of writing specs, once looked up (specWriters). */
 	private writers: MemberId[] | undefined;
@@ -808,6 +811,12 @@ export class SwarmController implements SwarmSource {
 				.map((id) => [id, signerOf(id, env)]),
 		);
 		this.board.keys = { pubkeyOf: (id) => this.pubkeys.get(id), signer: (id) => signers.get(id) };
+		// The coordinator is this process, so its contacts are kept here; a member's, by its own process.
+		try {
+			this.coordinatorContacts = meetTeam("coordinator", this.runId, this.pubkeys, env);
+		} catch {
+			this.coordinatorContacts = [];
+		}
 		// Keep run files (board, sessions, worktrees) out of the user's git status.
 		const ignore = join(this.opts.cwd, ".pi", "swarms", ".gitignore");
 		if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
@@ -1103,6 +1112,8 @@ export class SwarmController implements SwarmSource {
 				...this.opts.env,
 				SWARMFS_ADDR: addr,
 				SWARMFS_MEMBER: m.plan.id,
+				// For its contacts: the run it met its teammates in.
+				SWARMFS_RUN: this.runId,
 				// Its default soul is its role's; its session is its own, and its teammates' are private.
 				SWARMFS_ROLE: m.plan.role,
 				SWARMFS_SESSION: m.sessionDir,
@@ -1310,6 +1321,22 @@ export class SwarmController implements SwarmSource {
 		const entry = this.board.postSync("coordinator", draft);
 		this.coordinatorPosts++;
 		return entry;
+	}
+
+	/**
+	 * The coordinator's whois (contacts.ts): who `name` is in the run, what the coordinator's contacts
+	 * say about it, and, for a name not in the run, the cards the host's registry has for it.
+	 */
+	whois(name: string): string {
+		const id = name.trim().replace(/^@/, "");
+		const here = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ? this.files.contact(id) : undefined;
+		const pubkey = here ? this.pubkeys.get(id) : undefined;
+		return whoisText(
+			id,
+			here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
+			this.coordinatorContacts,
+			here ? [] : registryCards(this.registry, id),
+		);
 	}
 
 	/** The coordinator's placeholder values, with the run's live finish rule. */

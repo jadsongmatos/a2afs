@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 349 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 364 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -86,6 +86,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 - **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
   - Pelo ponto de montagem, o motivo de um erro se perde: toda escrita recusada falha com `Numerical result out of range`.
+  - Os rascunhos resolvem isso: o `send` de um rascunho responde a recusa com o motivo, em texto, também pelo ponto de montagem. Ver [Postar com um monitor de Hoare](#postar-com-um-monitor-de-hoare).
 
 ### Postar pelos arquivos: como o Plan 9 faz
 
@@ -144,8 +145,48 @@ Testado com o `9p` do plan9port e com montagens do `9pfuse`:
 - Um post para quem não é membro voltou como `Refused: nobody is not a member of this swarm`, em texto, também pelo `9pfuse`.
 - Um post de 9 KB, gravado em pedaços de 4 KiB, virou um post só.
 - Uma leitura parada no `inbox` e interrompida com Ctrl-C (o `Tflush`) saiu da fila sem levar o post, e o post seguinte foi para a próxima leitura.
-- Pelo `9pfuse`, o `cat` parado no `inbox` ficou em espera interrompível (estado `S`).
+- Pelo `9pfuse`, o `cat` parado no `inbox` fica no estado `S`, mas um sinal não o para: ver o teste de 19 de dezembro, abaixo.
 - O `9p` do plan9port sempre se conecta com o login do sistema. Por isso o protótipo tirou a identidade do nome de attach (`-A`), que qualquer um pode escolher. No swarmfs, a identidade agora vem da chave: ver [Identidade no estilo Nostr](#identidade-no-estilo-nostr).
+
+Feito em 19 de dezembro de 2026, no swarmfs (`src/board/files.ts` e `src/ninep/tree.ts`):
+
+- **`Condition`, a condição de um monitor de Hoare.** O `signal` entrega o valor à primeira leitura que espera, e ela é respondida antes de quem sinalizou. Um `Tflush` tira a leitura da fila sem lhe entregar nada. O `Change` do `board/log` continua no estilo Mesa, e o comentário dele agora diz isso.
+- **`new`, `draft/<n>/text`, `draft/<n>/send` e `inbox`** na árvore da execução, como no protótipo.
+  - O rascunho é só do autor: os outros não o veem em `draft` nem o abrem.
+  - Quem entra como `none` não tem rascunho nem caixa de entrada.
+  - Duas leituras do `send` ao mesmo tempo não postam duas vezes: a segunda é recusada.
+- **O `post_message` dos membros passa pelos rascunhos:** lê `new`, grava o rascunho assinado e lê o `send`. Com `minPostGapS`, o post espera a vez, em vez de voltar "espere N s".
+- **O `board/post` continua,** para quem posta numa escrita só.
+
+Escolhas que fiz (dá para mudar):
+
+- A caixa de entrada do usuário recebe todos os posts dos outros, porque ele acompanha a execução. A de um membro recebe só os posts endereçados a ele.
+- A caixa de entrada guarda a própria posição: ler nela não marca o post como lido no quadro do membro.
+- Ler o `send` posta o rascunho, como pede o estilo de Hoare (a leitura é a espera). Por isso, num ponto de montagem, um `grep -r` lê todos os `send` e posta os rascunhos; a documentação avisa. A alternativa seria postar por escrita (`echo send > draft/n/ctl`), que uma leitura não dispara por engano.
+- O coordenador continua postando pelo controlador, sem rascunho, então o limite de tempo entre posts ainda recusa o post dele.
+- Um rascunho nunca enviado fica na memória até o fim da execução.
+
+Testes:
+
+- `test/office.test.ts`, 10 testes:
+  - a `Condition`;
+  - postar por rascunho uma vez só;
+  - o rascunho privado, e `none` sem rascunho nem caixa de entrada;
+  - a recusa em texto, e o rascunho consertado e enviado;
+  - a espera pela vez com `minPostGapS`, na ordem dos envios;
+  - o `Tflush` de um `send` que espera;
+  - a ordem de Hoare: numa mesma conexão, a caixa de entrada é respondida antes do `send` que fez o post;
+  - a caixa de entrada de um membro e a do usuário, e o fim do arquivo quando a execução acaba;
+  - `contacts/<nome>`.
+- O teste da ordem falha se a entrega for adiada, no estilo Mesa: conferi trocando o código.
+- O teste de tempo rodou 6 vezes seguidas sem falhar.
+- No `test/controller.test.ts`, o `9p` do plan9port posta por rascunho e lê a caixa de entrada pelo socket do usuário.
+
+Conferido à mão com o `9pfuse`, montando o socket do usuário:
+
+- `cat new`, `cat > draft/n/text` e `cat draft/n/send` postaram, e uma recusa voltou com o motivo.
+- Um `cat inbox` que esperava recebeu o post seguinte.
+- Um `cat inbox` que espera não para com sinal, nem com `timeout`. O `9pfuse` não repassa a interrupção do kernel (`FUSE_INTERRUPT`), e o kernel espera a resposta. A leitura só termina com o próximo post ou com o fim da execução.
 
 ## Sem hierarquia rígida
 
@@ -253,6 +294,28 @@ Ideias em aberto:
 - Ao confirmar a criação de um agente, o usuário assinar o cartão dele, como prova de que aprovou aquele agente. A delegação do Nostr (NIP-26) está marcada como não recomendada.
 - Senha na chave do usuário, digitada uma vez por sessão do Pi.
 - Isolamento de verdade: um usuário Unix por agente, ou um assinante remoto (NIP-46).
+
+## Assinatura transparente e contatos
+
+Feita em 19 de dezembro de 2026. Pedido: a assinatura fica transparente para os agentes, e um agente em dúvida sobre um nome consulta a lista de contatos.
+
+- **Nenhum agente confere assinatura.** O quadro confere cada post antes que alguém o leia. O `read_board` e a caixa de entrada mostram o post sem os cabeçalhos do evento.
+- **`contacts/<nome>` na árvore da execução:** o cartão e o status de um membro, ou a chave e o que fazem o usuário, o sistema e o monitor.
+- **Cada agente tem a própria lista de contatos,** no estilo da lista do Nostr (NIP-02).
+  - Fica em `contacts`, na pasta do agente: um registro ndb por chave, com o nome, o primeiro e o último dia, quantas execuções e a última.
+  - Quem grava é o processo do próprio agente, quando a execução começa. O do coordenador é o seu Pi.
+- **A ferramenta `whois`,** dos membros e do coordenador, responde:
+  - quem é o nome nesta execução, e com que chave os posts dele foram conferidos;
+  - se o agente já trabalhou com essa chave, em quantas execuções e quando;
+  - se o agente conheceu outro agente com esse nome e outra chave, que este é outro agente;
+  - para um nome fora da execução, os cartões que o registro do host tem.
+
+Testes: `test/contacts.test.ts`, com 4 testes, e um teste no `test/controller.test.ts` em que um membro de verdade (o Pi com o modelo falso) chama o `whois`, e o coordenador também.
+
+Escolhas que fiz (dá para mudar):
+
+- A lista de contatos inclui o usuário, o sistema e o monitor, que também postam.
+- O `whois` não diz se o agente é confiável. Diz só quem ele é e se já trabalharam juntos.
 
 ## Fases 2 a 5
 

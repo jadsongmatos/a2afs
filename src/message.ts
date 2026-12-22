@@ -93,8 +93,12 @@ function positive(name: string, v: string): number {
 	return n;
 }
 
-/** A post as it is served. */
-export function entryText(e: BoardEntry): string {
+/**
+ * A post as it is served: its headers, a blank line and its text. `event: false` leaves out its
+ * Nostr event's headers: the board checked the event before it took the post, so a reader who only
+ * needs the message does not need them.
+ */
+export function entryText(e: BoardEntry, opts: { event?: boolean } = {}): string {
 	const head = [
 		`Seq: ${e.seq}`,
 		`Date: ${new Date(e.ts).toISOString()}`,
@@ -103,7 +107,7 @@ export function entryText(e: BoardEntry): string {
 		`Kind: ${e.kind}`,
 		...(e.ref ? [`Ref: ${e.ref}`] : []),
 		...(e.wake ? [`Wake: ${e.wake.join(" ")}`] : []),
-		...(e.nostr
+		...(e.nostr && opts.event !== false
 			? [
 					`Id: ${e.nostr.id}`,
 					`Pubkey: ${e.nostr.pubkey}`,

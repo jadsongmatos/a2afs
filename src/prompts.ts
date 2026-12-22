@@ -21,7 +21,7 @@ export type Section = (typeof SECTIONS)[number];
  * subfolders of their own and there is no team branch: `## team (no git)` replaces `## team` there.
  */
 export const NO_GIT = " (no git)";
-export const TOOLS = ["post_message", "read_board", "swarm_wait"] as const;
+export const TOOLS = ["post_message", "read_board", "swarm_wait", "whois"] as const;
 export type BoardTool = (typeof TOOLS)[number];
 
 /** Placeholders a section may use. Anything else in `{{…}}` is an error, so typos fail early. */

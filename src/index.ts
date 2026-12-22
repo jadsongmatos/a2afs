@@ -32,7 +32,7 @@ import {
 	type Soul,
 	soulSection,
 } from "./home.ts";
-import { formatEntry, formatPage, postedText, REMEMBER } from "./member.ts";
+import { formatEntry, formatPage, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
 import { toolPath } from "./paths.ts";
 import {
@@ -68,7 +68,7 @@ import { TriageView } from "./ui/triage.ts";
 
 const WIDGET = "swarm-tray";
 const STATUS = "swarm";
-const COORDINATOR_TOOLS = ["post_message", "read_board", "swarm_finish", "remember"];
+const COORDINATOR_TOOLS = ["post_message", "read_board", "swarm_finish", "remember", "whois"];
 /** Pi's tools that take a file or folder in `path`. */
 const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
@@ -147,6 +147,8 @@ export interface LiveSwarm extends SwarmSource {
 	recent(id: MemberId): string[];
 	setCoordinatorBusy(busy: boolean): void;
 	recordCoordinatorUsage(delta: Usage): void;
+	/** The coordinator's whois: who a name on the board is, from the run and its contacts. */
+	whois?(name: string): string;
 	/** The coordinator's SWARM.md prompt (team and board). Its soul comes in a section of its own. */
 	coordinatorPrompt?(): string;
 	/** SWARM.md's `wake: coordinator` (the finish rule and the next action), sent with its board posts. */
@@ -931,6 +933,21 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			async execute(_id, params) {
 				const line = remember("coordinator", params.note);
 				return { content: [{ type: "text", text: `Kept in your memory.md: ${line}` }], details: {} };
+			},
+		});
+
+		pi.registerTool({
+			name: "whois",
+			label: "Who is",
+			description: WHOIS.description,
+			promptSnippet: WHOIS.snippet,
+			promptGuidelines: [...WHOIS.guidelines],
+			defaultActive: false,
+			parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
+			async execute(_id, params) {
+				const swarm = needLive();
+				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
+				return { content: text(swarm.whois(params.name)), details: {} };
 			},
 		});
 

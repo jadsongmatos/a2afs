@@ -293,6 +293,7 @@ describe("extension wiring", () => {
 			"remember",
 			"swarm_finish",
 			"swarm_plan",
+			"whois",
 		]);
 		expect(f.active()).toEqual(["read", "bash"]);
 	});
