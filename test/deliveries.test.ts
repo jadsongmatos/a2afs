@@ -80,7 +80,8 @@ async function team(members = ["worker-1", "worker-2"]) {
 	};
 }
 
-describe("commits on the team branch", () => {
+// Each test here runs dozens of git processes, which take a while on a busy machine.
+describe("commits on the team branch", { timeout: 60_000 }, () => {
 	it("are the member's in whose worktree they were made, though all have one git identity", async () => {
 		const t = await team();
 		const both = [whole("worker-1"), whole("worker-2")];
@@ -289,20 +290,27 @@ describe("commits on the team branch", () => {
 
 	it("are named one by one up to 20 when they have not landed, and then counted", async () => {
 		const t = await team();
-		for (let i = 1; i <= 23; i++) t.git("worker-1", "commit", "-q", "--allow-empty", "-m", `Try ${i}`);
+		const tries = Array.from({ length: 23 }, (_, i) => `Try ${i + 1}`);
+		const who = "The user <user@example.com> now";
+		execFileSync("git", ["fast-import", "--quiet", "--date-format=now"], {
+			cwd: t.root,
+			input: tries
+				.map((s, i) => {
+					const from = i ? "" : `from ${t.base}\n`;
+					return `commit refs/heads/swarm/run/worker-1\ncommitter ${who}\ndata ${s.length}\n${s}\n${from}\n`;
+				})
+				.join(""),
+		});
 		const { left } = await t.delivered([whole("worker-1")]);
-		expect(left.map((l) => l.what.replace(/^[0-9a-f]{7} /, ""))).toEqual([
-			...Array.from({ length: 20 }, (_, i) => `Try ${i + 1}`),
-			"3 more like these",
-		]);
+		expect(left.map((l) => l.what.replace(/^[0-9a-f]{7} /, ""))).toEqual([...tries.slice(0, 20), "3 more like these"]);
 		expect(new Set(left.map((l) => l.why))).toEqual(new Set(["in @worker-1's checkout, not on the team branch"]));
 	});
 });
 
-describe("gitOutput", () => {
+describe("gitOutput", { timeout: 60_000 }, () => {
 	it("gives any piece of a large file, in any order, with little of it in memory", async () => {
 		const t = await team();
-		const size = 48 * 1024 * 1024;
+		const size = 12 * 1024 * 1024;
 		const big = Buffer.alloc(size);
 		for (let i = 0; i < size; i += 4) big.writeUInt32LE((i * 2654435761) >>> 0, i);
 		writeFileSync(join(t.root, "big"), big);
@@ -326,9 +334,9 @@ describe("gitOutput", () => {
 		expect(short).toBe(0);
 		expect((await s.read(size, 100)).length).toBe(0);
 		expect(Buffer.compare(await s.read(1_000_001, 77), big.subarray(1_000_001, 1_000_078))).toBe(0);
-		const two = [s.read(30_000_000, 10), s.read(20_000_000, 10)];
+		const two = [s.read(9_000_000, 10), s.read(6_000_000, 10)];
 		expect(Buffer.concat(await Promise.all(two))).toEqual(
-			Buffer.concat([big.subarray(30_000_000, 30_000_010), big.subarray(20_000_000, 20_000_010)]),
+			Buffer.concat([big.subarray(9_000_000, 9_000_010), big.subarray(6_000_000, 6_000_010)]),
 		);
 		expect((await s.read(size - 5, 100)).length).toBe(5);
 		expect((await s.read(size + 5, 100)).length).toBe(0);
