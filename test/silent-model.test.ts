@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SwarmController } from "../src/controller/controller.ts";
+import { type ControllerOptions, SwarmController } from "../src/controller/controller.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import type { BoardEntry, SwarmPlan } from "../src/types.ts";
 import { type Part, type Script, StubModel, type StubRequest, stubAgentEnv } from "./helpers/stub-model.ts";
@@ -87,6 +87,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 		worker: (n: number, r: StubRequest) => ReturnType<Script>,
 		policy: Partial<SwarmPolicy>,
 		settings: object = {},
+		extra: Partial<ControllerOptions> = {},
 	) {
 		const { stub, env } = await model(
 			(r) => (r.member === "worker-1" ? worker(stub.count("worker-1"), r) : WAIT),
@@ -113,6 +114,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 				mentions.push(...e);
 				if (o.triggerTurn) setTimeout(() => c.setCoordinatorBusy(false), 0);
 			},
+			...extra,
 		});
 		cleanup.push(() => c.stop());
 		const view = () => c.snapshot().members.find((m) => m.id === "worker-1")!;
@@ -243,6 +245,35 @@ describe("a member whose model goes silent, in real Pi", () => {
 		await until(() => t.mentions.some((e) => e.text === stopped), 10_000, "the coordinator told");
 		await until(() => t.c.idle(), 20_000, "everyone idle");
 		expect(t.requests()).toHaveLength(6);
+	}, 90_000);
+
+	it("in a timed run, resumes a turn that hung as the time ran out with the final round's post", async () => {
+		// The run's clock: the time limit is at 601 s, and the final round lasts 3 min more.
+		let now = 1000;
+		const t = await run(
+			(n) => (n === 1 ? { stream: [{ text: "Let me " }, "hang"] } : n === 2 ? { tool: "read_board" } : WAIT),
+			{ modelSilenceS: 2, resumeDelaysS: [0.1], timeLimitMinutes: 10 },
+			{},
+			{ monotonic: () => now },
+		);
+		await t.c.start();
+		await until(() => t.pieces.length > 0, 30_000, "the hung reply's first piece");
+		now = 601_000;
+		t.c.runMonitor();
+		const final = t.c.board.entries.at(-1)!;
+		expect(final.to).toContain("worker-1");
+		// The round is not over while the reply hangs, nor while its turn waits to resume.
+		await until(() => t.failed().length === 1, 20_000, "the resume scheduled");
+		t.c.runMonitor();
+		expect(t.c.results).toBeUndefined();
+		await until(() => t.requests().length === 2, 20_000, "the resumed turn");
+		expect(t.requests()[1]!.lastUser).toMatch(/^Your last turn stopped early because the model stopped answering/);
+		expect(t.requests()[1]!.lastUser).toMatch(new RegExp(`New posts for you on the swarm board: .*#${final.seq}\\b`));
+		await until(() => t.c.idle(), 20_000, "everyone idle");
+		t.c.runMonitor();
+		await until(() => t.c.results !== undefined, 20_000, "the run's end");
+		expect(t.c.results).toMatchObject({ outcome: "stopped", summary: "Time limit reached" });
+		expect(t.failed()).toHaveLength(1);
 	}, 90_000);
 
 	it("does not resume a turn that the user aborted while its model was silent", async () => {
