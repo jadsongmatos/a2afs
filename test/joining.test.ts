@@ -528,6 +528,28 @@ describe("an agent that joins a run", () => {
 		expect(await u.traces("docs")).toEqual([]);
 	}, 60_000);
 
+	it("may still come to a run that has no other member left, which waits for the user's answer", async () => {
+		const t = await run(() => undefined);
+		await t.c.start();
+		await until(() => t.parked("worker-1") && t.parked("verifier"), "both parked");
+		t.c.suggestions.suggest("coordinator", DOCS);
+		for (const id of ["worker-1", "verifier"]) await t.c.stopMember(id);
+		const asks = async (text: string) => {
+			t.c.post({ text });
+			return t.c.afterCoordinatorPost();
+		};
+		expect(await asks("Is anyone there?")).toBeUndefined();
+		t.asked[0]!.say({ add: true });
+		await until(() => t.parked("docs"), "docs at work");
+		expect(await asks("Is anyone there now?")).toBeUndefined();
+		await t.c.stopMember("docs");
+		expect(await asks("And now?")).toMatchObject({
+			endTurn: true,
+			note: expect.stringContaining("no worker or verifier is running any more"),
+		});
+		expect(t.c.results).toMatchObject({ outcome: "stopped" });
+	}, 60_000);
+
 	it("leaves nothing when its process does not start, and can be suggested again", async () => {
 		let broken = true;
 		const t = await run(() => undefined, {
