@@ -14,7 +14,7 @@ import {
 	swarmFiles,
 	USER_SOCKET,
 } from "../board/files.ts";
-import { LocalBoard } from "../board/store.ts";
+import { type BoardDraft, LocalBoard } from "../board/store.ts";
 import { memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { makeHome } from "../home.ts";
@@ -587,6 +587,7 @@ export class SwarmController implements SwarmSource {
 				if (!this.registry) throw new Error("this run has no registry");
 				return this.registry.resolve(query);
 			},
+			check: (author, draft) => this.checkPost(author, draft),
 		});
 		this.server = new Server({
 			owner: ownerName(),
@@ -1218,14 +1219,31 @@ export class SwarmController implements SwarmSource {
 
 	// ── Board traffic ────────────────────────────────────────────────────────
 
-	private handle: BoardHandler = async (member, req) => {
-		if (member === NONE)
+	/** Throws unless `author` may post in this run: a member, or the user, if the run takes the user's posts. */
+	private mayPost(author: string): void {
+		if (author === NONE)
 			throw new Error(
 				"permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.",
 			);
+		if (author === "user") {
+			if (this.opts.policy.userPosts !== "direct")
+				throw new Error(
+					"permission denied: this run takes your posts through the coordinator. Set userPosts to direct to post as you.",
+				);
+		} else if (!this.members.has(author)) throw new Error(`@${author} is not a member of this swarm`);
+	}
+
+	/** Why a post not written to its end yet would be refused (board/files.ts check). */
+	private checkPost(author: string, draft: BoardDraft): void {
+		this.mayPost(author);
+		if (author !== "user") this.board.checkLimits(author, draft.text);
+		this.board.addressed(author, draft);
+	}
+
+	private handle: BoardHandler = async (member, req) => {
 		if (member === "user") return this.userRequest(req);
-		const m = this.members.get(member);
-		if (!m) throw new Error(`@${member} is not a member of this swarm`);
+		this.mayPost(member);
+		const m = this.members.get(member)!;
 		if (req.op === "post") {
 			this.board.checkRules(member, req.draft.text ?? "");
 			const entry = this.board.postSync(member, req.draft);
@@ -1269,10 +1287,7 @@ export class SwarmController implements SwarmSource {
 	/** The user's request through the files: a post signed with the user's key, if the run takes the user's posts. */
 	private userRequest(req: BoardRequest): BoardReply {
 		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
-		if (this.opts.policy.userPosts !== "direct")
-			throw new Error(
-				"Post not sent: this run takes your posts through the coordinator. Set userPosts to direct to post as you.",
-			);
+		this.mayPost("user");
 		return { entry: this.board.postSync("user", req.draft) };
 	}
 

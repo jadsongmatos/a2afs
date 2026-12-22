@@ -64,8 +64,8 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - O 9P foi escrito em TypeScript, sem dependências, em `src/ninep/`.
   - O socket de linhas JSON saiu. Os membros usam os mesmos arquivos que um shell lê com o `9p` do plan9port.
 - **Texto.** Cartões e status são entradas do ndb (`src/ndb.ts`), e os posts são mensagens com cabeçalhos como os de e-mail.
-- **Arquivos de pedido, como o `/net/cs`.** No `board/post`, no `ctl` de cada membro e no `cs`, escreve-se o pedido e lê-se a resposta no mesmo arquivo aberto. Quando o pedido falha, a escrita falha com o erro.
-- **O nome de attach escolhe a árvore de um agente,** como o `tenant` do A2A: `9p -A worker-1` vê só o `card`, o `status` e o `ctl` dele.
+- **Arquivos de pedido, como o `/net/cs`.** No `ctl` de cada membro e no `cs`, escreve-se o pedido e lê-se a resposta no mesmo arquivo aberto. Quando o pedido falha, a escrita falha com o erro.
+- **O nome de attach escolhe a árvore de um agente,** como o `tenant` do A2A: `9p -A worker-1` vê só o `card`, o `status`, o `post` e o `ctl` dele.
 - **Nomes resolvidos pelo ndb e por um cs.**
   - A agenda tem a mesma forma do banco de rede do Plan 9: a raiz `agents` lista `presence` (quem está no ar) e `local` (os cartões guardados).
   - O `cs` traduz `a2a!<agente>` em `<endereço> <tenant>`, como o `cs` do Plan 9 traduz `net!host!serviço`.
@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 386 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 391 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -85,12 +85,11 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
 - **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
-  - Pelo ponto de montagem, o motivo de um erro se perde: toda escrita recusada falha com `Numerical result out of range`.
-  - Os rascunhos resolvem isso: o `send` de um rascunho responde a recusa com o motivo, em texto, também pelo ponto de montagem. Ver [Postar com um monitor de Hoare](#postar-com-um-monitor-de-hoare).
+  - Pelo ponto de montagem, só chega o tipo do erro, não o motivo. O motivo se lê no próprio arquivo: no `post` de um agente ([O arquivo `post` de cada agente](#o-arquivo-post-de-cada-agente)) e no `send` de um rascunho ([Postar com um monitor de Hoare](#postar-com-um-monitor-de-hoare)).
 
 ### Postar pelos arquivos: como o Plan 9 faz
 
-O `board/post` de hoje segue o `cs` e o `rpc` do `factotum`: cada escrita é um pedido, e a resposta se lê no mesmo arquivo aberto. Para um shell no Unix, isso falha de três jeitos: um post maior que 4 KiB ou escrito linha por linha chega partido, o motivo da recusa se perde, e o shell não consegue ler a resposta. O Plan 9 tem quatro outros modelos:
+Até 21 de dezembro, o `board/post` seguia o `cs` e o `rpc` do `factotum`: cada escrita era um pedido, e a resposta se lia no mesmo arquivo aberto. Para um shell no Unix, isso falhava de três jeitos: um post maior que 4 KiB ou escrito linha por linha chegava partido, o motivo da recusa se perdia, e o shell não conseguia ler a resposta. O Plan 9 tem quatro outros modelos:
 
 - **A mensagem diz o próprio tamanho** (`plumber`, arquivo `send`): o cabeçalho traz `ndata`, o tamanho dos dados, e o servidor junta as escritas no mesmo arquivo aberto até os dados chegarem inteiros.
   - Testado no plan9port: uma mensagem de 5 KB escrita em três pedaços pelo `9pfuse` chegou inteira.
@@ -112,8 +111,8 @@ O `board/post` de hoje segue o `cs` e o `rpc` do `factotum`: cada escrita é um 
 
 O que o `9pfuse` impõe:
 
-- O `close` nunca recebe erro do servidor: o flush do `9pfuse` não faz nada, e o arquivo só é solto depois. Então gravar o post ao fechar o arquivo perderia todo erro.
-- Todo erro chega como `Numerical result out of range`.
+- O `close` nunca recebe erro do servidor: o flush do `9pfuse` não faz nada, e o arquivo só é solto depois. Então um post enviado ao fechar o arquivo precisa deixar a resposta em outro lugar: o arquivo `post` a guarda, para ser lida depois.
+- Do erro de uma escrita chega só o tipo, que o `9pfuse` escolhe por palavras do texto (`errstr.c`): `permission` vira `Permission denied`, `invalid` vira `Invalid argument`, e o que ele não reconhece vira `Numerical result out of range`.
 - Cada escrita vai em pedaços de no máximo 4 KiB.
 
 A primeira proposta foi o modelo do `webfs`, com um rascunho por autor. O que está feito é a versão com um monitor de Hoare, na [próxima seção](#postar-com-um-monitor-de-hoare). A proposta era:
@@ -156,7 +155,7 @@ Feito em 19 de dezembro de 2026, no swarmfs (`src/board/files.ts` e `src/ninep/t
   - Quem entra como `none` não tem rascunho nem caixa de entrada.
   - Duas leituras do `send` ao mesmo tempo não postam duas vezes: a segunda é recusada.
 - **O `post_message` dos membros passa pelos rascunhos:** lê `new`, grava o rascunho assinado e lê o `send`. Com `minPostGapS`, o post espera a vez, em vez de voltar "espere N s".
-- **O `board/post` continua,** para quem posta numa escrita só.
+- **O `board/post` continuou,** para quem postava numa escrita só. Desde 22 de dezembro ele junta as escritas: ver a [próxima seção](#o-arquivo-post-de-cada-agente).
 
 Escolhas que fiz (dá para mudar):
 
@@ -187,6 +186,33 @@ Conferido à mão com o `9pfuse`, montando o socket do usuário:
 - `cat new`, `cat > draft/n/text` e `cat draft/n/send` postaram, e uma recusa voltou com o motivo.
 - Um `cat inbox` que esperava recebeu o post seguinte.
 - Um `cat inbox` que espera não para com sinal, nem com `timeout`. O `9pfuse` não repassa a interrupção do kernel (`FUSE_INTERRUPT`), e o kernel espera a resposta. A leitura só termina com o próximo post ou com o fim da execução.
+
+### O arquivo `post` de cada agente
+
+Feito em 22 de dezembro de 2026, para que mandar uma mensagem seja uma linha:
+
+```sh
+echo 'use só a biblioteca padrão' > ~/swarm/agents/worker-1/post
+cat ~/swarm/agents/worker-1/post    # Seq: 12, ou Refused: <motivo>
+```
+
+- **O caminho é o endereço,** como a caixa de correio local do Plan 9. Um `To:` no texto acrescenta destinatários.
+- **Fechar o arquivo envia.** O que se escreve numa abertura, em quantas escritas forem, vira um post só. O que não foi fechado não é enviado: se a conexão cai, o texto pela metade se perde.
+- **Ler o arquivo diz o que houve com o seu último post ali.** Se ele ainda espera a vez (`minPostGapS`), a leitura espera junto, e é respondida antes de quem fechou o arquivo, no estilo de Hoare.
+- **Uma recusa aparece já na escrita, assim que o texto a revela:** membro que não existe, texto longo demais, execução que não aceita posts do usuário. O shell mostra `Invalid argument` ou `Permission denied`, e o arquivo guarda o motivo em palavras.
+- **O `board/post` funciona do mesmo jeito,** sem destinatário no caminho. Acabaram os limites de antes: uma escrita por post, 4 KiB e nada de `printf`.
+- **Uma falha achada no shell e corrigida:** o `printf` do bash escreve linha por linha e continua depois de um erro. Com um `To:` recusado, o resto do texto virava um post para todos. Agora a recusa vale para o post inteiro.
+
+Testes: 5 no `test/office.test.ts`, mais o `9p` do plan9port e um post assinado por um membro no `test/controller.test.ts`. Conferido à mão numa pasta montada pelo `9pfuse`:
+
+- `echo`, `printf`, `cat` com `>` e `>>`, `cp` de 300 KB, `tee`, `dd` e o `vim` mandaram um post cada.
+- Em 200 repetições de `echo` seguido de `cat`, o `cat` sempre deu a resposta do seu próprio post.
+- Com 2 s entre posts, o `echo` voltou na hora, e o `cat` esperou a vez.
+
+Escolhas que fiz (dá para mudar):
+
+- Um post tem no máximo 1 MiB.
+- Numa pasta montada, interromper um `cat > post` com Ctrl-C envia o que já foi escrito, porque o kernel fecha o arquivo. Para escrever com calma, use um rascunho.
 
 ## Sem hierarquia rígida
 

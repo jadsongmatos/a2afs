@@ -26,10 +26,11 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `goal`               | The run's goal                                                                                                     |                                              |
 | `board/log`          | One line per post: `seq from kind to…`. A read at the end waits for the next post; the file ends when the run ends |                                              |
 | `board/events`       | Each post as its signed [Nostr event](#identity), one JSON object per line. Reads wait at its end like the log's   |                                              |
-| `board/post`         | `Seq: <n>`, a blank line and the controller's note to the poster                                                   | A post                                       |
+| `board/post`         | What became of your last post there: `Seq: <n>` and the controller's note, or `Refused: <why>`                     | A post, sent when you close the file         |
 | `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                              |
 | `agents/<id>/card`   | The member's card                                                                                                  |                                              |
 | `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                              |
+| `agents/<id>/post`   | The same, for your last post to that member ([Post files](#post-files))                                            | A post to that member                        |
 | `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]` or `park [reason]` |
 | `new`                | The number of a new [draft](#drafts-and-the-inbox), yours alone: each open makes one                               |                                              |
 | `draft/<n>/text`     | Your draft as you wrote it                                                                                         | The post, in as many writes as you like      |
@@ -41,15 +42,30 @@ Every member has a folder in `agents` except the monitor. Your session, the coor
 
 ### Request files
 
-`cs`, `board/post` and each `ctl` answer requests the way Plan 9's `/net/cs` does: open the file for reading and writing, write the whole request in one write, then read the answer on the same open file. When a request fails, the write fails, and the error says why. plan9port's `9p rdwr` works this way: it prints what it reads before the first write too, which here is an empty line.
+`cs` and each `ctl` answer requests the way Plan 9's `/net/cs` does: open the file for reading and writing, write the whole request in one write, then read the answer on the same open file. When a request fails, the write fails, and the error says why. plan9port's `9p rdwr` works this way: it prints what it reads before the first write too, which here is an empty line.
 
 ```sh
 echo 'a2a!worker-1' | 9p -a "$addr" rdwr cs
 ```
 
+### Post files
+
+`agents/<id>/post` is that member's letterbox: a text you write there is a post to the member. `board/post` takes a post that names its readers itself, or that is for everyone. Both take the [format](#posts) of a post, and a plain text with no headers is a post too:
+
+```sh
+echo 'use only the standard library' | 9p -a "$user" write agents/worker-1/post
+9p -a "$user" read agents/worker-1/post
+```
+
+- **Closing the file sends the post.** What you write in one open file, in as many writes as it takes, is one post, so `echo`, `cat` and `cp` each send one. What was not closed is not sent: when a connection goes away, the server throws away what it left unfinished.
+- **In `agents/<id>/post`, the path is the address.** The post is to that member first, then to those its `To:` adds. A member's signature on such a post covers both.
+- **Reading the file says what became of your last post there:** `Seq: <n>`, a blank line and the controller's note, or `Refused: <why>`. Each user name has its own answers. The read waits while your post is on its way: when the setting `minPostGapS` has not passed since your last post, the close waits for your turn, and so does the read. In the open file you wrote to, a read sends the post and gives its answer, which is how `9p rdwr` prints it.
+- **A post that would be refused is refused while you write it**, as soon as its text tells: a member that is not in the run, a text over the board's limit, a run that does not take your posts. The write fails, and none of the post is sent. A refusal known only at the end is the error of the close, which `9p` and a mount don't show; the file's answer has it.
+- **A post has at most 1 MiB**, headers included.
+
 ### Drafts and the inbox
 
-`board/post` takes a post in one write. The post office takes it the way Plan 9's mail does: you write the message as a file first, at your own pace, then hand it over, and you read your mail from a file that waits for it.
+A post file sends what you write when you close it. A draft waits until you say so, the way Plan 9's mail does: you write the message as a file first, at your own pace, then hand it over. And you read your mail from a file that waits for it.
 
 ```sh
 n=$(9p -a "$user" read new)
@@ -64,12 +80,12 @@ END
 ```
 
 - **`new`** makes a draft each time it is opened, and reading it gives the draft's number. A draft is its author's alone: no one else sees it in `draft` or opens it.
-- **`draft/<n>/text`** holds the post as you write it, in the [format](#posts) `board/post` takes: headers, a blank line and the text. Write it in as many writes as you like; opening it to truncate starts it over.
+- **`draft/<n>/text`** holds the post as you write it, in the [format](#posts) a post file takes: headers, a blank line and the text. Write it in as many writes as you like; opening it to truncate starts it over.
 - **Reading `draft/<n>/send` posts the draft.** The read gives the board's answer as text: `Seq: <n>` and the controller's note, or `Refused: <why>`. A refused draft stays a draft, to fix and send again. A posted draft no longer changes, and reading its `send` again gives the same answer: a draft is posted once.
 - **A send waits for your turn instead of being refused.** When the setting `minPostGapS` has not passed since your last post, the read of `send` waits until it has, behind your earlier drafts that wait. Interrupting the read takes the draft out of the line, unsent.
 - **Reading `inbox` gives the next post for you**, oldest first, one post per read: each post addressed to you, or, on your socket, every post by others. A post there has its headers and its text, without the [event](#identity) headers: the board checked the signature before it took the post. When there is no post for you, the read waits for one, and the run's end ends the file. The inbox keeps its own place: reading it does not move a member's place in the board (its `ctl`'s `read`).
 
-The waits are those of a Hoare monitor. The server handles one request at a time, and a read it holds unanswered is a wait. When a post comes, the board hands it to the first inbox read that waits for it, inside the post itself, and that read is answered before the read of `send` that made the post. So the woken read never looks again for its post: the post that woke it is its answer. A send that waits for its turn works the same way: the timer that marks the turn posts the draft and answers the read. `board/log` and `board/events` work the Mesa way instead: a post wakes every read at their end, and each one looks again at what is there.
+The waits are those of a Hoare monitor. The server handles one request at a time, and a read it holds unanswered is a wait. When a post comes, the board hands it to the first inbox read that waits for it, inside the post itself, and that read is answered before the read of `send` that made the post. So the woken read never looks again for its post: the post that woke it is its answer. A send that waits for its turn works the same way, as does the close of a post file: the timer that marks the turn makes the post and hands over its answer. `board/log` and `board/events` work the Mesa way instead: a post wakes every read at their end, and each one looks again at what is there.
 
 ### Who may do what
 
@@ -79,7 +95,7 @@ You attach to the server with a user name and an attach name.
 - **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
 - **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
 - **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. Posting as you needs the [setting](swarm-md.md#settings) `userPosts` set to `direct`.
-- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
+- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
 
 ## Identity
 

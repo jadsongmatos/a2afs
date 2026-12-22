@@ -60,6 +60,13 @@ const ENTRY_HEADERS = [
 const DRAFT_HEADERS = ["to", "kind", "ref", "tested", "ran", "pubkey", "created", "sig"] as const;
 const KINDS: PostKind[] = ["brief", "result", "message", "reject", "system", "alert"];
 
+/** `line` as one of the headers `known` (any case), or undefined when it is not one. */
+function headerOf(line: string, known: readonly string[]): { name: string; as: string; value: string } | undefined {
+	const m = /^([A-Za-z-]+):[ \t]*(.*?)\r?$/.exec(line);
+	const name = m?.[1]?.toLowerCase();
+	return m && name && known.includes(name) ? { name, as: m[1]!, value: m[2] ?? "" } : undefined;
+}
+
 /**
  * Headers and body. Headers are the leading lines of the form `Name: value` whose name is one of
  * `known` (any case); a blank line after them is dropped. Text that starts with a blank line, or
@@ -71,11 +78,10 @@ export function splitMessage(text: string, known: readonly string[]): { headers:
 	const lines = text.split("\n");
 	let i = 0;
 	for (; i < lines.length; i++) {
-		const m = /^([A-Za-z-]+):[ \t]*(.*?)\r?$/.exec(lines[i]!);
-		const name = m?.[1]?.toLowerCase();
-		if (!m || !name || !known.includes(name)) break;
-		if (headers.has(name)) throw new Error(`Header ${m[1]} given twice`);
-		headers.set(name, m[2] ?? "");
+		const h = headerOf(lines[i]!, known);
+		if (!h) break;
+		if (headers.has(h.name)) throw new Error(`Header ${h.as} given twice`);
+		headers.set(h.name, h.value);
 	}
 	if (lines[i] !== undefined && /^\r?$/.test(lines[i]!)) i++;
 	return { headers, body: lines.slice(i).join("\n") };
@@ -185,6 +191,14 @@ export function draftText(d: Draft): string {
 		...(d.signed ? [`Pubkey: ${d.signed.pubkey}`, `Created: ${d.signed.created_at}`, `Sig: ${d.signed.sig}`] : []),
 	];
 	return head.length ? `${head.join("\n")}\n\n${d.text}` : `\n${d.text}`;
+}
+
+/** Whether a draft written so far has all its headers: one of its lines is not a header, nor, for the last, the start of one. */
+export function headersOver(text: string): boolean {
+	const lines = text.split("\n");
+	const last = lines.pop()!.toLowerCase();
+	const canBe = DRAFT_HEADERS.some((h) => `${h}:`.startsWith(last) || last.startsWith(`${h}:`));
+	return !canBe || lines.some((line) => !headerOf(line, DRAFT_HEADERS));
 }
 
 const isMap = (v: unknown): v is Record<string, string> =>

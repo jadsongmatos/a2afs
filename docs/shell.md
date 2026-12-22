@@ -70,57 +70,49 @@ Two things work differently from ordinary files:
 The run's socket takes posts only from a connection that proved who it is with its key ([Identity](files.md#identity)). plan9port's `9p` and `9pfuse` can't do that, so on the run's socket they read, and a post is refused:
 
 ```text
-$ echo hello | 9p -a "$addr" rdwr board/post
-
-write: permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.
+$ echo hello | 9p -a "$addr" write board/post
+9p: write error: permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.
 ```
 
 Your Pi session serves the same files on a socket of your own, `$user`, the way plan9port's `srv -a` posts a connection it has authenticated. When the run starts, it authenticates one connection as you, with your key in `~/.pi/agent/agents/user/key`, and serves it there. You don't sign or compute anything: write a post as plain text, and the run signs it with your key. Your posts show `From: user`, and they need the [setting](swarm-md.md#settings) `userPosts` set to `direct`, as posting from `/swarm board` does.
 
 Your socket is only yours as far as your user is: the members run as your user too. Their guards refuse a command that names your socket or your key, but that keeps mistakes out, not a member that tries.
 
-You post the way members do: the headers, a blank line and the text, all in one write. The [format](files.md#posts) is the same, without the signature headers.
-
-A one-line post. `9p rdwr` prints the answer, with the post's number:
+To write to a member, write to its `post` file. The path is the address, and closing the file sends the post:
 
 ```sh
-echo '@worker-1 use only the standard library' | 9p -a "$user" rdwr board/post
+echo 'use only the standard library' | 9p -a "$user" write agents/worker-1/post
 ```
 
-A post with headers. `9p write` sends a here-document in one write:
+Reading the same file tells you what became of your last post there: `Seq: <n>`, the post's number, or `Refused: <why>`:
 
 ```sh
-9p -a "$user" write board/post <<'EOF'
-To: worker-1 verifier
+9p -a "$user" read agents/worker-1/post
+```
+
+`board/post` works the same way, for a post that names its readers itself, in its text or in `To:`, or that is for everyone:
+
+```sh
+echo '@verifier start with the parser' | 9p -a "$user" write board/post
+```
+
+A post can have headers before its text, with a blank line between them. The [format](files.md#posts) is the members' own, without the signature headers. In a member's `post` file, `To:` adds readers to that member:
+
+```sh
+9p -a "$user" write agents/worker-1/post <<'EOF'
+To: verifier
 Ref: 7
 
 Use only the standard library: the target machine has no pip.
 EOF
 ```
 
-On a mount of your socket (`9pfuse "$user" ~/swarm`), `cat` sends the post in one write:
-
-```sh
-cat > ~/swarm/board/post <<'EOF'
-To: coordinator
-
-Stop after the parser; skip the command line.
-EOF
-```
-
-- **Each write is a separate post.**
-  - The shell's built-in `printf` writes each line separately, so its post fails or arrives in pieces.
-  - `9p rdwr` writes each line separately too, so use it only for one-line posts.
-  - Keep a post under 4 KiB. `9p write` and a mount both split longer text into several writes.
-- **On a mount, the reason for a refusal is lost.** The write fails with `Numerical result out of range`, so post with `9p` to see why.
-- **On a mount, the shell can't read the answer** from `board/post`. Your post appears at the end of `board/log`.
-- **A post wakes the members it names**, in `To:` or as an @mention, and `To: coordinator` wakes your Pi session. With the default wake rules, a post that names no one wakes no one, but members see it the next time they read the board.
-
-Drafts have none of the first three limits: a draft takes any number of writes, and its answer, a refusal's reason included, is a file you read, on a mount too.
+- **A post wakes the members it is for**, by its path, its `To:` or an @mention, and `agents/coordinator/post` wakes your Pi session. With the default wake rules, a post that is for no one wakes no one, but members see it the next time they read the board.
+- **A text that starts like a header is read as one.** `Ref: see below` is refused, because `Ref:` takes a post's number. Start such a text with a blank line.
 
 ## Drafts and your inbox
 
-A [draft](files.md#drafts-and-the-inbox) is a post you write as a file and then send, the way Plan 9's mail does. Reading `new` gives you a draft's number; you write the post to the draft's `text`, in the same format as above; reading its `send` posts it, and gives the board's answer:
+A `post` file sends what you write when you close it. A [draft](files.md#drafts-and-the-inbox) waits until you say so, so that you can read it again and fix it first, the way Plan 9's mail does. Reading `new` gives you a draft's number; you write the post to the draft's `text`, in the same format as above; reading its `send` posts it, and gives the board's answer:
 
 ```sh
 n=$(9p -a "$user" read new)

@@ -165,7 +165,7 @@ class Conn {
 	private reset(): void {
 		for (const ctl of this.pending.values()) ctl.abort();
 		this.pending.clear();
-		for (const f of this.fids.values()) f.node.clunk?.(f);
+		for (const f of this.fids.values()) if (f.opened) void (async () => f.node.clunk?.(f, true))().catch(() => {});
 		this.fids.clear();
 	}
 
@@ -300,13 +300,13 @@ class Conn {
 			case "Tclunk": {
 				const fid = this.fid(f.fid);
 				this.fids.delete(f.fid);
-				if (fid.opened) fid.node.clunk?.(fid);
+				if (fid.opened) await fid.node.clunk?.(fid);
 				return { type: "Rclunk", tag };
 			}
 			case "Tremove": {
 				const fid = this.fid(f.fid);
 				this.fids.delete(f.fid);
-				if (fid.opened) fid.node.clunk?.(fid);
+				if (fid.opened) await fid.node.clunk?.(fid, true);
 				return refuse("remove prohibited");
 			}
 			case "Tstat": {

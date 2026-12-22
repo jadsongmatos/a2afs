@@ -10,10 +10,12 @@
 //	                   post, and the log ends with the run
 //	board/events       each post as its signed Nostr event, one JSON object per line; reads wait
 //	                   at its end like the log's
-//	board/post         write a signed post; read back "Seq: n" and the controller's note
+//	board/post         write a post and close the file to send it, or read it to send it and have the
+//	                   answer: "Seq: n" and the controller's note, or "Refused: <why>"
 //	board/<seq>        a post, headers and body, its Nostr event's among them
 //	agents/<id>/card   the agent's AgentCard
 //	agents/<id>/status what it is doing now, one ndb line
+//	agents/<id>/post   the same, for a post to that agent: the path is the address
 //	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]" and "park [reason]"
 //	new                read: a new draft of yours, its number n
 //	draft/<n>/text     your post: headers, a blank line and the text, in as many writes as it takes
@@ -23,8 +25,8 @@
 //	inbox              read: the next post for you, one per open; with none, the read waits
 //	contacts/<name>    who a name on the board is: its card and its key
 //
-// new, draft, send and inbox work as a Hoare monitor (Condition in ../ninep/tree.ts): a read that
-// waits is answered with what it waited for, handed over by the post or timer that made it true,
+// The post files, new, draft, send and inbox work as a Hoare monitor (Condition in ../ninep/tree.ts):
+// a read that waits is answered with what it waited for, handed over by the post or timer that made it true,
 // before that post's own answer; board/log, older, works as a Mesa monitor, where a woken read
 // checks again.
 //
@@ -37,10 +39,10 @@ import { dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
 import { cardText, ndbText } from "../card.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
-import { type Draft, draftText, entryText, parseDraft, parseEntry, splitMessage } from "../message.ts";
+import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
 import { formatNdb, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
-import { OTRUNC, QTFILE } from "../ninep/fcall.ts";
+import { OREAD, OTRUNC, QTFILE } from "../ninep/fcall.ts";
 import { NONE } from "../ninep/server.ts";
 import { askFile, Change, Condition, dir, type Fid, logFile, type Node, qidPath, textFile } from "../ninep/tree.ts";
 import type { BoardEntry, MemberId, MemberView } from "../types.ts";
@@ -84,6 +86,11 @@ export interface SwarmFilesSource {
 	keys?(): [string, string][];
 	/** Answers for cs: the host's registry, one per line (registry.ts). */
 	resolve?(query: string): string[];
+	/**
+	 * Throws why a post of `author`'s would be refused, for a post not written to its end yet: who
+	 * may post, the board's limits, and, once its headers are there, whom they name.
+	 */
+	check?(author: string, draft: BoardDraft): void;
 }
 
 /** A member's status: one ndb line. */
@@ -117,11 +124,17 @@ const logLine = (e: BoardEntry) => `${[e.seq, e.from, e.kind, ...e.to].join(" ")
 /** What a refused draft's send answers: the reason in words, since a mount loses error text. */
 const refused = (why: string) => `Refused: ${why.replace(/^Post not sent: /, "")}\n`;
 
-/** A draft, from new: its author and its text so far, and the answer once it is posted. */
+/** The most text a draft or a post file takes: enough for any message, and a bound for a file copied there by mistake. */
+export const POST_MAX = 1024 * 1024;
+
+/** A draft, from new or from a post file: its author and its text so far, and the answer once it is posted. */
 interface Draft9 {
+	/** Its number in draft/; 0 for a post file's. */
 	n: number;
 	owner: string;
 	text: Buffer;
+	/** The agent whose post file it was written to. */
+	to?: MemberId;
 	/** While a read of its send posts it, or waits for its turn to. */
 	sending?: boolean;
 	sent?: string;
@@ -152,18 +165,41 @@ function author(fid: Fid): string {
 	return fid.uname;
 }
 
-/** The post request a draft makes, as board/post makes it. */
-function postRequest(text: string): Extract<BoardRequest, { op: "post" }> {
+/** The post request a draft makes. One written to an agent's post file is for that agent first, then for those its To adds. */
+function postRequest(text: string, agent?: MemberId): Extract<BoardRequest, { op: "post" }> {
 	const d = parseDraft(text);
-	const draft: BoardDraft = { text: d.text, ...(d.to ? { to: d.to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
+	const to = agent && !d.to?.includes(agent) ? [agent, ...(d.to ?? [])] : d.to;
+	const draft: BoardDraft = { text: d.text, ...(to ? { to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
 	if (d.ref) draft.ref = d.ref;
 	if (d.signed) draft.signed = d.signed;
 	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
 }
 
+/** A post file's open: what was written to it since it last sent, and the answer its reads give. */
+interface PostOpen {
+	/** Opened for reading alone: it reads what became of the reader's last post there. */
+	readonly last: boolean;
+	draft?: Draft9;
+	/** Why a write of this post was refused: so are the rest of its writes, until the answer is read. */
+	why?: string;
+	said?: Uint8Array;
+	/** Where its last write ended, and where the answer starts: there for a reader that shares the writer's place in the file (`exec 3<>post`), else at 0. */
+	end: number;
+	start: number;
+}
+
+/** Per author and post file: the posts on their way, the last answer, and the reads that wait for it. */
+interface Sent {
+	busy: number;
+	said: string;
+	answered: Condition<string>;
+}
+
+const NEVER = new AbortController().signal;
+
 /**
- * The post office: new, draft/<n>/{text,send} and inbox, a Hoare monitor (see the header). Each
- * reader is the user name its connection proved: a member, or the user.
+ * The post office: the post files, new, draft/<n>/{text,send} and inbox, a Hoare monitor (see the
+ * header). Each reader is the user name its connection proved: a member, or the user.
  */
 function postOffice(src: SwarmFilesSource) {
 	const drafts = new Map<number, Draft9>();
@@ -225,7 +261,7 @@ function postOffice(src: SwarmFilesSource) {
 		if (ended) return refused("the run has ended");
 		let request: Queued["request"];
 		try {
-			request = postRequest(d.text.toString("utf8"));
+			request = postRequest(d.text.toString("utf8"), d.to);
 		} catch (err) {
 			return refused((err as Error).message);
 		}
@@ -278,6 +314,7 @@ function postOffice(src: SwarmFilesSource) {
 				write(_fid, offset, data) {
 					unsent(d);
 					const end = offset + data.length;
+					if (end > POST_MAX) throw new Error(`invalid post: over ${POST_MAX} bytes`);
 					if (end > d.text.length) d.text = Buffer.concat([d.text, Buffer.alloc(end - d.text.length)]);
 					d.text.set(data, offset);
 					return data.length;
@@ -300,6 +337,99 @@ function postOffice(src: SwarmFilesSource) {
 		},
 	};
 
+	const sentFrom = new Map<string, Sent>();
+	const sentBy = (who: string, path: string): Sent => {
+		const key = `${who} ${path}`;
+		let s = sentFrom.get(key);
+		if (!s) {
+			s = { busy: 0, said: "", answered: new Condition() };
+			sentFrom.set(key, s);
+		}
+		return s;
+	};
+
+	/** Why a post would be refused, as far as the text written so far tells, or undefined. */
+	function refusal(who: string, text: Buffer, to?: MemberId): string | undefined {
+		if (ended) return "the run has ended";
+		if (text.length > POST_MAX) return `it is over ${POST_MAX} bytes`;
+		if (text.includes(0)) return "it is not text";
+		const s = text.toString("utf8");
+		try {
+			src.check?.(who, headersOver(s) ? postRequest(s, to).draft : { text: "" });
+		} catch (err) {
+			return (err as Error).message.replace(/^Post not sent: /, "");
+		}
+	}
+
+	/**
+	 * A post file: board/post, and each agent's own, agents/<id>/post, whose path says who it is to.
+	 * What one open writes to it, in as many writes as it takes, is one post, sent when the file is
+	 * closed. So echo, cat and cp each send one message. Reading the file after writing sends the
+	 * post too, and gives its answer, the same as a draft's send. Opened for reading alone, it gives
+	 * the answer to the reader's last post there, waiting for one that is on its way: `cat` after
+	 * `echo >` says what became of it.
+	 */
+	function postNode(path: string, to?: MemberId): Node {
+		async function sendNow(open: PostOpen, d: Draft9, signal: AbortSignal): Promise<string> {
+			const s = sentBy(d.owner, path);
+			delete open.draft;
+			s.busy++;
+			try {
+				s.said = await send(d, signal);
+				return s.said;
+			} catch (err) {
+				// Flushed while it waited for its turn: it is still to be sent.
+				open.draft = d;
+				throw err;
+			} finally {
+				// The reads that wait for the answer have it before the one that sent the post does.
+				if (!--s.busy) s.answered.signalAll(s.said);
+			}
+		}
+		return officeFile(path, 0o666, {
+			open(fid, mode) {
+				fid.aux = { last: (mode & 3) === OREAD, end: 0, start: 0 } satisfies PostOpen;
+			},
+			write(fid, offset, data) {
+				const open = fid.aux as PostOpen;
+				const owner = author(fid);
+				const text = Buffer.concat([open.draft?.text ?? EMPTY, data]);
+				delete open.draft;
+				delete open.said;
+				open.end = offset + data.length;
+				// Known to be refused, it is refused now: 9p and a mount show the error of a write, and lose
+				// the error of a close. The whole post goes: a shell writes the lines after it all the same.
+				open.why ??= refusal(owner, text, to);
+				if (open.why) {
+					sentBy(owner, path).said = refused(open.why);
+					// A mount keeps only the kind of error, which 9pfuse picks by these words: the shell says
+					// Permission denied, or Invalid argument.
+					throw new Error(open.why.startsWith("permission denied") ? open.why : `invalid post: ${open.why}`);
+				}
+				open.draft = { n: 0, owner, text, ...(to ? { to } : {}) };
+				return data.length;
+			},
+			async read(fid, offset, count, signal) {
+				const open = fid.aux as PostOpen;
+				if (open.draft || open.why) {
+					open.said = Buffer.from(open.draft ? await sendNow(open, open.draft, signal) : refused(open.why!));
+					open.start = offset === open.end ? offset : 0;
+					delete open.why;
+				} else if (!open.said && open.last && fid.uname !== NONE) {
+					const s = sentBy(fid.uname, path);
+					open.said = Buffer.from(s.busy ? await s.answered.wait(signal) : s.said);
+				}
+				return slice(open.said ?? EMPTY, Math.max(0, offset - open.start), count);
+			},
+			async clunk(fid, dropped) {
+				const open = fid.aux as PostOpen;
+				if (dropped || !open.draft?.text.toString("utf8").trim()) return;
+				const said = await sendNow(open, open.draft, NEVER);
+				if (said.startsWith("Refused: ")) throw new Error(said.trim());
+			},
+		});
+	}
+
 	const inboxNode = officeFile("/inbox", 0o444, {
 		async read(fid, offset, count, signal) {
 			if (fid.aux === undefined) {
@@ -316,6 +446,7 @@ function postOffice(src: SwarmFilesSource) {
 
 	return {
 		nodes: [newNode, draftsNode, inboxNode],
+		postNode,
 		/** A post was made: hand it to each inbox read that waits for it, inside the post, before its poster is answered. */
 		onPost(e: BoardEntry): void {
 			for (const [u, c] of inboxes) if (c.waiting && isFor(u, e) && c.signal(e)) handed.set(u, e.seq);
@@ -357,20 +488,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		change.notify();
 	});
 
-	const post = askFile("/board/post", async (fid, request) => {
-		const d = parseDraft(request);
-		const draft: BoardDraft = { text: d.text, ...(d.to ? { to: d.to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
-		if (d.ref) draft.ref = d.ref;
-		if (d.signed) draft.signed = d.signed;
-		const reply = await src.handle(fid.uname, {
-			op: "post",
-			draft,
-			...(d.tested ? { tested: d.tested } : {}),
-			...(d.ran ? { ran: d.ran } : {}),
-		});
-		if (!("entry" in reply)) throw new Error("the board did not post");
-		return answer([["Seq", String(reply.entry.seq)]], reply.note);
-	});
+	const post = office.postNode("/board/post");
 	const postFile = (e: BoardEntry) =>
 		textFile(`/board/${e.seq}`, () => entryText(e), { mtime: () => Math.floor(e.ts / 1000) });
 	const logNode = logFile("/board/log", { bytes: () => log, change, ended: () => ended });
@@ -438,6 +556,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 					const now = src.views().find((x) => x.id === id);
 					return now ? statusLine(now) : "";
 				}),
+				office.postNode(`/agents/${id}/post`, id),
 				ctl,
 			];
 		});

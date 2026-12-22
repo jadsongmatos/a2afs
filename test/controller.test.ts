@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { authFor, BoardFiles } from "../src/board/files.ts";
+import { authFor, BoardFiles, signDraft } from "../src/board/files.ts";
 import type { BoardDraft } from "../src/board/store.ts";
 import { cardFromNdb } from "../src/card.ts";
 import { loadContacts, shortKey } from "../src/contacts.ts";
@@ -27,7 +27,7 @@ import {
 	SwarmController,
 } from "../src/controller/controller.ts";
 import { cleanText, eventOf, POST_KINDS, postTemplate, signerOf, verifyEvent } from "../src/identity.ts";
-import { parseEntry } from "../src/message.ts";
+import { draftText, parseEntry } from "../src/message.ts";
 import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
@@ -421,6 +421,27 @@ describe("SwarmController with real Pi children", () => {
 			expect(eventOf(reply)?.pubkey).toBe(keyOf("worker-1"));
 			expect(verifyEvent(eventOf(reply)!)).toBeUndefined();
 			expect(eventOf(reply)?.tags).toEqual([["p", keyOf("verifier")]]);
+			// So does a post it writes to a teammate's own file: the signature covers the agent the path names.
+			const own = await Client.dial(c.addr, { uname: "worker-1", auth: authFor(signerOf("worker-1", env), c.addr) });
+			try {
+				const sign = (to: string[]) =>
+					signDraft(own, signerOf("worker-1", env), { to, text: "by path" }, async (id) => keyOf(id));
+				await expect(own.writeFile("agents/verifier/post", draftText(await sign([])))).rejects.toThrow(
+					/its signature does not check/,
+				);
+				const { to: _named, ...signed } = await sign(["verifier"]);
+				expect(draftText(signed)).not.toMatch(/^To:/m);
+				await own.writeFile("agents/verifier/post", draftText(signed));
+			} finally {
+				own.close();
+			}
+			const byPath = c.board.entries.findLast((e) => e.from === "worker-1")!;
+			expect(byPath).toMatchObject({ to: ["verifier"], text: "by path" });
+			expect(verifyEvent(eventOf(byPath)!)).toBeUndefined();
+			// Written and closed without a signature, it is refused, whoever authenticated.
+			await expect(fs.writeFile("agents/verifier/post", "hi\n")).rejects.toThrow(
+				/^permission denied: authenticate first/,
+			);
 
 			// The user's socket, next to the run's: what comes through it is the user's, signed with the user's key.
 			const userSocket = c.userSocket!;
@@ -466,6 +487,18 @@ describe("SwarmController with real Pi children", () => {
 					["e", eventOf(mine)!.id, "", "reply"],
 				]);
 				expect(verifyEvent(eventOf(last)!)).toBeUndefined();
+				// An agent's own post file: the path is the address, and echo is the whole message.
+				const echoed = await run(["-a", user, "write", "agents/worker-1/post"], "use only the standard library\n");
+				expect(echoed).toMatchObject({ failed: false, stderr: "" });
+				const direct = c.board.entries.findLast((e) => e.from === "user")!;
+				expect(direct).toMatchObject({ to: ["worker-1"], text: "use only the standard library" });
+				expect(eventOf(direct)?.pubkey).toBe(keyOf("user"));
+				expect(eventOf(direct)?.tags).toEqual([["p", keyOf("worker-1")]]);
+				expect(verifyEvent(eventOf(direct)!)).toBeUndefined();
+				expect((await run(["-a", user, "read", "agents/worker-1/post"])).stdout).toBe(`Seq: ${direct.seq}\n\n`);
+				const ghost = await run(["-a", user, "write", "board/post"], "To: ghost\n\nhello\n");
+				expect(ghost.failed).toBe(true);
+				expect(ghost.stderr).toMatch(/invalid post: Unknown member @ghost/);
 				// The post office through the user's socket: a draft from new, its text, then its send.
 				const n = (await run(["-a", user, "read", "new"])).stdout.trim();
 				expect(n).toMatch(/^[1-9]\d*$/);
@@ -526,6 +559,16 @@ describe("SwarmController with real Pi children", () => {
 			expect(refusal).toMatchObject({ from: "worker-1", ref: 1, to: ["coordinator"] });
 			await until(() => mentions.some((e) => e.seq === refusal.seq), 20_000, "coordinator woken");
 			await until(parked, 20_000, "park");
+			// This run takes the user's posts through the coordinator: the user's socket refuses them, and the file says why.
+			const user = await Client.dial(`unix!${c.userSocket}`, { uname: "someone" });
+			try {
+				const why = /permission denied: this run takes your posts through the coordinator\. Set userPosts to direct/;
+				await expect(user.writeFile("agents/worker-1/post", "hi\n")).rejects.toThrow(why);
+				expect(await user.readText("agents/worker-1/post")).toMatch(new RegExp(`^Refused: ${why.source}`));
+				expect(c.board.entries.some((e) => e.from === "user")).toBe(false);
+			} finally {
+				user.close();
+			}
 			land(c, cwd);
 			const unanswered = `@worker-1 refused #1 in #${refusal.seq}, and @coordinator has not answered it`;
 			expect((await c.finishCheck(0)).join("\n")).toContain(unanswered);

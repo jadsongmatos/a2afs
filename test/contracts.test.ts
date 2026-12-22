@@ -17,7 +17,7 @@ import {
 	urlToDial,
 } from "../src/a2a.ts";
 import { cardFromNdb, cardText, cardToNdb, memberCard, ndbText, SPEC_SKILL, writesSpecs } from "../src/card.ts";
-import { draftText, entryText, entryToA2a, parseDraft, parseEntry } from "../src/message.ts";
+import { draftText, entryText, entryToA2a, headersOver, parseDraft, parseEntry } from "../src/message.ts";
 import { formatNdb, Ndb, parseNdb } from "../src/ndb.ts";
 import type { BoardEntry } from "../src/types.ts";
 
@@ -240,6 +240,11 @@ describe("messages", () => {
 		expect(parseDraft(draftText(draft))).toEqual(draft);
 		expect(parseDraft(draftText({ text: "To: everyone, tests pass" }))).toEqual({ text: "To: everyone, tests pass" });
 		expect(parseDraft("hello\n")).toEqual({ text: "hello\n" });
+		// Whether a draft that is still being written has all its headers.
+		for (const more of ["", "T", "to", "Tested", "To: a", "To: a\n", "to: a\nKind: res", "To: a\nre"])
+			expect(headersOver(more), more).toBe(false);
+		for (const over of ["h", "hello", "Total", "tom: hi", "\n", "To: a\n\n", "To: a\nhello", "To: a\n\nRef: 1"])
+			expect(headersOver(over), over).toBe(true);
 		expect(parseDraft("to: @a, @b\nkind: message\n\nhi")).toEqual({ text: "hi", to: ["a", "b"], kind: "message" });
 		// A refusal names the post it refuses.
 		expect(parseDraft("Kind: reject\nRef: 4\n\nWhich file? Say what done means.")).toEqual({

@@ -114,7 +114,17 @@ export class LocalBoard implements BoardBackend {
 	 * posts (briefs, alerts) are not checked.
 	 */
 	checkRules(author: MemberId, text: string): void {
-		const { maxLen, minPostGapS, maxPosts } = this.rules;
+		this.checkLimits(author, text);
+		const gap = this.gapLeft(author);
+		if (gap > 0)
+			throw new Error(
+				`Post not sent: wait ${Math.ceil(gap / 1000)}s; the board allows one post every ${this.rules.minPostGapS}s per member.`,
+			);
+	}
+
+	/** The rules that waiting does not change: how long a post may be, and how many a member has. */
+	checkLimits(author: MemberId, text: string): void {
+		const { maxLen, maxPosts } = this.rules;
 		const len = text.trim().length;
 		if (maxLen && len > maxLen)
 			throw new Error(
@@ -124,11 +134,6 @@ export class LocalBoard implements BoardBackend {
 		if (maxPosts && mine.length >= maxPosts)
 			throw new Error(
 				`Post not sent: you have used all ${maxPosts} of your posts in this run. Keep working without posting.`,
-			);
-		const gap = this.gapLeft(author);
-		if (gap > 0)
-			throw new Error(
-				`Post not sent: wait ${Math.ceil(gap / 1000)}s; the board allows one post every ${minPostGapS}s per member.`,
 			);
 	}
 
@@ -150,13 +155,14 @@ export class LocalBoard implements BoardBackend {
 		return Math.max(0, maxPosts - this.entries.filter((e) => e.from === author && e.kind !== "brief").length);
 	}
 
-	postSync(author: BoardEntry["from"], draft: BoardDraft): BoardEntry {
-		const text = draft.signed ? draft.text : cleanText(draft.text).trim();
-		if (!text.trim()) throw new Error("post_message needs some text");
+	/**
+	 * Whom a draft is to: those its author named, whom its signature covers (`named`), and with them
+	 * the author of a request it refuses (`to`). Throws when it names no member, or refuses no request.
+	 */
+	addressed(author: BoardEntry["from"], draft: Omit<BoardDraft, "text">): { to: MemberId[]; named: MemberId[] } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
 		const unknown = to.filter((t) => !this.roster.includes(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
-		// Whom the author named: the recipients its signature covers, before the board adds any.
 		const named = [...new Set(to)];
 		if (draft.kind === "reject") {
 			// A refusal names the request it refuses, and goes to whoever made it, whatever their role.
@@ -173,6 +179,13 @@ export class LocalBoard implements BoardBackend {
 				);
 			if (asked.from !== "user" && !to.includes(asked.from)) to.push(asked.from);
 		}
+		return { to, named };
+	}
+
+	postSync(author: BoardEntry["from"], draft: BoardDraft): BoardEntry {
+		const text = draft.signed ? draft.text : cleanText(draft.text).trim();
+		if (!text.trim()) throw new Error("post_message needs some text");
+		const { to, named } = this.addressed(author, draft);
 		const entry: BoardEntry = {
 			seq: this.last + 1,
 			ts: this.clock(),

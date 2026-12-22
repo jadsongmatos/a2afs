@@ -55,8 +55,9 @@ export function remoteNode(c: Client, path: string, d: Dir, opts: MirrorOptions 
 		},
 		read: (fid, offset, count, signal) => c.read(fid.aux as number, offset, count, signal),
 		write: (fid, offset, data) => c.write(fid.aux as number, offset, data),
-		clunk(fid) {
-			if (typeof fid.aux === "number") void c.clunk(fid.aux).catch(() => {});
+		clunk(fid, dropped) {
+			if (typeof fid.aux !== "number") return;
+			return dropped ? c.discard(fid.aux) : c.clunk(fid.aux);
 		},
 	};
 }

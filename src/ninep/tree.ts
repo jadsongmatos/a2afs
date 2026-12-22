@@ -29,7 +29,13 @@ export interface Node {
 	open?(fid: Fid, mode: number): void | Promise<void>;
 	read?(fid: Fid, offset: number, count: number, signal: AbortSignal): Uint8Array | Promise<Uint8Array>;
 	write?(fid: Fid, offset: number, data: Uint8Array, signal: AbortSignal): number | Promise<number>;
-	clunk?(fid: Fid): void;
+	/**
+	 * The client is done with the fid. Closing may act, as a post file sends what was written to it:
+	 * the close is answered once it has, with its error if it throws. `dropped` says the client did
+	 * not close it: its connection went away, or it removed the file. What it left unfinished is
+	 * then thrown away.
+	 */
+	clunk?(fid: Fid, dropped?: boolean): void | Promise<void>;
 }
 
 /** A qid path for a file by its full path in the tree: the same file always gets the same one. */

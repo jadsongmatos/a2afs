@@ -229,6 +229,15 @@ export class Client {
 		await this.rpc({ type: "Tclunk", fid }, "Rclunk");
 	}
 
+	/**
+	 * Give up an open file of a swarmfs server without closing it, so that it does not act on what
+	 * was written to it (tree.ts clunk): a Tremove, which that server never grants. Any other server
+	 * could remove the file.
+	 */
+	async discard(fid: number): Promise<void> {
+		await this.rpc({ type: "Tremove", fid }, "Rremove").catch(() => {});
+	}
+
 	/** Open `path`, run `fn` on the open fid, and clunk it whatever happens. */
 	async withOpen<T>(path: string, mode: number, fn: (fid: number) => Promise<T>): Promise<T> {
 		const fid = await this.walk(path);
@@ -259,16 +268,22 @@ export class Client {
 		return (await this.readFile(path, signal)).toString("utf8");
 	}
 
-	/** Write `data` to `path` from its start, in as many writes as it takes. */
+	/** Write `data` to `path` from its start, in as many writes as it takes. A file that acts when it is closed says here why it did not. */
 	async writeFile(path: string, data: string | Uint8Array): Promise<void> {
 		const b = typeof data === "string" ? Buffer.from(data, "utf8") : data;
-		await this.withOpen(path, OWRITE | OTRUNC, async (fid) => {
+		const fid = await this.walk(path);
+		try {
+			await this.open(fid, OWRITE | OTRUNC);
 			for (let off = 0; off < b.length || off === 0; ) {
 				const n = await this.write(fid, off, b.subarray(off, off + this.iounit));
 				if (!b.length) break;
 				off += n;
 			}
-		});
+		} catch (err) {
+			await this.clunk(fid).catch(() => {});
+			throw err;
+		}
+		await this.clunk(fid);
 	}
 
 	/** Write one request to `path` and read the whole answer on the same fid, as /net/cs is asked. */
