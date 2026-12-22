@@ -140,7 +140,7 @@ The run is ending. Make sure everything you want counted is saved in your own fo
 
 ## tool: post_message
 
-Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it.
+Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session.
 
 ### snippet
 
@@ -150,6 +150,7 @@ Post a claim, result, handoff or question to the swarm board
 
 - Use post_message to claim work before starting it, and to hand off: say what you did, the commit SHA, and @mention who acts next.
 - To refuse a badly specified request, post with kind reject and ref set to its post number: say what it lacks and recommend the fix.
+- Post to @user to answer a post of theirs, or to ask what only they can decide.
 - Keep posts short; post new information only.
 
 ## tool: read_board

@@ -41,6 +41,7 @@ import {
 	type SwarmPlan,
 	type SwarmSnapshot,
 	totals,
+	USER,
 	type Usage,
 	ZERO_USAGE,
 } from "../types.ts";
@@ -112,6 +113,8 @@ export interface ControllerOptions {
 	onCoordinatorMention?: (entries: BoardEntry[], opts: { triggerTurn: boolean; resumed?: string }) => void;
 	/** A new stall alert was posted. */
 	onAlert?: (report: StallReport, entry: BoardEntry) => void;
+	/** A member posted to the user (@user). The coordinator's posts are in the user's session as they are. */
+	onUserPost?: (entry: BoardEntry) => void;
 	/** The board or members changed. */
 	onNotice?: (text: string) => void;
 	/** Every RPC event from a member's Pi, for measuring a run (counting tool calls, say). */
@@ -1376,6 +1379,7 @@ export class SwarmController implements SwarmSource {
 			author.lastPost = e.seq;
 			author.lastPostAt = e.ts;
 			if (this.stall?.member === e.from) this.clearStall();
+			if (e.to.includes(USER)) this.opts.onUserPost?.(e);
 		}
 		for (const id of e.wake ?? e.to) {
 			// A turn waiting to resume waits no longer for a post of the user's.

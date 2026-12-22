@@ -430,7 +430,9 @@ describe("SwarmController with real Pi children", () => {
 	it("signs every post, authenticates each connection once, and takes the user's shell posts as the user's", async () => {
 		const cwd = repo();
 		const mentions: BoardEntry[] = [];
-		const c = controller(cwd, { userPosts: "direct" }, mentions);
+		const told: BoardEntry[] = [];
+		const onUserPost = (e: BoardEntry) => told.push(e);
+		const c = controller(cwd, { userPosts: "direct" }, mentions, undefined, undefined, { onUserPost });
 		await c.start();
 		const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
 		const keyOf = (id: string) => readFileSync(join(home, ".pi", "agent", "agents", id, "pubkey"), "utf8").trim();
@@ -465,6 +467,15 @@ describe("SwarmController with real Pi children", () => {
 			expect(eventOf(reply)?.pubkey).toBe(keyOf("worker-1"));
 			expect(verifyEvent(eventOf(reply)!)).toBeUndefined();
 			expect(eventOf(reply)?.tags).toEqual([["p", keyOf("verifier")]]);
+			// It writes to the user as it does to a teammate, and the post goes to the user's session. The
+			// coordinator's are in that session already.
+			const ask = (await worker.post({ to: ["user"], text: "Which Python?", kind: "message" })).entry;
+			const asked = parseEntry(await fs.readText(`board/${ask.seq}`));
+			expect(asked).toMatchObject({ from: "worker-1", to: ["user"] });
+			expect(eventOf(asked)?.tags).toEqual([["p", keyOf("user")]]);
+			expect(verifyEvent(eventOf(asked)!)).toBeUndefined();
+			expect(c.post({ text: "@user the team is at work" }).to).toEqual(["user"]);
+			expect(told).toEqual([c.board.entries.find((e) => e.seq === ask.seq)]);
 			// So does a post it writes to a teammate's own file: the signature covers the agent the path names.
 			const own = await Client.dial(c.addr, { uname: "worker-1", auth: authFor(signerOf("worker-1", env), c.addr) });
 			try {

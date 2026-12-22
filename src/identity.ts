@@ -152,7 +152,7 @@ export function verifyEvent(e: NostrEvent): string | undefined {
 	return "its signature is not its pubkey's";
 }
 
-/** A post's tags: a p tag for each recipient named in To, by key, and an e tag for the post it refs. */
+/** A post's tags: a p tag for each recipient named in To, member or user, by key, and an e tag for the post it refs. */
 export function postTags(recipients: readonly string[], ref?: string): string[][] {
 	return [...recipients.map((p) => ["p", p]), ...(ref ? [["e", ref, "", "reply"]] : [])];
 }

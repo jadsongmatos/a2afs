@@ -196,7 +196,7 @@ export interface LiveSwarm extends SwarmSource {
 export type SwarmFactory = (
 	opts: Pick<
 		ControllerOptions,
-		"cwd" | "plan" | "policy" | "onCoordinatorMention" | "onAlert" | "onNotice" | "coordinatorUsage"
+		"cwd" | "plan" | "policy" | "onCoordinatorMention" | "onAlert" | "onUserPost" | "onNotice" | "coordinatorUsage"
 	>,
 ) => LiveSwarm;
 
@@ -763,12 +763,18 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// The controller hands posts over only between coordinator turns, once a turn is admitted.
 		const onMention = (entries: BoardEntry[], opts: { triggerTurn: boolean; resumed?: string }) =>
 			sendPosts(entries, opts.triggerTurn, opts.resumed);
-		const onAlert = (stall: StallReport, entry: BoardEntry) => {
+		/**
+		 * A post for the user, in their session. It starts no turn, but the coordinator has it from the
+		 * next one on, so the user can answer in the session; @user tells the coordinator whom it is for.
+		 */
+		const onUserPost = (entry: BoardEntry) =>
 			pi.sendMessage({
 				customType: "swarm",
-				content: `**@${entry.from} → you · #${entry.seq} · ${defaultClock(entry.ts)}** ${entry.text}`,
+				content: `**@${entry.from} → you (@user) · #${entry.seq} · ${defaultClock(entry.ts)}** ${entry.text}`,
 				display: true,
 			});
+		const onAlert = (stall: StallReport, entry: BoardEntry) => {
+			onUserPost(entry);
 			if (policy.stallTriage === "auto-open" && uiCtx?.hasUI) void openTriage(uiCtx);
 			void stall;
 		};
@@ -803,6 +809,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				policy,
 				onCoordinatorMention: onMention,
 				onAlert,
+				onUserPost,
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
 				coordinatorUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1),
 			});
@@ -945,7 +952,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		pi.registerTool({
 			name: "post_message",
 			label: "Post to board",
-			description: "Post to the swarm board as @coordinator. @mention the members who should act on it.",
+			description:
+				"Post to the swarm board as @coordinator. @mention the members who should act on it, or @user to answer a post the user made on the board.",
 			promptGuidelines: ["Use post_message to relay the user's swarm instructions to members, @mentioning them."],
 			defaultActive: false,
 			parameters: Type.Object({
