@@ -23,7 +23,8 @@ export class Gate {
 		for (const stop of [...this.waits]) stop();
 	}
 
-	private pass(): void {
+	/** Throws the reason while it is shut. */
+	pass(): void {
 		if (this.why !== undefined) throw new Error(this.why);
 	}
 

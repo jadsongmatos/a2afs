@@ -124,7 +124,7 @@ export class Import {
 		this.server = new Server({
 			owner: owner(),
 			attach: (uname, aname) => {
-				if (this.gate.shutBy) throw new Error(this.gate.shutBy);
+				this.gate.pass();
 				return this.gate.node(this.files.attach(uname, aname));
 			},
 			auth: (uname) => {
@@ -142,7 +142,10 @@ export class Import {
 		// The user's own socket beside it, as a run has one: what comes through it is the user's.
 		this.userServer = new Server({
 			owner: owner(),
-			attach: (_uname, aname) => mirror(this.client!, aname ? `agents/${aname}` : ""),
+			attach: (_uname, aname) => {
+				this.gate.pass();
+				return mirror(this.client!, aname ? `agents/${aname}` : "");
+			},
 		});
 	}
 
