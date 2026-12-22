@@ -27,11 +27,15 @@ const whole = (id: string): Share => ({ id, from: 0, until: Number.POSITIVE_INFI
 
 async function readAll(s: ByteSource, piece = 8192): Promise<Buffer> {
 	const parts: Uint8Array[] = [];
-	for (let at = 0; ; ) {
-		const b = await s.read(at, piece);
-		if (!b.length) return Buffer.concat(parts);
-		parts.push(b);
-		at += b.length;
+	try {
+		for (let at = 0; ; ) {
+			const b = await s.read(at, piece);
+			if (!b.length) return Buffer.concat(parts);
+			parts.push(b);
+			at += b.length;
+		}
+	} finally {
+		s.close();
 	}
 }
 const fileOf = (a: Delivered, path: string) => a.files.find((f) => f.path === path)!;
