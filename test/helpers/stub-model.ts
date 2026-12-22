@@ -12,8 +12,18 @@ export type Call = { tool: string; args?: Record<string, unknown> };
  */
 export type Failure = { fail: number; message?: string } | { cut: true };
 
-/** A reply: text, one tool call, several in one batch (Pi runs a batch's calls together), or a failure. */
-export type Step = ({ text: string } | Call | { batch: Call[] } | Failure) & {
+/**
+ * One part of a reply sent in pieces (`stream`): some text, some of the model's thinking, a tool call,
+ * a pause of so many ms, `hang` (nothing more comes, with the connection open), or `cut` (the
+ * connection drops there).
+ */
+export type Part = { text: string } | { thinking: string } | Call | number | "hang" | "cut";
+
+/**
+ * A reply: text, one tool call, several in one batch (Pi runs a batch's calls together), a failure, or
+ * `stream`: the headers at once, then each part in turn, as a model's API sends an answer.
+ */
+export type Step = ({ text: string } | Call | { batch: Call[] } | { stream: Part[] } | Failure) & {
 	/** Hold the reply this long, to keep a turn in flight. */
 	delayMs?: number;
 };
@@ -87,7 +97,7 @@ export class StubModel {
 				};
 				this.requests.push(r);
 				const reply = this.script(r);
-				setTimeout(() => this.send(res, json.model, reply), reply.delayMs ?? 0);
+				setTimeout(() => void this.send(res, json.model, reply), reply.delayMs ?? 0);
 			});
 		});
 		await new Promise<void>((r) => this.server?.listen(0, "127.0.0.1", () => r()));
@@ -96,7 +106,7 @@ export class StubModel {
 		return this.url;
 	}
 
-	private send(res: import("node:http").ServerResponse, model: string | undefined, reply: Step): void {
+	private async send(res: import("node:http").ServerResponse, model: string | undefined, reply: Step): Promise<void> {
 		const json = { model };
 		if ("cut" in reply) {
 			res.socket?.destroy();
@@ -110,21 +120,35 @@ export class StubModel {
 		}
 		{
 			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.flushHeaders();
 			const chunk = (delta: unknown, finish: string | null = null) =>
 				res.write(
 					`data: ${JSON.stringify({ id: "s", object: "chat.completion.chunk", created: 1, model: json.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`,
 				);
-			if ("tool" in reply || "batch" in reply) {
-				const calls = "batch" in reply ? reply.batch : [reply];
-				chunk({
-					role: "assistant",
-					tool_calls: calls.map((c, index) => ({
-						index,
-						id: `call_${this.requests.length}_${index}`,
-						type: "function",
-						function: { name: c.tool, arguments: JSON.stringify(c.args ?? {}) },
-					})),
-				});
+			const toolCalls = (calls: Call[]) =>
+				calls.map((c, index) => ({
+					index,
+					id: `call_${this.requests.length}_${index}`,
+					type: "function",
+					function: { name: c.tool, arguments: JSON.stringify(c.args ?? {}) },
+				}));
+			if ("stream" in reply) {
+				let finish = "stop";
+				for (const part of reply.stream) {
+					if (part === "hang" || res.destroyed) return;
+					if (part === "cut") {
+						res.socket?.destroy();
+						return;
+					}
+					if (typeof part === "number") await new Promise((r) => setTimeout(r, part));
+					else if ("tool" in part) {
+						chunk({ tool_calls: toolCalls([part]) });
+						finish = "tool_calls";
+					} else chunk("text" in part ? { content: part.text } : { reasoning_content: part.thinking });
+				}
+				chunk({}, finish);
+			} else if ("tool" in reply || "batch" in reply) {
+				chunk({ role: "assistant", tool_calls: toolCalls("batch" in reply ? reply.batch : [reply]) });
 				chunk({}, "tool_calls");
 			} else {
 				chunk({ role: "assistant", content: reply.text });
@@ -142,7 +166,12 @@ export class StubModel {
 	}
 
 	async stop(): Promise<void> {
-		await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+		await new Promise<void>((r) => {
+			if (!this.server) return r();
+			this.server.close(() => r());
+			// A reply that hangs would keep its connection, and the server, open.
+			this.server.closeAllConnections();
+		});
 	}
 }
 
