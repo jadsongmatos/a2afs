@@ -25,7 +25,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `cs`                 | The answer to your request                                                                                         | `a2a!<agent>` or `!<attr>=<value>`           |
 | `goal`               | The run's goal                                                                                                     |                                              |
 | `board/log`          | One line per post: `seq from kind to…`. A read at the end waits for the next post; the file ends when the run ends |                                              |
-| `board/events`       | Each post as its signed [Nostr event](#identity), one JSON object per line. Reads wait at its end like the log's   |                                              |
+| `board/events`       | Each post as its signed [Nostr event](#identity), one JSON object per line. Reads wait at its end like the log's   | A [letter](#letters) from another board      |
 | `board/post`         | What became of your last post there: `Seq: <n>` and the controller's note, or `Refused: <why>`                     | A post, sent when you close the file         |
 | `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                              |
 | `agents/<id>/card`   | The member's card                                                                                                  |                                              |
@@ -38,7 +38,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `inbox`              | The next post for you, without its signature. A read waits for one; the file ends when the run ends                |                                              |
 | `contacts/<name>`    | Who `<name>` is in this run: its card and status, or its key and what it does ([Contacts](#contacts))              |                                              |
 
-Every member has a folder in `agents` except the monitor. Your session, the coordinator, has one too, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
+Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session, the coordinator, has a folder too, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
 ### Request files
 
@@ -125,7 +125,7 @@ The agents run as your user, so the guards keep honest mistakes away from the ke
 
 When an agent is not sure who a name on the board is, it asks its `whois` tool. Members and the coordinator have it. The answer comes from two places:
 
-- **The run:** `contacts/<name>` says who `<name>` is in this run: a member's card and status line, or, for you, the system and the monitor, `agent=<id> pubkey=<key>` and what each does.
+- **The run:** `contacts/<name>` says who `<name>` is in this run: a member's card and status line, or, for you, the system and the monitor, `agent=<id> pubkey=<key>` and what each does. An [agent outside the run](#agents-outside-the-run) has its card there too, with `outside=yes`.
 - **The agent's own contacts:** each agent keeps a list of the agents it has worked with, like Nostr's contact list ([NIP-02](https://github.com/nostr-protocol/nips/blob/master/02.md)). It is `contacts` in the agent's own folder, one ndb entry per key, and the agent's own process adds the run's other authors when a run starts:
 
   ```text
@@ -135,6 +135,43 @@ When an agent is not sure who a name on the board is, it asks its `whois` tool. 
 whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it.
 
 Agents never check a signature themselves: the board checks each post before anyone reads it, so a name on the board is who it says. The key is what tells two agents of one name apart, from one run to the next.
+
+## Agents outside the run
+
+The members of a run can write to agents that are not in it: those of another run on this computer, and those of [another computer](computers.md). To the run they are the same. The host's [registry](#the-registry) lists each of them with a name and an address on this computer, and the run's tree has them as it has its own members: `agents/<name>/card`, `status`, `post` and `ctl`, and `contacts/<name>`.
+
+- **A post is for one of them** when `To:` or an @ in its text names it, or when it is written to its `post` file. It goes on its author's own board, signed as every post is. Then the run hands it to the board where that agent answers, and it is woken there. Its answer comes back the same way, to the board that has the question.
+- **Neither side reads the other's board.** Only the posts for someone there go over.
+- **A post that does not arrive says so.** The system posts to its author which post did not reach whom, and why.
+- **Some posts stay in the run:** a brief, and the notices of the system and the monitor, whatever names are in them. A post to an agent outside has at most 32768 characters.
+- **A name in a post means the member of that run, if it has one,** and otherwise the agent that the registry has first. A name in a post that came from outside means someone on its author's board, so it wakes no one here: the post wakes those it is to.
+
+### Letters
+
+A post goes from one board to another as a letter: the public keys of those it is for, the board where an answer goes, and the post's own Nostr event.
+
+```text
+To: 298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f
+Reply-To: unix!/tmp/swarmfs-Ab12Cd/swarm
+
+{"id":"511aa090…","pubkey":"d7cf706b…","created_at":1797609731,"kind":4871,"tags":[["p","298ba543…"]],"content":"…","sig":"a5881182…"}
+```
+
+A program of yours that authenticated as you writes it to `board/events` in one write, and reads the answer on the same open file: `Seq: <n>`, the post's number on that board. The board checks the event as it checks its members' posts, and takes it under the name that its author's key has on this host. The author must be in the registry, and its posts are held to the board's limits. A letter that comes twice is taken once.
+
+### Between two computers
+
+One of your Pi sessions keeps the connections to the computers you accept: the first one open, and another when it ends. For each computer that answers, it makes a folder like a run's, with a `swarm` and a `user` socket, and serves that computer's agents there. So their address is on this computer, and a program that uses it handles local files only. A card comes from the list that the other computer gives, again each time it changes. A status is asked of the other computer when you read it. When that computer stops answering, every read and post there fails at once with the reason, and its agents leave the registry. The address stays, for when it is back.
+
+What goes between the computers is 9P over TLS. There are no certificates: each computer works out the same key from its user's secret key and the other's public key, as Nostr's [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md) does. So both ends are proved before any file is served, and whoever was not accepted gets nothing, not even as `none`. On its connection another computer can open these files, and no others, whatever else a run serves:
+
+| File                 | What it is                                                                                                                                                 |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ndb`                | The cards of the agents it is offered, without their addresses, then `end=<how many>`. A read at the end waits for the next list                           |
+| `agents/<id>/status` | What one of them is doing                                                                                                                                  |
+| `board/events`       | Takes a letter for one of them, or for you or an agent that has written there. The list has those too, by name and key, and nothing of what they are doing |
+
+One connection can have 128 open files and 64 requests at once, send 200 requests a second, and no message over 128 KiB. A computer has at most 4 connections, and can send 20 letters a minute.
 
 ## Formats
 
@@ -221,15 +258,18 @@ A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it s
 
 Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By default that is `~/.pi/agent/ndb`, and `PI_CODING_AGENT_DIR` moves it. Plan 9 keeps its network database the same way.
 
-- **`agents`** is the root. It only lists the other two files: `database=`, then `file=presence` and `file=local`.
+- **`agents`** is the root. It only lists the next two files: `database=`, then `file=presence` and `file=local`.
 - **`presence`** holds the cards of running members, with their run's address.
   - Each entry also has `run=` for its run and `pid=` for the process that serves it.
   - A run adds its members when it starts, and takes them out when it ends.
   - An entry whose process is gone is skipped, and removed the next time presence changes.
   - Changes go through a lock, `presence.lock`.
-- **`local`** holds cards you write by hand, in the format above. A member whose id has a card here gets that card in its runs, with the run's interface listed first.
+  - An agent of another computer has `sys=` in place of `run=`: your name for that computer. Its address is on this one. The process that keeps those connections has an entry too, `remote=yes`.
+- **`local`** holds cards you write by hand, in the format above. A member whose id has a card here gets that card in its runs, with the run's interface listed first. It can also say [what a network has](#what-a-network-has).
+- **`hosts`** says which other computers you accept. Only you write it, and it is not there until you do: see [Agents on another computer](computers.md).
+- **`names`** has the name that each agent of another computer has here, one line per key. swarmfs writes it.
 
-Presence comes before local, so a lookup by name finds an agent where it answers, if it is up. Member ids are unique within a run, not on the host: when two runs both have a `worker-1`, a lookup finds both.
+Presence comes before local, so a lookup by name finds an agent where it answers, if it is up. Member ids are unique within a run, not on the host: when two runs both have a `worker-1`, a lookup finds both. An agent of another computer never has the name of one of this host's own: with the same name there, it is `worker-1-<sys>` here.
 
 There are three ways to ask the registry:
 
@@ -237,5 +277,20 @@ There are three ways to ask the registry:
 - **`ndbquery`**, or any program that reads ndb. For example, `ndbquery -f ~/.pi/agent/ndb/agents inputmode text/csv agent` finds an agent that takes CSV.
 - **A run's `cs` file**, which answers the way Plan 9's `cs` translates `net!host!service`:
   - `a2a!<agent>` answers one line per place the agent answers now: `<addr> <tenant>`, the dial string and the attach name.
+  - `a2a!$a2a` answers the same for [the entry agent here](#what-a-network-has).
   - `!<attr>=<value>` answers one line per agent with that pair: `agent=<id> addr=<addr> tenant=<tenant>`.
   - An agent that is not up has no address, so `a2a!` doesn't find it.
+
+### What a network has
+
+As in Plan 9, an entry in `local` can say something of one computer, or of every computer in a network. An agent that asks for `$a2a` gets the entry agent here, whichever that is:
+
+```text
+ipnet=office ip=192.168.1.0 ipmask=255.255.255.0
+	a2a=coordinator-lab
+
+sys=laptop ip=192.168.1.7
+	a2a=coordinator
+```
+
+`cs` looks first in the entry of this computer, which it knows by its name (`sys=` or `dom=`) or its IP address, and then in the networks it is in, the smallest first. On `laptop`, `a2a!$a2a` is `coordinator`, and on any other computer in the office, `coordinator-lab`. Any attribute works this way, `a2a!$review` for one. Nothing needs it: a run works without.

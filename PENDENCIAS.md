@@ -79,10 +79,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 ### Ainda falta
 
 - **Tarefas e artefatos como arquivos** (`tasks/<id>/…`): os tipos existem, mas a árvore ainda não tem essas pastas.
-- **Descoberta entre hosts.**
-  - O servidor aceita `tcp!host!porta`, mas nenhuma execução escuta em TCP.
-  - A autenticação por conexão (NIP-42) já serve para TCP. Falta decidir em que chaves de outro host confiar.
-  - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
+- ~~Descoberta entre hosts~~: feita em 22 de dezembro de 2026, com os passos 4 e 5 da proposta `DESCOBERTA.md`, da branch `claude/sharp-ptolemy-a266do`. Ver [Agentes em outro computador](#agentes-em-outro-computador).
 - **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
   - O `/swarm mount` monta a pasta sozinho: ver [O comando `/swarm mount`](#o-comando-swarm-mount).
@@ -427,6 +424,48 @@ Escolhas que fiz (dá para mudar):
 
 - A lista de contatos inclui o usuário, o sistema e o monitor, que também postam.
 - O `whois` não diz se o agente é confiável. Diz só quem ele é e se já trabalharam juntos.
+
+## Agentes em outro computador
+
+Feito em 22 de dezembro de 2026. Pedido: "Um agente local, um agente remoto deve ser transparente, deve ser tudo um agente local."
+
+- **Para quem usa, é um agente daqui.** Os nomes, os arquivos e os comandos são os mesmos: `/swarm agents`, `ndbquery`, o `cs`, o `whois`, `@nome` num post e `agents/<nome>/post`, também na pasta do `/swarm mount`. O endereço é sempre um socket deste computador.
+- **É o `import` do Plan 9.** Uma sessão do Pi liga os dois computadores e serve os agentes do outro numa pasta como a de uma execução. O estado de um agente é pedido ao outro computador quando alguém o lê.
+- **Um post vai de um quadro para o outro.** Ele fica no quadro de quem escreveu, assinado, e é entregue no quadro de quem recebe, que confere a assinatura e acorda o agente. Nenhum lado lê o quadro do outro. Se o post não chega, o autor recebe um aviso com o motivo.
+- **Quem aceita um computador é o usuário,** no arquivo `~/.pi/agent/ndb/hosts`: a chave do outro usuário, onde ele responde e que agentes daqui ele pode usar. Sem o arquivo, nada escuta e nada conecta. Um projeto não liga isso, nem um repositório clonado. O `/swarm hosts` mostra a sua chave, o que escrever e como está cada computador.
+- **A conexão é cifrada, e cada lado prova a chave antes de abrir qualquer arquivo.** É TLS com uma chave que só os dois calculam. Quem está no meio não lê, não altera e não toma a conexão. Vê que os dois conversam, quando e quanto, e pode cortar.
+- **O outro computador abre três arquivos e nenhum outro:** a lista dos agentes oferecidos, o estado de cada um e o arquivo que recebe os posts. Uma pasta nova na árvore da execução não aparece para ele, porque a regra lista o que pode, e não o que não pode.
+- **Nomes.** O agente mantém o nome que tem lá, a não ser que um agente daqui já tenha esse nome. Aí ele ganha o nome do computador no fim, como `worker-1-lab`. O nome fica com a chave, em `~/.pi/agent/ndb/names`.
+- **DNS e `$a2a`.** O endereço de um computador pode ser um nome: vale primeiro o ndb e depois o DNS, e quem responde é conferido pela chave. No `cs`, `a2a!$a2a` dá o agente de entrada deste computador ou da rede dele, como o `$auth` do Plan 9. Uma execução funciona sem os dois.
+
+O passo a passo está em [docs/computers.md](docs/computers.md), e o que acontece por baixo em [docs/files.md](docs/files.md#agents-outside-the-run).
+
+Testes: `test/remote.test.ts`, `test/remote-link.test.ts`, `test/remote-names.test.ts` e `test/outside.test.ts`, com dois computadores simulados em 127.0.0.1, e dois testes com o Pi de verdade e um modelo falso em `test/controller.test.ts`.
+
+Escolhas que fiz (dá para mudar):
+
+1. **Agentes de duas execuções neste computador também se escrevem agora.** Antes, não. É a mesma regra: para uma execução, tanto faz se o agente de fora está em outra execução ou em outro computador. Para deixar só os de outros computadores, basta um filtro (`a.sys !== undefined`) em `Outside.list()`, em `src/board/outside.ts`.
+2. `@nome` alcança um agente de fora, como o `To:`. A alternativa é só o `To:`.
+3. `offer=*` não inclui o coordenador, que é a sua sessão do Pi. Ele pode ser oferecido pelo nome.
+4. Um computador é a chave do usuário dele. A alternativa é uma chave por máquina.
+5. O `listen=` aceita um endereço IP só, e nunca "todos".
+6. Quem recebeu um post de um agente daqui pode responder a ele, mesmo que ele não esteja no `offer=`.
+7. Um computador manda no máximo 20 posts por minuto, e tem no máximo 4 conexões.
+8. Nenhum agente muda o `hosts`, com execução ou sem: as chamadas de ferramenta que citam o arquivo são recusadas.
+9. A conexão existe enquanto há um Pi com tela aberto nos dois lados. A alternativa é um serviço à parte.
+
+Limites:
+
+- **Oferecer um agente é confiar no outro usuário.** O seu agente lê o que os dele escrevem como lê um colega, e pode agir: rodar comandos, mudar arquivos na pasta dele e gastar o seu orçamento do modelo.
+- **Quem alcança a porta não entra, mas pode ocupar as 32 conexões dela.** Melhor uma rede privada, WireGuard ou um túnel SSH.
+- **As proteções não são isolamento,** porque os agentes rodam com o seu usuário Unix.
+- **Um post não fica esperando.** Se o outro computador está fora do ar, o autor é avisado e escreve de novo. A fila é o item 9 das [fases 2 a 5](#fases-2-a-5).
+- **O Pi em um executável só,** feito com o Bun, não faz essa conexão. O Pi instalado com o `npm` faz.
+
+Falta:
+
+- **Testar com duas máquinas de verdade,** e no macOS.
+- **Um membro de uma execução daqui que rode no outro computador.** É bem maior. Precisa do sim do usuário de lá para iniciar um processo, de iniciar, parar e medir esse processo de longe, da chave do membro abrindo de lá a conexão com o quadro daqui, de um checkout do git lá com o transporte dos commits, do modelo de lá e das conferências do controlador, que hoje leem a pasta de cada membro neste disco.
 
 ## Fases 2 a 5
 

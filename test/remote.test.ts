@@ -35,7 +35,7 @@ const FAST = { tickMs: 20, answerMs: 2000, againMs: 100, listMs: 10, quiet: 75, 
 type Computer = ReturnType<typeof computer>;
 
 /** A computer: an agent folder, its user's key, and the connections its hosts file says. */
-function computer() {
+function computer(times: Partial<typeof FAST> = {}) {
 	const h = newHost();
 	cleanups.push(() => h.remove());
 	const notices: string[] = [];
@@ -50,7 +50,7 @@ function computer() {
 			notify: (text) => notices.push(text),
 			userPost: (e) => told.push(e),
 			lookup,
-			times: FAST,
+			times: { ...FAST, ...times },
 		});
 		cleanups.push(() => r.stop());
 		return r;
@@ -295,7 +295,9 @@ describe("two computers with an agent of one name", () => {
 	});
 
 	it("give the name to this host's own when it makes an agent called that later", async () => {
-		const [a, b] = [computer(), computer()];
+		// No list comes again while nothing changes there: the new name is this host's doing.
+		const slow = { againMs: 60_000, quiet: 10_000 };
+		const [a, b] = [computer(slow), computer(slow)];
 		const there = await b.run(["tester"]);
 		await connected(a, b);
 		expect(a.names()).toEqual(["tester"]);
