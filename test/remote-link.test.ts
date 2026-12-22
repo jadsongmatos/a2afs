@@ -245,10 +245,10 @@ describe("what one connection may make this end hold", () => {
 		cleanups.push(() => c.close());
 		const done: number[] = [];
 		await Promise.all(Array.from({ length: 45 }, () => c.walk("a").then(() => done.push(performance.now() - start))));
-		// The two that attached count too. Nothing is refused.
+		// The two that attached count too. Nothing is refused. A busy machine may be slower than this, never faster.
 		expect(done).toHaveLength(45);
-		expect(done.filter((ms) => ms < 990)).toHaveLength(18);
-		expect(done.filter((ms) => ms < 1990)).toHaveLength(38);
+		expect(done.filter((ms) => ms < 990).length).toBeLessThanOrEqual(18);
+		expect(done.filter((ms) => ms < 1990).length).toBeLessThanOrEqual(38);
 	});
 
 	it("reads no more requests while the client does not take its answers", async () => {

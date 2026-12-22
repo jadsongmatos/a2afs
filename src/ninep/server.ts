@@ -125,7 +125,7 @@ class Conn {
 	private running = 0;
 	/** The requests taken since the time `second` began. */
 	private taken = 0;
-	private second = 0;
+	private second = Number.NEGATIVE_INFINITY;
 	/** Why no more requests are read now: the client has not taken its answers, or it asked too much this second. */
 	private full = false;
 	private late = false;
