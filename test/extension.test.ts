@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CombinedAutocompleteProvider, Editor, type SlashCommand, type TUI } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
 import { makeHome } from "../src/home.ts";
@@ -1030,6 +1030,89 @@ describe("the turn-end abort and the user's queued input", () => {
 		expect(state.aborts).toBe(1);
 		expect(state.editor).toBe("typed");
 		expect(f.userMessages).toHaveLength(before);
+	});
+
+	describe("a coordinator turn whose model goes silent in the middle of a reply", () => {
+		const silent = "the model stopped answering (nothing for 4 min in the middle of a reply)";
+		/** Pi's events of a turn whose reply begins; the test then lets time pass. */
+		const begin = (f: ReturnType<typeof fakePi>) => {
+			f.handlers.get("agent_start")?.({ type: "agent_start" }, f.ctx);
+			const piece = { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Let me" } };
+			f.handlers.get("message_update")?.(piece, f.ctx);
+		};
+		/** What Pi sends once the turn is aborted, by swarmfs or by the user. */
+		const abortEnds = (f: ReturnType<typeof fakePi>) => {
+			const message = { role: "assistant", stopReason: "aborted", errorMessage: "Request was aborted" };
+			f.handlers.get("message_end")?.({ type: "message_end", message }, f.ctx);
+			f.handlers.get("agent_settled")?.({ type: "agent_settled", aborted: true }, f.ctx);
+		};
+		const lastEnd = (f: ReturnType<typeof fakePi>) => f.log.filter((l) => l.startsWith("busy false")).at(-1);
+		const timed = (test: (f: ReturnType<typeof fakePi>) => Promise<void>) => async () => {
+			const f = fakePi();
+			vi.useFakeTimers();
+			try {
+				await test(f);
+			} finally {
+				vi.useRealTimers();
+			}
+		};
+
+		it(
+			"is ended and reported as failed, and what the user typed and queued is kept",
+			timed(async (f) => {
+				const state = tui(f, "half-typed", ["@worker-1 also add a README"]);
+				await f.swarmPlan();
+				const before = f.userMessages.length;
+				begin(f);
+				vi.advanceTimersByTime(239_000);
+				expect(state.aborts).toBe(0);
+				vi.advanceTimersByTime(1000);
+				expect(state.aborts).toBe(1);
+				abortEnds(f);
+				expect(lastEnd(f)).toBe(`busy false (${silent})`);
+				expect(state.editor).toBe("half-typed");
+				expect(f.userMessages.slice(before)).toEqual(["@worker-1 also add a README"]);
+				// The next turn starts clean: the user's own abort is not reported.
+				begin(f);
+				vi.advanceTimersByTime(60_000);
+				abortEnds(f);
+				expect(lastEnd(f)).toBe("busy false");
+				vi.advanceTimersByTime(600_000);
+				expect(state.aborts).toBe(1);
+			}),
+		);
+
+		it(
+			"is left alone when no swarm runs, before one starts and after it ended",
+			timed(async (f) => {
+				const state = tui(f, "", []);
+				begin(f);
+				vi.advanceTimersByTime(600_000);
+				abortEnds(f);
+				await f.swarmPlan();
+				// The run ends (its time limit, say) while the coordinator's reply hangs.
+				begin(f);
+				f.seen.endOnItsOwn!();
+				vi.advanceTimersByTime(600_000);
+				expect(state.aborts).toBe(0);
+				abortEnds(f);
+				expect(lastEnd(f)).toBe("busy false");
+			}),
+		);
+
+		it(
+			"is left to Pi with modelSilenceS 0 in the project's settings",
+			timed(async (f) => {
+				const state = tui(f, "", []);
+				mkdirSync(join(f.ctx.cwd, ".pi"));
+				writeFileSync(join(f.ctx.cwd, ".pi", "swarm.json"), JSON.stringify({ modelSilenceS: 0 }));
+				f.handlers.get("session_start")?.({}, f.ctx);
+				await f.swarmPlan();
+				begin(f);
+				vi.advanceTimersByTime(3_600_000);
+				expect(state.aborts).toBe(0);
+			}),
+		);
 	});
 });
 
