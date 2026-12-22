@@ -19,6 +19,7 @@ import {
 import { Type } from "typebox";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
+import { shortError } from "./controller/resume.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { othersRefusal, parseBash } from "./guard.ts";
 import {
@@ -145,7 +146,11 @@ export interface LiveSwarm extends SwarmSource {
 	compact(id: MemberId): Promise<string>;
 	replace(id: MemberId): Promise<string>;
 	recent(id: MemberId): string[];
-	setCoordinatorBusy(busy: boolean): void;
+	/**
+	 * The coordinator's turn started or settled; `failed` is the model API error a settled turn ended
+	 * with, which Pi's own retries did not get past: the swarm resumes that turn later, with its posts.
+	 */
+	setCoordinatorBusy(busy: boolean, failed?: string): void;
 	recordCoordinatorUsage(delta: Usage): void;
 	/** The coordinator's whois: who a name on the board is, from the run and its contacts. */
 	whois?(name: string): string;
@@ -336,6 +341,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// A planning turn started by /swarm <goal>: whether the model called swarm_plan, and whether it
 		// has been reminded once.
 		let planning: { goal: string; called: boolean; nudged: boolean } | undefined;
+		// The model API error the coordinator's last reply ended with, if any. A reply that ends well
+		// after it (Pi's own retry got through) clears it; once the turn settles, the swarm is told.
+		let replyError: string | undefined;
 		// Set when a swarm tool has ended the coordinator's current turn: why, for the calls refused after
 		// it; and how many of the turn's model replies have ended since.
 		let turnEnd: string | undefined;
@@ -517,7 +525,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			usageTarget?.setCoordinatorBusy(true);
 		});
 		pi.on("message_end", (event) => {
-			const msg = (event as { message?: { role?: string; usage?: PiUsage } }).message;
+			const msg = (
+				event as { message?: { role?: string; usage?: PiUsage; stopReason?: string; errorMessage?: string } }
+			).message;
+			if (msg?.role === "assistant")
+				replyError = msg.stopReason === "error" ? (msg.errorMessage ?? "model error") : undefined;
 			if (msg?.role !== "assistant" || !msg.usage) return;
 			const delta = fromPiUsage(msg.usage);
 			turnUsage = addUsage(turnUsage, delta);
@@ -544,14 +556,19 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				} else {
 					planning = undefined;
 					(ctx as ExtensionContext | undefined)?.ui?.notify(
-						`The model did not propose a plan (no swarm_plan call), so no swarm was started. Run /swarm ${p.goal} again, or try a stronger model.`,
+						replyError
+							? `The model's API failed (${shortError(replyError)}) before the model proposed a plan, so no swarm was started. Run /swarm ${p.goal} again once it answers.`
+							: `The model did not propose a plan (no swarm_plan call), so no swarm was started. Run /swarm ${p.goal} again, or try a stronger model.`,
 						"warning",
 					);
 				}
 			}
 			// The turn's entries are all in the session now: refresh a finished run's results.
 			usageTarget?.recordCoordinatorUsage(ZERO_USAGE);
-			usageTarget?.setCoordinatorBusy(false);
+			// A turn the user aborted is not resumed.
+			const failed = (event as { aborted?: boolean }).aborted ? undefined : replyError;
+			replyError = undefined;
+			usageTarget?.setCoordinatorBusy(false, failed);
 			if (!running()) usageTarget = undefined;
 			// The user's queued input that swarmfs took back when it aborted the turn: it starts the next turn.
 			if (requeue) {
@@ -668,26 +685,31 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		};
 
 		// The controller decides whether a mention may start a coordinator turn (turn limit and budget);
-		// otherwise the posts join the session's current turn as follow-ups.
-		const sendPosts = (entries: BoardEntry[], triggerTurn: boolean) => {
+		// otherwise the posts join the session's current turn as follow-ups. A turn that resumes one
+		// the model's API cut short starts with the controller's note (`resumed`), and may have no posts.
+		const sendPosts = (entries: BoardEntry[], triggerTurn: boolean, resumed?: string) => {
 			const left = live?.timeLeftMs?.();
 			const clock = left === undefined ? "" : ` · about ${Math.round(left / 60_000)} minutes remain`;
 			const wake = live?.coordinatorWake ? live.coordinatorWake() : (live?.finishRule?.() ?? "");
+			const posts = entries.length
+				? [
+						`Board posts for you (@coordinator)${resumed ? ", that turn's again and any since" : ""}${clock}:`,
+						entries.map(formatEntry).join("\n\n"),
+						...(wake ? [wake] : []),
+					]
+				: [];
 			pi.sendMessage(
 				{
 					customType: "swarm",
-					content: [
-						`Board posts for you (@coordinator)${clock}:`,
-						entries.map(formatEntry).join("\n\n"),
-						...(wake ? [wake] : []),
-					].join("\n\n"),
+					content: [...(resumed ? [resumed] : []), ...posts].join("\n\n"),
 					display: true,
 				},
 				triggerTurn ? { triggerTurn: true, deliverAs: "followUp" } : { deliverAs: "followUp" },
 			);
 		};
 		// The controller hands posts over only between coordinator turns, once a turn is admitted.
-		const onMention = (entries: BoardEntry[], opts: { triggerTurn: boolean }) => sendPosts(entries, opts.triggerTurn);
+		const onMention = (entries: BoardEntry[], opts: { triggerTurn: boolean; resumed?: string }) =>
+			sendPosts(entries, opts.triggerTurn, opts.resumed);
 		const onAlert = (stall: StallReport, entry: BoardEntry) => {
 			pi.sendMessage({
 				customType: "swarm",

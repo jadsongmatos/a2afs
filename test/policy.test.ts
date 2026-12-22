@@ -15,7 +15,22 @@ describe("policy", () => {
 			warnMinutes: 10,
 			finalMinutes: 3,
 			keepGoing: false,
+			resumeDelaysS: [30, 60, 120, 240],
 		});
+	});
+
+	it("takes resume waits as seconds ≥ 0, and an empty list to turn resuming off", () => {
+		const warnings: string[] = [];
+		const warn = (m: string) => warnings.push(m);
+		expect(applyPolicy({ ...DEFAULT_POLICY }, { resumeDelaysS: [5, 0.5, 0] }, "x", warn).resumeDelaysS).toEqual([
+			5, 0.5, 0,
+		]);
+		expect(applyPolicy({ ...DEFAULT_POLICY }, { resumeDelaysS: [] }, "x", warn).resumeDelaysS).toEqual([]);
+		for (const bad of [30, [10, -1], ["30"], [Number.NaN]])
+			expect(applyPolicy({ ...DEFAULT_POLICY }, { resumeDelaysS: bad }, "x", warn).resumeDelaysS).toEqual([
+				30, 60, 120, 240,
+			]);
+		expect(warnings).toEqual(Array(4).fill("x: resumeDelaysS must be a list of numbers ≥ 0 (seconds)"));
 	});
 
 	it("validates board rules and run timing", () => {

@@ -60,6 +60,17 @@ describe("LocalBoard", () => {
 		expect(board.postSync("worker-1", { text: "note to self @worker-1" }).to).toEqual([]);
 	});
 
+	it("wakes only those a mentionsOnly post is for, even when every post wakes everyone", () => {
+		const board = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["channel"] });
+		expect(board.postSync("system", { text: "worker-1's turn failed" }).wake).toEqual(ROSTER);
+		const quiet = board.postSync("system", { text: "worker-1's turn failed", mentionsOnly: true });
+		const told = board.postSync("system", { to: ["coordinator"], text: "worker-1 is stopped", mentionsOnly: true });
+		expect([quiet.wake, quiet.to]).toEqual([undefined, []]);
+		expect([told.wake, told.to]).toEqual([undefined, ["coordinator"]]);
+		expect(board.unreadFor("worker-2")).toEqual([1]);
+		expect(board.unreadFor("coordinator")).toEqual([1, 3]);
+	});
+
 	it("tracks read cursors and unread mentions", () => {
 		const board = new LocalBoard(tmp(), ROSTER);
 		board.postSync("coordinator", { to: ["worker-1"], text: "one" });

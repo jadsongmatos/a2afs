@@ -18,6 +18,8 @@ export interface BoardDraft {
 	 * The text is then taken as it is, since the signature covers it.
 	 */
 	signed?: Signed;
+	/** Wakes only those it is for: the board's wake rules (threads, channel) add no one. */
+	mentionsOnly?: boolean;
 }
 
 /**
@@ -181,7 +183,7 @@ export class LocalBoard implements BoardBackend {
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
 		entry.to = this.recipients(entry);
-		const wake = this.wakeesFor(entry);
+		const wake = draft.mentionsOnly ? entry.to : this.wakeesFor(entry);
 		if (wake.length !== entry.to.length) entry.wake = wake;
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
 		appendFileSync(this.file, `${JSON.stringify(entry)}\n`);

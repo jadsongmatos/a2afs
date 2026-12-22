@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 18 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
+Estado em 22 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
 
 ## Fase 0
 
@@ -49,12 +49,12 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
 
 A Fase 1 pede identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host. O que foi feito aplicou a filosofia do Plan 9 à extensão.
 
-| Item                     | Estado                                                                                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Item                     | Estado                                                                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Identidade persistente   | Feita: cada agente tem uma chave no estilo Nostr na própria pasta, e cada post é um evento assinado. Ver [Identidade no estilo Nostr](#identidade-no-estilo-nostr) |
-| `AgentCard` local        | Feito: cada membro tem o seu em `agents/<id>/card`                                                                                                                              |
-| Agenda                   | Feita: `~/.pi/agent/ndb`, em `src/registry.ts`. No código, o nome é "registry"                                                                                                  |
-| Descoberta no mesmo host | Feita, de três formas: `/swarm agents`, `ndbquery` e o arquivo `cs` de cada execução                                                                                            |
+| `AgentCard` local        | Feito: cada membro tem o seu em `agents/<id>/card`                                                                                                                 |
+| Agenda                   | Feita: `~/.pi/agent/ndb`, em `src/registry.ts`. No código, o nome é "registry"                                                                                     |
+| Descoberta no mesmo host | Feita, de três formas: `/swarm agents`, `ndbquery` e o arquivo `cs` de cada execução                                                                               |
 
 A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve a árvore, os formatos e a agenda.
 
@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 364 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 386 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -241,15 +241,15 @@ Limites:
 
 ## Quedas da API do modelo
 
-Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade contra um modelo falso local. Ainda não decidido.
+Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade contra um modelo falso local. As opções A, B e D estão feitas. A C continua em aberto.
 
 - **O Pi já tenta de novo sozinho:** 3 vezes, com esperas de 2, 4 e 8 s, cerca de 14 s no total. Vale para 429, erros 5xx, conexão cortada ou recusada e fim inesperado do stream.
   - Nessas novas tentativas, o Pi não respeita o `Retry-After`.
   - Um stream parado só dá erro depois de 300 s (`httpIdleTimeoutMs`).
-- **O swarmfs não retoma nada depois disso:**
-  - Um membro cujo turno falhou fica `waiting`, com `error: …`. Só volta se tiver menção não lida ou se o monitor o acordar.
-  - O coordenador perde os posts que chegaram no turno que falhou, porque eles já contam como lidos.
-  - Um erro que o Pi recuperou continua aparecendo como erro. Os `errors=1` da execução de 18 de dezembro foram isso.
+- **Antes da opção B, o swarmfs não retomava nada depois disso:**
+  - Um membro cujo turno falhou ficava `waiting`, com `error: …`. Só voltava se tivesse menção não lida ou se o monitor o acordasse.
+  - O coordenador perdia os posts que chegaram no turno que falhou, porque eles já contavam como lidos.
+  - Um erro que o Pi recuperou continuava aparecendo como erro. Os `errors=1` da execução de 18 de dezembro foram isso.
   - Numa execução de teste com prazo, um trabalho já verificado terminou como `stopped · Time limit reached`, porque os turnos do coordenador falharam.
 - **Opções:**
   - **A.** Aumentar o retry do Pi em `~/.pi/agent/settings.json`, por exemplo 6 tentativas com base de 5 s, cerca de 3 min. Não pede código, mas vale para todo Pi do usuário.
@@ -259,7 +259,23 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
 - **Escolhida a opção A**, em 18 de dezembro de 2026: `"retry": { "maxRetries": 6, "baseDelayMs": 5000 }` no `~/.pi/agent/settings.json`, documentado em `docs/swarm-md.md` e apontado no README.
   - O Pi espera 5, 10, 20, 40, 60 e 60 s, cerca de 3 min. Cada espera para em 60 s, o padrão de `retry.maxAgentDelayMs`.
   - Testado com o Pi de verdade e um modelo falso que respondia 503 quatro vezes: o padrão desistiu aos 14 s, e o novo valor se recuperou aos 75 s.
-  - B, C e D continuam em aberto.
+- **Opção B, com o aviso da D**, em 22 de dezembro de 2026, a pedido do usuário. O rascunho foi de um subagente, que parou no limite de uso. O resto foi revisado, corrigido e terminado na sessão principal.
+  - O controlador retoma o turno na mesma sessão, com as esperas de `resumeDelaysS` (30, 60, 120 e 240 s por padrão). O comportamento está em `docs/swarm-md.md`, seção "When the model's API fails", e o código em `src/controller/resume.ts` e `controller.ts`.
+  - A revisão do rascunho achou e corrigiu:
+    - o `swarm_finish` aceitava encerrar por cima de um turno à espera da retomada;
+    - com `wake: ["channel"]`, cada aviso de falha acordaria todos os membros com a API fora do ar;
+    - um limite por minuto do Gemini ou da OpenAI contava como cota esgotada, porque a mensagem fala em cobrança;
+    - na rodada final, um turno que falhasse não era retomado, mesmo com tempo de sobra;
+    - um membro que parou de ser retomado, com posts que não leu, impedia o monitor de destravar a execução depois de um `swarm_finish` recusado.
+  - Testado com o swarmfs inteiro, o Pi de verdade e um modelo falso que cai de propósito, sem ninguém digitar nada:
+    - Queda de 20 s quando o coordenador recebe o aval do verificador: antes, a execução ficava parada à espera do usuário. Agora termina como `done`, cerca de 45 s depois do começo da queda.
+    - Queda mais longa que as esperas, encurtadas para o teste: os membros param, o coordenador volta e chama o worker, e a execução termina como `done`. Se em vez disso ele chama o `swarm_finish`, a recusa acorda o worker, e ela também termina como `done`.
+  - Escolhas que podem mudar:
+    - Um membro que não será mais retomado acorda o coordenador, uma vez só. Assim uma queda mais longa que as esperas não deixa a execução parada: o coordenador tem as próprias esperas e, quando volta, vê quem parou.
+    - Um post do usuário que menciona o agente, ou uma cutucada pelo quadro, retoma na hora. Posts dos outros vão junto com a retomada.
+    - Um turno de um membro que teve pelo menos 5 respostas antes de falhar recomeça as esperas, porque a API funcionou no meio. Um turno que falha sempre no mesmo passo tem menos que isso, então as retomadas dele acabam.
+    - O turno de planejamento não é retomado, porque ainda não há enxame. Agora o aviso diz que a API falhou, em vez de dizer que o modelo não propôs um plano.
+- **Em aberto (opção C):** um stream que trava sem erro ainda segura o turno por até 300 s, o `httpIdleTimeoutMs` do Pi.
 
 ## Identidade no estilo Nostr
 

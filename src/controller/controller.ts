@@ -23,7 +23,7 @@ import { formatEntry } from "../member.ts";
 import { Client } from "../ninep/client.ts";
 import { mirror } from "../ninep/mirror.ts";
 import { type AuthConversation, NONE, Server } from "../ninep/server.ts";
-import type { SwarmPolicy } from "../policy.ts";
+import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
 import type { SwarmSource } from "../source.ts";
@@ -61,6 +61,7 @@ import {
 	type Worktree,
 } from "./git.ts";
 import { checkMonitor, DEFAULT_RULES, type MonitorRules } from "./monitor.ts";
+import { clockTime, lastingError, shortError, waitText } from "./resume.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
 
 export interface ControllerOptions {
@@ -101,9 +102,11 @@ export interface ControllerOptions {
 	 * Posts that mention the coordinator, to deliver into the user's session. They are handed over
 	 * only between the session's turns, when the controller has admitted a new coordinator turn
 	 * (`triggerTurn`, its slot reserved until setCoordinatorBusy(false)); posts that arrive
-	 * mid-turn wait for it to end.
+	 * mid-turn wait for it to end. `resumed` is set when the turn resumes one the model's API cut
+	 * short: a note that says so, to go before the posts, which are those the failed turn had,
+	 * again, and any that came since (there may be none).
 	 */
-	onCoordinatorMention?: (entries: BoardEntry[], opts: { triggerTurn: boolean }) => void;
+	onCoordinatorMention?: (entries: BoardEntry[], opts: { triggerTurn: boolean; resumed?: string }) => void;
 	/** A new stall alert was posted. */
 	onAlert?: (report: StallReport, entry: BoardEntry) => void;
 	/** The board or members changed. */
@@ -118,6 +121,42 @@ export interface PiCommand {
 	command: string;
 	args: string[];
 }
+
+/** A resume of a turn the model's API cut short, waiting for its time. */
+interface Resume {
+	/** The failed turn's error, in short. */
+	error: string;
+	/** Which resume this is, from 1, of how many there can be. */
+	attempt: number;
+	of: number;
+	/** How long it waits, and the wall time it is due. */
+	waitMs: number;
+	at: number;
+	/** Cleared once it is due: then its turn is queued, and that turn is the resume. */
+	timer?: NodeJS.Timeout;
+}
+
+/**
+ * Good replies a member's turn must have had for its failure to start the waits over: the API worked
+ * in between. A turn that fails at the same step each time gets fewer, so its resumes still run out.
+ */
+const REPLIES_FOR_FRESH_WAITS = 5;
+
+/** Turns in a row the model's API cut short, for a member or the coordinator. */
+interface Failures {
+	count: number;
+	/** The last one's error, in short. */
+	error: string;
+	/** Why there are no more resumes until a turn ends well: waiting cannot fix the error, or they ran out. */
+	halted?: string;
+	resume?: Resume;
+}
+
+/** A pending resume, for a member's row: when it comes, and which one it is. */
+const resumeActivity = (r: Resume) => `API error · resumes at ${clockTime(r.at)} (${r.attempt} of ${r.of})`;
+
+/** A member in a system post: without the @, so that the post wakes no one. */
+const who = (id: MemberId) => (id === "coordinator" ? "The coordinator" : id);
 
 interface Member {
 	plan: PlanMember;
@@ -144,6 +183,8 @@ interface Member {
 	recent: string[];
 	/** Board read cursor when the current turn started, to tell a productive turn from a failed one. */
 	cursorAtTurn: number;
+	/** Model replies without an error in the current turn. */
+	replies: number;
 	lastError?: string;
 	/** Board posts made and read_board calls, to spot silent members. */
 	posts: number;
@@ -490,6 +531,13 @@ export class SwarmController implements SwarmSource {
 	private ending = false;
 	private endingAt: number | undefined;
 	private lastNudgeAt = 0;
+	/**
+	 * Turns the model's API cut short, by member (the coordinator included), since each one's last
+	 * turn that ended well: the resume pending, or why there is none.
+	 */
+	private failures = new Map<MemberId, Failures>();
+	/** The coordinator's read cursor when its turn started: a failed turn's posts are unread again. */
+	private coordinatorCursor = 0;
 	/** The SWARM.md layer every prompt and tool description comes from. */
 	/** The SWARM.md prompts; without git, their `(no git)` variants (set by start). */
 	prompts: SwarmPrompts;
@@ -571,7 +619,7 @@ export class SwarmController implements SwarmSource {
 				return {
 					...base,
 					state: this.coordinatorBusy ? "working" : "waiting",
-					activity: this.coordinatorBusy ? "this session · working" : "this session · parked until you or an @mention",
+					activity: `this session · ${this.coordinatorActivity()}`,
 					usage: this.coordinator(),
 					contextTokens: 0,
 				};
@@ -612,6 +660,15 @@ export class SwarmController implements SwarmSource {
 
 	private emit(): void {
 		for (const l of this.listeners) l();
+	}
+
+	/** What the coordinator is doing, for its row: working, waiting to resume a failed turn, or parked. */
+	private coordinatorActivity(): string {
+		if (this.coordinatorBusy) return "working";
+		const f = this.failures.get("coordinator");
+		if (f?.resume) return resumeActivity(f.resume);
+		if (f?.halted) return `API error, not resumed: ${f.error}`;
+		return "parked until you or an @mention";
 	}
 
 	private lastPostBy(id: MemberId): BoardEntry | undefined {
@@ -887,6 +944,7 @@ export class SwarmController implements SwarmSource {
 					lastProgressAt: this.clock(),
 					recent: [],
 					cursorAtTurn: 0,
+					replies: 0,
 					posts: 0,
 					reads: 0,
 				};
@@ -1136,6 +1194,8 @@ export class SwarmController implements SwarmSource {
 				if (m.generation !== gen) return;
 				const wasStopping = m.stopping;
 				m.turnActive = false;
+				// No session is left to resume.
+				this.clearFailures(m.plan.id);
 				m.state = wasStopping ? "stopped" : "killed";
 				m.activity = wasStopping
 					? "stopped"
@@ -1143,6 +1203,7 @@ export class SwarmController implements SwarmSource {
 				if (!wasStopping && this.phase === "running") {
 					this.board.postSync("system", { kind: "system", text: `@${m.plan.id} exited unexpectedly: ${m.activity}` });
 				}
+				if (!wasStopping) this.wakeOnceIdle();
 				this.pump();
 				this.emit();
 			},
@@ -1241,7 +1302,9 @@ export class SwarmController implements SwarmSource {
 			if (this.stall?.member === e.from) this.clearStall();
 		}
 		for (const id of e.wake ?? e.to) {
-			if (id === "coordinator") this.wakeCoordinator();
+			// A turn waiting to resume waits no longer for a post of the user's.
+			if (e.from === "user" && this.failures.get(id)?.resume) this.resumeDue(id);
+			else if (id === "coordinator") this.wakeCoordinator();
 			else this.wake(id);
 		}
 		this.emit();
@@ -1257,38 +1320,78 @@ export class SwarmController implements SwarmSource {
 		if (this.phase === "stopped" || this.phase === "done" || this.stuckEnd) return;
 		if (!this.board.unreadFor("coordinator").length) return;
 		if (this.coordinatorQueued) return;
+		// A failed turn waits to resume: the resume brings these posts too.
+		if (this.failures.get("coordinator")?.resume) return;
 		this.coordinatorQueued = true;
 		this.queue.push("coordinator");
 		this.pump();
 	}
 
-	private deliverToCoordinator(triggerTurn: boolean): void {
+	/** Hand the coordinator its unread posts; with `resumed`, the note of a resume, even with none. */
+	private deliverToCoordinator(triggerTurn: boolean, resumed?: string): void {
 		const unread = this.board.unreadFor("coordinator");
-		if (!unread.length) return;
+		if (!unread.length && !resumed) return;
 		const entries = this.board.entries.filter((e) => unread.includes(e.seq));
-		this.board.markRead("coordinator", unread.at(-1)!);
-		this.opts.onCoordinatorMention?.(entries, { triggerTurn });
+		if (unread.length) this.board.markRead("coordinator", unread.at(-1)!);
+		this.opts.onCoordinatorMention?.(entries, resumed ? { triggerTurn, resumed } : { triggerTurn });
 	}
 
 	/**
 	 * The user's session started or settled a turn. Its turns count toward maxActiveTurns; call this
 	 * before start() if the session is already mid-turn (it is, when swarm_plan starts the swarm).
+	 * `failed` is the model API error a settled turn ended with, when Pi's own retries did not get
+	 * past it: the turn is resumed later, with its posts (see coordinatorEnded).
 	 */
-	setCoordinatorBusy(busy: boolean): void {
+	setCoordinatorBusy(busy: boolean, failed?: string): void {
 		if (this.results) {
 			// The run is over: the turn that was in flight at the end has settled (or a new one began).
 			this.coordinatorFinal ??= this.coordinator();
 			this.coordinatorBusy = busy;
 			return;
 		}
+		const starts = busy && !this.coordinatorBusy;
 		this.coordinatorBusy = busy;
 		// A wake queued for the coordinator waits for this turn to end (pump skips it while busy).
-		if (busy) this.coordinatorTurn++;
-		else {
+		if (busy) {
+			this.coordinatorTurn++;
+			if (starts) this.coordinatorStarts();
+		} else {
+			this.coordinatorEnded(failed);
 			this.pump();
 			this.endIfBudgetHeld();
 		}
 		this.emit();
+	}
+
+	/**
+	 * A coordinator turn the session started itself (the user's input, say): it reads the board from
+	 * here, and it takes the place of a pending resume, whose posts wait for it to end.
+	 */
+	private coordinatorStarts(): void {
+		this.coordinatorCursor = this.board.cursors.get("coordinator") ?? 0;
+		const f = this.failures.get("coordinator");
+		if (f?.resume) {
+			clearTimeout(f.resume.timer);
+			f.resume = undefined;
+		}
+	}
+
+	/**
+	 * The coordinator's turn ended. When the model's API cut it short, the posts it was handed or read
+	 * are unread again, and no wake goes before its resume, which brings them with any that came since.
+	 * Otherwise posts a failed turn gave back are delivered now (a new post would wake it anyway).
+	 */
+	private coordinatorEnded(failed: string | undefined): void {
+		if (!failed) {
+			this.clearFailures("coordinator");
+			this.wakeCoordinator();
+			return;
+		}
+		if (this.coordinatorCursor < (this.board.cursors.get("coordinator") ?? 0))
+			this.board.cursors.set("coordinator", this.coordinatorCursor);
+		this.coordinatorQueued = false;
+		this.queue = this.queue.filter((q) => q !== "coordinator");
+		this.turnFailed("coordinator", failed);
 	}
 
 	/** The coordinator's usage in this run: its session totals when known, else the reported responses. */
@@ -1417,23 +1520,30 @@ export class SwarmController implements SwarmSource {
 
 	/**
 	 * The final round: post the SWARM.md final section to every member and the coordinator and stop
-	 * nudging. The caller waits for the turns to settle, then stops the run.
+	 * nudging. The caller waits for the turns to settle, then stops the run. It is everyone's last
+	 * chance to land their work, so agents that were not being resumed any more get a fresh start:
+	 * a turn the model's API cuts short now resumes, if its wait ends before the grace period does.
 	 */
 	finalRound(): BoardEntry | undefined {
 		this.ending = true;
+		for (const [id, f] of [...this.failures]) if (!f.resume) this.failures.delete(id);
 		const text = section(this.prompts, "final", this.runVars());
 		if (!text) return undefined;
 		const to = this.board.roster.filter((id) => id !== "monitor");
 		return this.board.postSync("system", { kind: "system", to, text });
 	}
 
-	/** True when no member is mid-turn or queued and the coordinator is idle. */
+	/**
+	 * True when no member is mid-turn or queued, the coordinator is idle, and no turn the model's API
+	 * cut short waits to resume.
+	 */
 	idle(): boolean {
 		return (
 			!this.coordinatorBusy &&
 			!this.coordinatorQueued &&
 			this.queue.length === 0 &&
-			[...this.members.values()].every((m) => !m.turnActive && !m.queued)
+			[...this.members.values()].every((m) => !m.turnActive && !m.queued) &&
+			!this.resuming().length
 		);
 	}
 
@@ -1446,6 +1556,8 @@ export class SwarmController implements SwarmSource {
 		// A run ending because it cannot go on: its explanation names members, but wakes no one.
 		if (this.stuckEnd) return;
 		if (m.turnActive || m.queued) return;
+		// A failed turn waits to resume: the resume brings the new posts too.
+		if (this.failures.get(id)?.resume) return;
 		m.queued = true;
 		this.queue.push(id);
 		this.pump();
@@ -1499,13 +1611,19 @@ export class SwarmController implements SwarmSource {
 	/**
 	 * True when nothing is left to happen on its own: no turn in progress or queued (the coordinator's
 	 * included), no post waiting for a member or the coordinator to read it (the monitor retries those
-	 * wakes), and no wake promised for when members stop.
+	 * wakes, but not those of a member that is not resumed any more), and no wake promised for when
+	 * members stop.
 	 */
 	private settled(): boolean {
 		if (!this.idle() || this.wakeWhenIdle) return false;
 		if (this.board.unreadFor("coordinator").length) return false;
 		return [...this.members.values()].every(
-			(m) => !m.child || m.child.exited || m.stopping || !this.board.unreadFor(m.plan.id).length,
+			(m) =>
+				!m.child ||
+				m.child.exited ||
+				m.stopping ||
+				this.failures.get(m.plan.id)?.halted !== undefined ||
+				!this.board.unreadFor(m.plan.id).length,
 		);
 	}
 
@@ -1670,10 +1788,12 @@ export class SwarmController implements SwarmSource {
 			const id = this.queue.shift()!;
 			if (id === "coordinator") {
 				this.coordinatorQueued = false;
-				if (!this.board.unreadFor("coordinator").length) continue;
+				const resumed = this.takeResume("coordinator");
+				if (!resumed && !this.board.unreadFor("coordinator").length) continue;
 				// Reserve the slot now; the session reports the turn's end with setCoordinatorBusy(false).
 				this.coordinatorBusy = true;
-				this.deliverToCoordinator(true);
+				this.coordinatorCursor = this.board.cursors.get("coordinator") ?? 0;
+				this.deliverToCoordinator(true, resumed);
 				continue;
 			}
 			const m = this.members.get(id);
@@ -1684,16 +1804,16 @@ export class SwarmController implements SwarmSource {
 		}
 	}
 
-	private wakeMessage(m: Member, latest?: Followed): string {
+	/** What a wake tells a member; a resume (`resumed`, its note) names only posts it has not read. */
+	private wakeMessage(m: Member, latest?: Followed, resumed?: string): string {
 		const unread = this.board.unreadFor(m.plan.id);
 		const which = unread.length ? `#${unread.join(", #")}` : "the board";
+		const posts = !resumed || unread.length ? `New posts for you on the swarm board: ${which}.` : undefined;
 		const wake = section(this.prompts, "wake", {
 			...promptVars(this.plan, m.plan, m.cwd, this.branch, this.noGit, this.root, this.specWriters()),
 			...this.finishVars(),
 		});
-		return [`New posts for you on the swarm board: ${which}.`, this.checkoutNote(latest), wake]
-			.filter(Boolean)
-			.join("\n\n");
+		return [resumed, posts, this.checkoutNote(latest), wake].filter(Boolean).join("\n\n");
 	}
 
 	/** Where a read-only member's checkout is after following the team branch, and what was kept. */
@@ -1785,18 +1905,20 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private async startTurn(m: Member): Promise<void> {
+		const resumed = this.takeResume(m.plan.id);
 		m.turnActive = true;
 		m.wakes++;
 		m.turns++;
 		m.state = "working";
-		m.activity = "woken";
+		m.activity = resumed ? "resumed" : "woken";
 		m.lastProgressAt = this.clock();
 		m.cursorAtTurn = this.board.cursors.get(m.plan.id) ?? 0;
+		m.replies = 0;
 		m.lastError = undefined;
 		this.emit();
 		try {
 			const latest = await this.followTeam(m);
-			const r = await m.child!.prompt(this.wakeMessage(m, latest), false);
+			const r = await m.child!.prompt(this.wakeMessage(m, latest, resumed), false);
 			if (r.disposition === "handled") m.turnActive = false;
 		} catch (err) {
 			m.turnActive = false;
@@ -1830,12 +1952,18 @@ export class SwarmController implements SwarmSource {
 			}
 			case "tool_execution_start_args":
 				break;
+			case "auto_retry_start":
+				// Pi tries the failed request again by itself; a resume comes only once it gives up.
+				m.activity = `API error · Pi retries (${e.attempt} of ${e.maxAttempts})`;
+				break;
 			case "message_end": {
 				const msg = e.message as
 					| { role?: string; content?: unknown; stopReason?: string; errorMessage?: string }
 					| undefined;
-				if (msg?.role === "assistant" && msg.stopReason === "error") {
-					m.lastError = msg.errorMessage ?? "model error";
+				// The turn's last reply decides: an error Pi's own retry got past is no error.
+				if (msg?.role === "assistant") {
+					m.lastError = msg.stopReason === "error" ? (msg.errorMessage ?? "model error") : undefined;
+					if (!m.lastError) m.replies++;
 				}
 				if (msg?.role === "assistant" && Array.isArray(msg.content)) {
 					const text = msg.content
@@ -1859,6 +1987,15 @@ export class SwarmController implements SwarmSource {
 		m.state = m.stopping ? "stopped" : "waiting";
 		if (aborted && !m.stopping) m.activity = "aborted";
 		else if (!m.activity.startsWith("parked")) m.activity = "parked";
+		if (m.lastError) {
+			m.activity = `error: ${m.lastError.split("\n")[0]!.slice(0, 80)}`;
+			m.toolErrors++;
+		}
+		// A turn that ended on a model API error Pi's own retries did not get past resumes later, in
+		// the same session. Decided before anything is awaited, so that no wake starts a turn first.
+		const failed = aborted || m.stopping ? undefined : m.lastError;
+		if (!failed || m.replies >= REPLIES_FOR_FRESH_WAITS) this.clearFailures(m.plan.id);
+		if (failed) this.turnFailed(m.plan.id, failed);
 		try {
 			const s = await m.child!.stats();
 			const before = m.usage.costUsd;
@@ -1868,26 +2005,174 @@ export class SwarmController implements SwarmSource {
 		} catch {
 			// The child may be exiting; keep the last numbers.
 		}
-		if (m.lastError) {
-			m.activity = `error: ${m.lastError.split("\n")[0]!.slice(0, 80)}`;
-			m.toolErrors++;
-		}
 		this.writeMembers();
 		this.endIfBudgetHeld();
 		// A post that raced with parking still gets its wake, but only after a turn that read the
-		// board: a turn that failed before reading is left to the monitor's slower retry.
+		// board: a turn that failed before reading is left to the monitor's slower retry, and one the
+		// model's API cut short to its resume.
 		const progressed = (this.board.cursors.get(m.plan.id) ?? 0) > m.cursorAtTurn;
-		if (!m.stopping && progressed && this.board.unreadFor(m.plan.id).length) this.wake(m.plan.id);
+		if (!failed && !m.stopping && progressed && this.board.unreadFor(m.plan.id).length) this.wake(m.plan.id);
 		this.pump();
-		if (this.wakeWhenIdle && !this.ended && [...this.members.values()].every((x) => !x.turnActive && !x.queued)) {
-			this.wakeWhenIdle = false;
-			this.board.postSync("system", {
-				kind: "system",
-				to: ["coordinator"],
-				text: "Every member has ended its turn. If the work is done and verified, call swarm_finish now.",
-			});
-		}
+		this.wakeOnceIdle();
 		this.emit();
+	}
+
+	/**
+	 * swarm_finish was refused while members worked, which promised the coordinator a wake once they
+	 * have all ended their turns: send it when they have. One that waits to resume its turn has not.
+	 */
+	private wakeOnceIdle(): void {
+		const done = (m: Member) => !m.turnActive && !m.queued && !this.failures.get(m.plan.id)?.resume;
+		if (!this.wakeWhenIdle || this.ended || ![...this.members.values()].every(done)) return;
+		this.wakeWhenIdle = false;
+		this.board.postSync("system", {
+			kind: "system",
+			to: ["coordinator"],
+			text: "Every member has ended its turn. If the work is done and verified, call swarm_finish now.",
+		});
+	}
+
+	// ── Resuming turns the model's API cut short ─────────────────────────────
+
+	/** The waits before each resume, in ms (policy resumeDelaysS). */
+	private resumeDelays(): number[] {
+		return (this.opts.policy.resumeDelaysS ?? DEFAULT_POLICY.resumeDelaysS).map((s) => s * 1000);
+	}
+
+	/**
+	 * How much longer turns may start: until the run's time limit or, in the final round, until its
+	 * grace period ends. Undefined without a time limit.
+	 */
+	private turnsLeftMs(): number | undefined {
+		if (this.endingAt === undefined) return this.timeLeftMs();
+		return Math.max(0, this.endingAt + this.opts.policy.finalMinutes * 60_000 - this.mono());
+	}
+
+	/** Who waits to resume a turn the model's API cut short: members, and the coordinator. */
+	private resuming(): MemberId[] {
+		return [...this.failures].filter(([, f]) => f.resume).map(([id]) => id);
+	}
+
+	/**
+	 * A turn of `id`'s (a member's or the coordinator's) ended on a model API error that Pi's own
+	 * retries did not get past. It resumes after the next of the policy's waits, in the same session,
+	 * so it keeps its context. Not when waiting cannot fix the error, when the waits have run out, or
+	 * when the next one would end after the run does: the board then says it stopped, and why.
+	 */
+	private turnFailed(id: MemberId, error: string): void {
+		if (this.ended || this.stuckEnd || (this.phase !== "running" && this.phase !== "stalled")) return;
+		const f = this.failures.get(id) ?? { count: 0, error: "" };
+		this.failures.set(id, f);
+		f.count++;
+		f.error = shortError(error);
+		const delays = this.resumeDelays();
+		const waitMs = delays[f.count - 1];
+		const why = f.halted ?? this.noResume(error, delays, waitMs);
+		if (why !== undefined || waitMs === undefined) this.halt(id, f, why ?? "");
+		else this.scheduleResume(id, f, waitMs, delays.length);
+	}
+
+	/** Why a failed turn is not resumed, or undefined when it is, after `waitMs`. */
+	private noResume(error: string, delays: number[], waitMs: number | undefined): string | undefined {
+		const lasting = lastingError(error);
+		if (lasting === "auth") return "the API refused the key, and waiting will not change that";
+		if (lasting === "quota") return "the account has no quota or credit left, and waiting will not change that";
+		if (!delays.length) return "resuming is off (resumeDelaysS is empty)";
+		if (waitMs === undefined) return `it failed again after ${delays.length} resume${delays.length > 1 ? "s" : ""}`;
+		const left = this.turnsLeftMs();
+		if (left !== undefined && waitMs >= left)
+			return `the next resume, in ${waitText(waitMs)}, would come after the run's time is up`;
+		return undefined;
+	}
+
+	/**
+	 * Resume `id`'s failed turn after `waitMs`, and say so on the board and on the screen: who, the
+	 * error in short, and when. The post wakes no one, whatever the wake rules: the API is failing.
+	 */
+	private scheduleResume(id: MemberId, f: Failures, waitMs: number, of: number): void {
+		const r: Resume = { error: f.error, attempt: f.count, of, waitMs, at: this.clock() + waitMs };
+		r.timer = setTimeout(() => this.resumeDue(id), waitMs);
+		r.timer.unref?.();
+		f.resume = r;
+		const m = this.members.get(id);
+		if (m) m.activity = resumeActivity(r);
+		const text = `${who(id)}'s turn failed on a model API error (${f.error}). swarmfs resumes it in ${waitText(waitMs)}, at ${clockTime(r.at)} (resume ${r.attempt} of ${of}).`;
+		this.board.postSync("system", { kind: "system", to: [], mentionsOnly: true, text });
+		this.opts.onNotice?.(text);
+		this.emit();
+	}
+
+	/**
+	 * No more resumes for `id` until a turn of its ends well: said once on the board and the screen. A
+	 * member shows as stopped, out of the monitor's retries, and the coordinator is told, since only
+	 * another agent can pick the work up. A post that mentions the member, or the user's next message
+	 * for the coordinator, still starts one more try.
+	 */
+	private halt(id: MemberId, f: Failures, why: string): void {
+		const first = f.halted === undefined;
+		f.halted = why;
+		const m = this.members.get(id);
+		if (m) {
+			m.state = "stopped";
+			m.activity = `API error, not resumed: ${f.error}`;
+		}
+		if (!first) {
+			this.emit();
+			return;
+		}
+		const next =
+			id === "coordinator"
+				? "A post that mentions the coordinator, or your next message in this session, gives it one more try."
+				: `A post that mentions ${id} gives it one more try, in the same session.`;
+		const text = `${who(id)} is stopped: its turn failed on a model API error (${f.error}), and swarmfs does not resume it: ${why}. ${next}`;
+		const to = id === "coordinator" ? [] : ["coordinator"];
+		this.board.postSync("system", { kind: "system", to, mentionsOnly: true, text });
+		this.opts.onNotice?.(text);
+		this.emit();
+	}
+
+	/**
+	 * A resume's wait is over, or the user asked for the agent before it was: queue its turn, behind
+	 * the same turn limit and budget as wakes.
+	 */
+	private resumeDue(id: MemberId): void {
+		const r = this.failures.get(id)?.resume;
+		if (!r) return;
+		clearTimeout(r.timer);
+		r.timer = undefined;
+		if (this.ended || this.stuckEnd || (this.phase !== "running" && this.phase !== "stalled")) {
+			this.clearFailures(id);
+			return;
+		}
+		if (id === "coordinator") {
+			if (!this.coordinatorQueued) {
+				this.coordinatorQueued = true;
+				this.queue.push(id);
+			}
+		} else {
+			const m = this.members.get(id);
+			if (!m?.child || m.child.exited || m.stopping || m.turnActive || m.queued) return;
+			m.queued = true;
+			this.queue.push(id);
+		}
+		this.pump();
+		this.emit();
+	}
+
+	/** The note for the turn that resumes one the model's API cut short; the resume is used up. */
+	private takeResume(id: MemberId): string | undefined {
+		const f = this.failures.get(id);
+		const r = f?.resume;
+		if (!f || !r) return undefined;
+		clearTimeout(r.timer);
+		f.resume = undefined;
+		return `Your last turn stopped early because the model's API failed (${r.error}). This resumes it: carry on from where you stopped.`;
+	}
+
+	/** Forget `id`'s failed turns and cancel its resume: a turn ended well, or its session is gone. */
+	private clearFailures(id: MemberId): void {
+		clearTimeout(this.failures.get(id)?.resume?.timer);
+		this.failures.delete(id);
 	}
 
 	// ── Monitor ──────────────────────────────────────────────────────────────
@@ -1901,6 +2186,7 @@ export class SwarmController implements SwarmSource {
 				now,
 				posts: this.board.entries,
 				done: false,
+				resuming: this.resuming(),
 				members: [...this.members.values()].map((m) => ({
 					id: m.plan.id,
 					state: m.state,
@@ -1977,6 +2263,11 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (!m?.child) return `@${id} has no session`;
 		const unread = this.board.unreadFor(id);
+		// A turn waiting to resume goes now, with any unread posts: the user asked for it.
+		if (this.failures.get(id)?.resume) {
+			this.resumeDue(id);
+			return `Resumed @${id}'s turn`;
+		}
 		if (!unread.length) return `@${id} has nothing unread`;
 		if (!m.turnActive) {
 			this.wake(id);
@@ -1999,6 +2290,8 @@ export class SwarmController implements SwarmSource {
 			to: [id],
 			text: `@${id} reminder: read the board and post where you are.`,
 		});
+		// The user asked for it: a turn waiting to resume waits no longer.
+		this.resumeDue(id);
 		return `Nudged @${id} (#${e.seq})`;
 	}
 
@@ -2017,6 +2310,8 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (!m) return `@${id} is not a member`;
 		m.stopping = true;
+		// The fresh session has nothing to resume.
+		this.clearFailures(id);
 		await m.child?.stop(3000);
 		m.baseUsage = m.usage;
 		m.generation++;
@@ -2043,20 +2338,22 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (!m?.child) return `@${id} is not running`;
 		m.stopping = true;
+		this.clearFailures(id);
 		this.queue = this.queue.filter((q) => q !== id);
 		if (m.turnActive) await m.child.abort().catch(() => {});
 		await m.child.stop(3000);
 		m.state = "stopped";
 		m.activity = "stopped by you";
 		this.board.postSync("system", { kind: "system", text: `stopped @${id}` });
+		this.wakeOnceIdle();
 		this.emit();
 		return `Stopped @${id}`;
 	}
 
 	/**
 	 * What still stands between the run and a finish, for swarm_finish: members with a turn in
-	 * progress, no member work (a commit on the team branch, or files in each worker's folder), and no
-	 * verifier sign-off that covers the latest work.
+	 * progress or waiting to resume, no member work (a commit on the team branch, or files in each
+	 * worker's folder), and no verifier sign-off that covers the latest work.
 	 */
 	async finishCheck(graceMs = this.opts.finishGraceMs ?? 10_000): Promise<string[]> {
 		return (await this.finishGaps(graceMs)).map((u) => u.text);
@@ -2076,6 +2373,15 @@ export class SwarmController implements SwarmSource {
 				text: `${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} still working (a turn is in progress).`,
 				who: [],
 			});
+		// A turn the model's API cut short is not over while it waits to resume.
+		for (const m of this.members.values()) {
+			const r = m.turnActive || m.queued ? undefined : this.failures.get(m.plan.id)?.resume;
+			if (r)
+				unmet.push({
+					text: `@${m.plan.id} is still working (the model's API cut its turn short, ${r.error}; it resumes at ${clockTime(r.at)}).`,
+					who: [],
+				});
+		}
 		// A member that refused a request of the coordinator's waits for its answer: a corrected request
 		// (a post that refs the refusal, or a later brief to that member) or why the work is dropped.
 		for (const r of this.board.entries) {
@@ -2231,6 +2537,8 @@ export class SwarmController implements SwarmSource {
 
 	private async doShutdown(outcome: RunResults["outcome"], summary?: string): Promise<RunResults> {
 		clearInterval(this.monitorTimer);
+		// Turns waiting to resume do not: the run is over.
+		for (const id of [...this.failures.keys()]) this.clearFailures(id);
 		this.queue = [];
 		const ms = [...this.members.values()];
 		for (const m of ms) m.stopping = true;

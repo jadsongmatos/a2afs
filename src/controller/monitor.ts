@@ -29,6 +29,11 @@ export interface MonitorInput {
 	posts: BoardEntry[];
 	/** True once the coordinator reported completion. */
 	done: boolean;
+	/**
+	 * Members (the coordinator included) whose turn the model's API cut short, waiting for the
+	 * controller to resume it: their wait is not a stall, and their posts go with the resume.
+	 */
+	resuming?: MemberId[];
 }
 
 export interface MonitorFinding {
@@ -76,13 +81,17 @@ export function actionsFor(member: MemberId, unread: number[]): StallAction[] {
 export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_RULES): MonitorFinding {
 	const { now } = input;
 	const ts = new Map(input.posts.map((p) => [p.seq, p.ts]));
+	const resuming = new Set(input.resuming ?? []);
 	const rewake = input.members
-		.filter((m) => m.state === "waiting" && m.unread.some((s) => now - (ts.get(s) ?? now) > rules.unreadMs))
+		.filter(
+			(m) =>
+				m.state === "waiting" && !resuming.has(m.id) && m.unread.some((s) => now - (ts.get(s) ?? now) > rules.unreadMs),
+		)
 		.map((m) => m.id);
 	if (input.done) return { rewake };
 
 	for (const m of input.members) {
-		if (m.state === "stopped" || m.state === "killed" || m.state === "rules") continue;
+		if (m.state === "stopped" || m.state === "killed" || m.state === "rules" || resuming.has(m.id)) continue;
 		const hit: string[] = [];
 		const silent = now - m.lastProgressAt;
 		const waiting = waitersFor(m.id, input);
@@ -122,8 +131,9 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 	}
 
 	// Nobody can run: every member is parked with nothing unread, yet the coordinator hasn't reported done.
+	// A turn waiting to resume will run.
 	const live = input.members.filter((m) => m.state !== "stopped" && m.state !== "killed" && m.state !== "rules");
-	if (live.length && live.every((m) => m.state === "waiting" && !m.unread.length)) {
+	if (!resuming.size && live.length && live.every((m) => m.state === "waiting" && !m.unread.length)) {
 		// Measure from the last member post: the monitor's own alerts and system notices are not progress,
 		// so they neither reset the idle clock nor change the blocker's key.
 		const meaningful = [...input.posts]

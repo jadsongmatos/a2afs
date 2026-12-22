@@ -81,6 +81,19 @@ describe("checkMonitor", () => {
 		expect(after.key).toBe(before.key);
 	});
 
+	it("leaves alone a turn that waits to resume after a model API error, and the run with it", () => {
+		// worker-1's failed turn resumes in a few minutes, and a mention waits for it meanwhile.
+		const posts = [post(1, "coordinator", ["worker-1"], NOW - 3 * MIN)];
+		const parked = [member("worker-1", { unread: [1] }), member("verifier")];
+		expect(checkMonitor(input(parked, posts)).stall?.rules).toEqual(["mention unread > 2m"]);
+		expect(checkMonitor({ ...input(parked, posts), resuming: ["worker-1"] })).toEqual({ rewake: [] });
+		// Everyone parked with nothing unread is not idle while a turn (the coordinator's too) will resume.
+		const quiet = [post(1, "worker-1", [], NOW - 6 * MIN)];
+		const idle = input([member("worker-1"), member("verifier")], quiet);
+		expect(checkMonitor(idle).stall?.rules).toEqual(["no runnable member"]);
+		expect(checkMonitor({ ...idle, resuming: ["coordinator"] })).toEqual({ rewake: [] });
+	});
+
 	it("gives the same key for the same blocker so it alerts once", () => {
 		const m = member("worker-2", { state: "working", failedCalls: ["bash", "bash", "bash"] });
 		expect(checkMonitor(input([m])).key).toBe(checkMonitor(input([m])).key);

@@ -6,8 +6,14 @@ import type { AddressInfo } from "node:net";
 
 export type Call = { tool: string; args?: Record<string, unknown> };
 
-/** A reply: text, one tool call, or several in one batch (Pi runs a batch's calls together). */
-export type Step = ({ text: string } | Call | { batch: Call[] }) & {
+/**
+ * A failed request, as a model's API fails one: an HTTP error status with an OpenAI-style JSON
+ * error (`fail`), or the connection cut before any reply (`cut`).
+ */
+export type Failure = { fail: number; message?: string } | { cut: true };
+
+/** A reply: text, one tool call, several in one batch (Pi runs a batch's calls together), or a failure. */
+export type Step = ({ text: string } | Call | { batch: Call[] } | Failure) & {
 	/** Hold the reply this long, to keep a turn in flight. */
 	delayMs?: number;
 };
@@ -92,6 +98,16 @@ export class StubModel {
 
 	private send(res: import("node:http").ServerResponse, model: string | undefined, reply: Step): void {
 		const json = { model };
+		if ("cut" in reply) {
+			res.socket?.destroy();
+			return;
+		}
+		if ("fail" in reply) {
+			const error = { message: reply.message ?? `stub ${reply.fail}`, type: "stub_error", code: reply.fail };
+			res.writeHead(reply.fail, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error }));
+			return;
+		}
 		{
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			const chunk = (delta: unknown, finish: string | null = null) =>

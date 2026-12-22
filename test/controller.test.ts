@@ -2526,3 +2526,418 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 90_000);
 });
+
+describe("turns the model's API cut short, with real Pi children", () => {
+	// Pi's own retry: one more try, at once, so a failed turn is two requests and takes milliseconds.
+	let settings = "";
+	let before: string | undefined;
+	beforeAll(() => {
+		settings = join(home, ".pi", "agent", "settings.json");
+		before = existsSync(settings) ? readFileSync(settings, "utf8") : undefined;
+		writeFileSync(settings, JSON.stringify({ retry: { maxRetries: 1, baseDelayMs: 1 } }));
+	});
+	afterAll(() => {
+		if (before === undefined) rmSync(settings, { force: true });
+		else writeFileSync(settings, before);
+	});
+
+	const UNAVAILABLE = { fail: 503, message: "Service temporarily unavailable" };
+	const ERROR_503 = '503: {"message":"Service temporarily unavailable","type":"stub_error","code":503}';
+	/** The verifier reads the board and parks; worker-1 gets `worker` (the default script when undefined). */
+	const only = (worker: (r: Parameters<Script>[0]) => ReturnType<Script> | undefined) => (r: Parameters<Script>[0]) => {
+		if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		return r.member === "worker-1" ? worker(r) : undefined;
+	};
+	const workerView = (c: SwarmController) => c.snapshot().members.find((m) => m.id === "worker-1")!;
+	const system = (c: SwarmController, re: RegExp) =>
+		c.board.entries.filter((e) => e.from === "system" && re.test(e.text)).map((e) => e.text);
+	const clockless = (texts: string[]) => texts.map((t) => t.replace(/at \d\d:\d\d:\d\d/, "at hh:mm:ss"));
+
+	it("resumes a member's failed turn in its session after growing waits, and the member finishes", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// The turn and its first resume fail (each a request and Pi's retry); the second resume gets through.
+		hook = only((r) => {
+			if (mine().length <= 4) return UNAVAILABLE;
+			if (r.step === 0) return { tool: "read_board" };
+			if (r.step === 1) return { tool: "post_message", args: { text: "Reader done, @verifier", kind: "result" } };
+			return { tool: "swarm_wait" };
+		});
+		const notices: string[] = [];
+		const c = controller(cwd, { resumeDelaysS: [0.1, 0.2, 0.4, 0.8] }, [], undefined, undefined, {
+			onNotice: (t) => notices.push(t),
+		});
+		const activities = new Set<string>();
+		c.subscribe(() => activities.add(workerView(c).activity));
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.from === "worker-1"), 30_000, "worker-1's post");
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			const failed = system(c, /^worker-1's turn failed/);
+			expect(clockless(failed)).toEqual([
+				"worker-1's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 100 ms, at hh:mm:ss (resume 1 of 4).",
+				"worker-1's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 200 ms, at hh:mm:ss (resume 2 of 4).",
+			]);
+			// On the screen too, and in the member's row while it waits; the posts wake no one.
+			expect(notices).toEqual(failed);
+			expect(c.board.entries.filter((e) => failed.includes(e.text)).every((e) => !e.to.length)).toBe(true);
+			expect([...activities]).toContain("API error · Pi retries (1 of 1)");
+			expect([...activities].some((a) => /^API error · resumes at \d\d:\d\d:\d\d \(2 of 4\)$/.test(a))).toBe(true);
+			// Each resume is a new prompt in the same session: the first wake is still in its context.
+			const resumed = mine().filter((r) => r.lastUser.includes("Your last turn stopped early"));
+			expect(resumed.length).toBe(5);
+			expect(resumed[0]!.lastUser).toContain(
+				"the model's API failed (503 Service temporarily unavailable). This resumes it: carry on from where you stopped.",
+			);
+			expect(JSON.stringify(resumed.at(-1)!.messages)).toContain("New posts for you on the swarm board: #");
+			// The two failed turns count as errors; the turn that got through clears the rest.
+			expect(workerView(c)).toMatchObject({ wakes: 3, toolErrors: 2, state: "waiting" });
+			await until(() => c.idle(), 20_000, "everyone idle");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("does not resume a turn whose key the API refused, and tells the user and the coordinator once", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		hook = only(() => ({ fail: 401, message: "Invalid API key" }));
+		const mentions: BoardEntry[] = [];
+		const notices: string[] = [];
+		const c = controller(cwd, { resumeDelaysS: [0.05, 0.05] }, mentions, undefined, undefined, {
+			onNotice: (t) => notices.push(t),
+		});
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped", 30_000, "worker-1 stopped");
+			const stopped = system(c, /^worker-1 is stopped/);
+			expect(stopped).toEqual([
+				"worker-1 is stopped: its turn failed on a model API error (401 Invalid API key), and swarmfs does not resume it: the API refused the key, and waiting will not change that. A post that mentions worker-1 gives it one more try, in the same session.",
+			]);
+			expect(notices).toEqual(stopped);
+			await until(() => mentions.some((e) => e.text === stopped[0]), 10_000, "the coordinator told");
+			expect(workerView(c).activity).toBe("API error, not resumed: 401 Invalid API key");
+			await sleep(400);
+			// Pi does not retry a 401, and neither does swarmfs; the monitor leaves it alone too.
+			expect(stub.count("worker-1") - from).toBe(1);
+			expect(system(c, /resumes it in/)).toEqual([]);
+			await until(() => c.idle(), 20_000, "everyone idle");
+			// A mention still wakes it for one more try, which the board is not told about again.
+			c.post({ text: "@worker-1 the key is fixed, try again" });
+			await until(() => workerView(c).wakes === 2 && workerView(c).state === "stopped", 20_000, "stopped again");
+			await sleep(300);
+			expect(stub.count("worker-1") - from).toBe(2);
+			expect(system(c, /^worker-1 is stopped/)).toEqual(stopped);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("stops resuming after the last wait, and says why", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		// The connection is cut on every request.
+		hook = only(() => ({ cut: true }));
+		const c = controller(cwd, { resumeDelaysS: [0.05, 0.1] });
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped", 30_000, "worker-1 stopped");
+			expect(system(c, /^worker-1's turn failed/)).toHaveLength(2);
+			expect(system(c, /^worker-1 is stopped/)).toEqual([
+				expect.stringMatching(
+					/^worker-1 is stopped: its turn failed on a model API error \(.+\), and swarmfs does not resume it: it failed again after 2 resumes\. A post that mentions worker-1 gives it one more try, in the same session\.$/,
+				),
+			]);
+			// The turn, then two resumes: each a request and Pi's retry. Then nothing more.
+			expect(stub.count("worker-1") - from).toBe(6);
+			await sleep(400);
+			expect(stub.count("worker-1") - from).toBe(6);
+			expect(workerView(c)).toMatchObject({ wakes: 3, toolErrors: 3 });
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("does not count an error Pi's own retry got past, nor resume the turn", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// Only the first request fails; Pi's retry gets the default script's reply.
+		hook = only(() => (mine().length === 1 ? UNAVAILABLE : undefined));
+		const c = controller(cwd);
+		const activities = new Set<string>();
+		c.subscribe(() => activities.add(workerView(c).activity));
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.from === "worker-1"), 30_000, "worker-1's post");
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			// The failed request, Pi's retry (read_board), the post, the wait.
+			expect(mine()).toHaveLength(4);
+			expect([...activities]).toContain("API error · Pi retries (1 of 1)");
+			expect([...activities].filter((a) => a.startsWith("error:"))).toEqual([]);
+			expect(workerView(c)).toMatchObject({ toolErrors: 0, wakes: 1 });
+			expect(system(c, /model API error/)).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("never schedules a resume past the run's time limit", async () => {
+		const cwd = repo();
+		hook = only(() => UNAVAILABLE);
+		const c = controller(cwd, { timeLimitMinutes: 1, resumeDelaysS: [0.05, 120] });
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped", 30_000, "worker-1 stopped");
+			expect(system(c, /^worker-1's turn failed/)).toHaveLength(1);
+			expect(system(c, /^worker-1 is stopped/)).toEqual([
+				"worker-1 is stopped: its turn failed on a model API error (503 Service temporarily unavailable), and swarmfs does not resume it: the next resume, in 2 min, would come after the run's time is up. A post that mentions worker-1 gives it one more try, in the same session.",
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("cancels a pending resume when the run stops", async () => {
+		const cwd = repo();
+		hook = only(() => UNAVAILABLE);
+		// The default waits: the first resume would come in 30 s.
+		const c = controller(cwd);
+		try {
+			await c.start();
+			await until(() => system(c, /^worker-1's turn failed/).length === 1, 30_000, "resume scheduled");
+			expect(system(c, /^worker-1's turn failed/)[0]).toContain("swarmfs resumes it in 30 s");
+			// With everyone else parked, the pending resume alone keeps the run from being idle.
+			await until(() => parked(c, "verifier"), 20_000, "verifier parked");
+			await sleep(200);
+			expect(c.idle()).toBe(false);
+			const n = stub.count("worker-1");
+			await c.stop();
+			expect(c.idle()).toBe(true);
+			expect(workerView(c)).toMatchObject({ state: "stopped", activity: "stopped", wakes: 1 });
+			await sleep(300);
+			expect(stub.count("worker-1")).toBe(n);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("resumes a waiting turn at once when the user nudges the member or posts to it", async () => {
+		const cwd = repo();
+		let down = true;
+		hook = only((r) => {
+			if (down) return UNAVAILABLE;
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		// The default waits: by itself, the first resume would come in 30 s and the second in 1 min.
+		const c = controller(cwd);
+		try {
+			await c.start();
+			await until(() => system(c, /resume 1 of 4/).length === 1, 30_000, "resume 1 scheduled");
+			// A teammate's post waits for the resume.
+			memberPost(c, "verifier", { to: ["worker-1"], text: "Anything to check yet?" });
+			await sleep(300);
+			expect(workerView(c).wakes).toBe(1);
+			c.nudge("worker-1");
+			await until(() => system(c, /resume 2 of 4/).length === 1, 20_000, "resume 2 scheduled");
+			down = false;
+			const back = c.board.postSync("user", { text: "@worker-1 the API works again" });
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			expect(workerView(c).wakes).toBe(3);
+			// One turn, with the note of the resume and every post that came meanwhile.
+			const prompt = stub.requests.filter((r) => r.member === "worker-1").at(-1)!.lastUser;
+			expect(prompt).toMatch(/^Your last turn stopped early because the model's API failed/);
+			expect(prompt).toContain(`#${back.seq}.`);
+			await until(() => c.idle(), 20_000, "everyone idle");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("counts a member that waits to resume as still working, and wakes the coordinator once it does not", async () => {
+		const cwd = repo();
+		hook = only(() => UNAVAILABLE);
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, {}, mentions, undefined, undefined, { finishGraceMs: 0 });
+		const ended = () => mentions.some((e) => e.text.startsWith("Every member has ended its turn."));
+		try {
+			await c.start();
+			await until(() => system(c, /resume 1 of 4/).length === 1, 30_000, "resume scheduled");
+			await until(() => parked(c, "verifier"), 20_000, "verifier parked");
+			const r = await c.finish("all done");
+			expect((r as { refused: string }).refused.replace(/at \d\d:\d\d:\d\d/, "at hh:mm:ss")).toContain(
+				"- @worker-1 is still working (the model's API cut its turn short, 503 Service temporarily unavailable; it resumes at hh:mm:ss).",
+			);
+			expect(ended()).toBe(false);
+			// The user stops the member: no one is left to wait for, so the coordinator is woken as promised.
+			await c.stopMember("worker-1");
+			await until(() => ended() && c.idle(), 10_000, "the promised wake");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("a refused finish wakes a member that is not resumed any more, even with posts it has not read", async () => {
+		const cwd = repo();
+		let refused = true;
+		hook = only((r) => {
+			if (refused) return { fail: 401, message: "Invalid API key" };
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 0 });
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped" && parked(c, "verifier") && c.idle(), 30_000, "all stopped");
+			// It never read its brief, and the monitor does not wake it for that.
+			expect(c.board.unreadFor("worker-1").length).toBeGreaterThan(0);
+			c.runMonitor();
+			await sleep(300);
+			expect(workerView(c).wakes).toBe(1);
+			refused = false;
+			expect(await c.finish("done")).toMatchObject({
+				refused: expect.stringContaining("No member has landed a commit"),
+			});
+			c.runMonitor();
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 woken");
+			expect(system(c, /^@worker-1 swarm_finish was refused, and every member has stopped/)).toHaveLength(1);
+			expect(c.board.unreadFor("worker-1")).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("starts the waits over for a turn that failed after real progress", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// Fails at once; resumed, it gets 5 replies, then fails again; resumed, it parks.
+		hook = only(() => {
+			const n = mine().length;
+			if (n <= 2 || n === 8 || n === 9) return UNAVAILABLE;
+			return n <= 7 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		// One resume: without the progress in between, the second failure would have none left.
+		const c = controller(cwd, { resumeDelaysS: [0.05] });
+		try {
+			await c.start();
+			await until(() => mine().length === 10 && parked(c, "worker-1"), 40_000, "worker-1 parked");
+			expect(system(c, /^worker-1's turn failed.*\(resume 1 of 1\)/)).toHaveLength(2);
+			expect(system(c, /^worker-1 is stopped/)).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("gives a turn that fails in the final round a fresh start, within the grace period", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// The run's clock: the time limit is at 601 s, and the final round lasts 3 min more.
+		let now = 1_000;
+		let down = false;
+		hook = only((r) => {
+			// The first turn runs into the time limit, and the final round's fails as well.
+			if (mine().length === 1) now = 600_950;
+			if (mine().length <= 4 || down) return UNAVAILABLE;
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		const c = controller(cwd, { timeLimitMinutes: 10, resumeDelaysS: [0.1] }, [], undefined, undefined, {
+			monotonic: () => now,
+		});
+		const stopped = () => system(c, /^worker-1 is stopped.*would come after the run's time is up/);
+		try {
+			await c.start();
+			await until(() => stopped().length === 1, 30_000, "worker-1 stopped");
+			expect(system(c, /^worker-1's turn failed/)).toEqual([]);
+			now = 601_000;
+			c.runMonitor();
+			await until(() => mine().length >= 6 && parked(c, "worker-1"), 30_000, "worker-1 resumed");
+			expect(system(c, /^worker-1's turn failed.*\(resume 1 of 1\)/)).toHaveLength(1);
+			// No resume after the grace period either: the run would be over.
+			now = 601_000 + 180_000 - 50;
+			down = true;
+			memberPost(c, "verifier", { to: ["worker-1"], text: "One more thing" });
+			await until(() => stopped().length === 2, 30_000, "worker-1 stopped again");
+			await until(() => c.idle(), 20_000, "everyone idle");
+			c.runMonitor();
+			await until(() => c.results !== undefined, 20_000, "the run's end");
+			expect(c.results).toMatchObject({ outcome: "stopped", summary: "Time limit reached" });
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("resumes the coordinator's failed turn with its posts and those that came meanwhile", async () => {
+		const cwd = repo();
+		hook = only(() => undefined);
+		const deliveries: { seqs: number[]; resumed?: string }[] = [];
+		let waiting = "";
+		const c: SwarmController = controller(
+			cwd,
+			{ resumeDelaysS: [0.2, 0.2] },
+			[],
+			(e, o: { triggerTurn: boolean; resumed?: string }) => {
+				deliveries.push({ seqs: e.map((x) => x.seq), ...(o.resumed ? { resumed: o.resumed } : {}) });
+				const n = deliveries.length;
+				// The user's session, turn by turn.
+				setTimeout(() => {
+					if (n === 1) {
+						// A post comes while the turn runs; then the model's API cuts the turn short.
+						memberPost(c, "worker-1", { to: ["coordinator"], text: "One more thing for you" });
+						c.setCoordinatorBusy(false, ERROR_503);
+						waiting = c.snapshot().members.find((m) => m.id === "coordinator")!.activity;
+					} else if (n === 3) {
+						c.setCoordinatorBusy(false, ERROR_503);
+						// The user starts a turn of their own before the resume comes: it takes the resume's place.
+						c.setCoordinatorBusy(true);
+						c.setCoordinatorBusy(false);
+					} else c.setCoordinatorBusy(false);
+				}, 0);
+			},
+		);
+		try {
+			await c.start();
+			// worker-1 hands off to nobody here: the verifier's brief turn only parks. So mention the
+			// coordinator as the verifier would.
+			await until(() => parked(c, "verifier") && parked(c, "worker-1"), 30_000, "members parked");
+			const first = memberPost(c, "verifier", { to: ["coordinator"], text: "Signed off on the latest commit." });
+			await until(() => deliveries.length === 2, 20_000, "the resume");
+			const meanwhile = c.board.entries.find((e) => e.text === "One more thing for you")!;
+			expect(deliveries[0]).toEqual({ seqs: [first.seq] });
+			expect(waiting).toMatch(/^this session · API error · resumes at \d\d:\d\d:\d\d \(1 of 2\)$/);
+			expect(clockless(system(c, /^The coordinator's turn failed/))).toEqual([
+				"The coordinator's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 200 ms, at hh:mm:ss (resume 1 of 2).",
+			]);
+			// The failed turn's post again, with the one that came meanwhile, after the resume's note.
+			expect(deliveries[1]).toEqual({
+				seqs: [first.seq, meanwhile.seq],
+				resumed:
+					"Your last turn stopped early because the model's API failed (503 Service temporarily unavailable). This resumes it: carry on from where you stopped.",
+			});
+			await until(() => c.idle(), 20_000, "the resumed turn ends");
+			// A failed turn whose resume the user's own turn replaced: its post comes after that turn.
+			const third = memberPost(c, "verifier", { to: ["coordinator"], text: "A third post." });
+			await until(() => deliveries.length === 4, 20_000, "the post given back");
+			expect(deliveries.slice(2)).toEqual([{ seqs: [third.seq] }, { seqs: [third.seq] }]);
+			await sleep(400);
+			expect(deliveries).toHaveLength(4);
+			expect(system(c, /^The coordinator's turn failed/)).toHaveLength(2);
+			await until(() => c.idle(), 20_000, "everyone idle");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+});
