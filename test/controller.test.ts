@@ -41,6 +41,7 @@ import { draftText, parseEntry } from "../src/message.ts";
 import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
 import { DMDIR, OREAD } from "../src/ninep/fcall.ts";
+import { dir, type Node, textFile } from "../src/ninep/tree.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { Registry } from "../src/registry.ts";
@@ -691,8 +692,15 @@ describe("SwarmController with real Pi children", () => {
 			await until(() => told.length > 0, 10_000, "the answer to the user");
 			expect(told).toMatchObject([{ from: "tester", to: ["user"], text: "bash" }]);
 
-			// Of all the files the run has, the other computer may open three. A folder that a run gets one
-			// day is not among them either: what is not named for it is not there.
+			// Of all the files the run has, the other computer may open three. A folder that is new at the
+			// root, which no one thought of there, is not among them: what is not named for it is not there.
+			const own = (c as unknown as { files: { attach(uname: string, aname: string): Node } }).files;
+			const attach = own.attach;
+			own.attach = (uname, aname) => {
+				const root = attach(uname, aname);
+				const added = dir("/novel", () => [textFile("/novel/secret", () => "x\n")]);
+				return { ...root, children: async (fid) => [...((await root.children?.(fid)) ?? []), added] };
+			};
 			const tree = async (fs: Client, path = ""): Promise<string[]> => {
 				const below = (await fs.readdir(path)).map(async (d) => {
 					const at = path ? `${path}/${d.name}` : d.name;
@@ -707,9 +715,9 @@ describe("SwarmController with real Pi children", () => {
 			const named = ["agents/user", "agents/user/status"];
 			expect((await tree(wire)).sort()).toEqual([...may, ...named].sort());
 			await expect(wire.readText("agents/user/status")).rejects.toThrow("its status is not offered");
-			const rest = [...(await tree(files)), "tasks", "tasks/1/status", "anything"].filter((p) => !may.includes(p));
+			const rest = (await tree(files)).filter((p) => !may.includes(p));
 			expect(rest).toEqual(
-				expect.arrayContaining(["goal", "cs", "board/1", "board/log", "contacts", "agents/worker-1/card"]),
+				expect.arrayContaining(["novel/secret", "goal", "cs", "board/1", "board/log", "agents/worker-1/card"]),
 			);
 			for (const path of rest) await expect(wire.walk(path), path).rejects.toThrow("file does not exist");
 			await expect(wire.withOpen("board/events", OREAD, (fid) => wire.read(fid, 0))).resolves.toHaveLength(0);
