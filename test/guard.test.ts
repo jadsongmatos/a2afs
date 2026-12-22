@@ -452,4 +452,15 @@ describe("other agents' files", () => {
 		expect(othersRefusal(`cat ${join(agents, "coordinator", "memory.md")}`, root, others, env)).toBeUndefined();
 		expect(othersRefusal("git log --oneline && cat src/app.py", root, others, env)).toBeUndefined();
 	});
+
+	it("take a script on the command line, too long for the name of a file", () => {
+		// What a coordinator ran in a real run: the guard's lstat failed, and the command with it.
+		const script = `\nfrom itertools import combinations\n${"c = 0  # how many\n".repeat(20)}print(c)\n`;
+		const others = othersFiles("coordinator", { env });
+		expect(othersRefusal(`python3 -c "${script}"`, root, others, env)).toBeUndefined();
+		expect(bashRefusal(`python3 -c "${script}"`, ctx)).toBeUndefined();
+		const long = "x".repeat(300);
+		expect(bashRefusal(`cat ${agents}/verifier/${long}`, ctx)).toContain("is @verifier's own");
+		expect(bashRefusal(`touch ${join(host, long)}`, ctx)).toMatch(/^Refused/);
+	});
 });

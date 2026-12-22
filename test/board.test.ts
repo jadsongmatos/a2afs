@@ -107,9 +107,34 @@ describe("LocalBoard", () => {
 		expect(board.postSync("coordinator", { kind: "reject", ref: ask.seq, text: "Say which file" }).to).toEqual([
 			"worker-2",
 		]);
-		// The user's posts are not on the roster: the refusal goes on the board for everyone.
+		// The user's request is refused to the user, and wakes no one.
 		const user = board.postSync("user", { text: "make it better" });
-		expect(board.postSync("worker-1", { kind: "reject", ref: user.seq, text: "Better how?" }).to).toEqual([]);
+		const how = board.postSync("worker-1", { kind: "reject", ref: user.seq, text: "Better how?" });
+		expect([how.to, how.wake]).toEqual([["user"], []]);
+	});
+
+	it("takes the user as a recipient, named in To or in the text, whom no post wakes", () => {
+		const board = new LocalBoard(tmp(), ROSTER);
+		expect(board.postSync("worker-1", { to: ["user"], text: "Which Python?" })).toMatchObject({
+			to: ["user"],
+			wake: [],
+		});
+		const both = board.postSync("coordinator", { text: "@User it is done; @verifier signed off" });
+		expect([both.to, both.wake]).toEqual([["user", "verifier"], ["verifier"]]);
+		expect(board.postSync("system", { text: "@user: the run ends", mentionsOnly: true })).toMatchObject({
+			to: ["user"],
+			wake: [],
+		});
+		expect(board.postSync("user", { text: "@user is me, @worker-1" }).to).toEqual(["worker-1"]);
+		expect(board.unreadFor("verifier")).toEqual([both.seq]);
+		const loud = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["channel"] });
+		expect(loud.postSync("worker-1", { text: "@user hello" }).wake).toEqual(["coordinator", "worker-2", "verifier"]);
+		// As many woken as named, and not the same ones: the post says whom it wakes.
+		const thread = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["thread"] });
+		const asked = thread.postSync("verifier", { text: "Which Python?" });
+		const passed = thread.postSync("worker-1", { text: "@user which Python?", ref: asked.seq });
+		expect(passed).toMatchObject({ to: ["user"], wake: ["verifier"] });
+		expect(thread.unreadFor("verifier")).toEqual([passed.seq]);
 	});
 
 	it("refuses a refusal of nothing, of your own post, or of the system's", () => {
@@ -238,6 +263,10 @@ describe("signed posts", () => {
 			["p", signers.get("coordinator")!.pubkey],
 			["e", e.id, "", "reply"],
 		]);
+		// The user has a key like the others: a post to them is tagged with it.
+		signers.set("user", Signer.generate());
+		const told = eventOf(board.postSync("worker-1", signed("worker-1", { text: "Done", to: ["user"] })))!;
+		expect(told.tags).toEqual([["p", signers.get("user")!.pubkey]]);
 		// The headers carry the event, and the board's file keeps it.
 		expect(parseEntry(entryText(reply))).toEqual(reply);
 		expect(new LocalBoard(board.dir, ROSTER).readSync(0).entries[1]).toEqual(reply);

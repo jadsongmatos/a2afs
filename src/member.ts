@@ -284,15 +284,18 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		label: "Post to board",
 		...texts("post_message", {
 			description:
-				"Post a message to the swarm board. Mention members with @name in the text or list them in `to`; each mentioned member is woken to read it.",
+				"Post a message to the swarm board. Mention members with @name in the text or list them in `to`; each mentioned member is woken to read it. @user is the user: a post to them shows in their own session.",
 			snippet: "Post a brief, result or question to the swarm board",
 			guidelines: [
 				"Use post_message to hand off work: say what you did, the branch and commit, and @mention who should act next.",
+				"Post to @user to answer a post of theirs, or to ask what only they can decide.",
 			],
 		}),
 		parameters: Type.Object({
 			text: Type.String({ description: "The message. @mention members who should act on it." }),
-			to: Type.Optional(Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier" })),
+			to: Type.Optional(
+				Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier; user for the user" }),
+			),
 			kind: Type.Optional(
 				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject")], {
 					description:

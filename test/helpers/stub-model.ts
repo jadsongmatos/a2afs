@@ -26,6 +26,8 @@ export type Part = { text: string } | { thinking: string } | Call | number | "ha
 export type Step = ({ text: string } | Call | { batch: Call[] } | { stream: Part[] } | Failure) & {
 	/** Hold the reply this long, to keep a turn in flight. */
 	delayMs?: number;
+	/** Hold it until this settles, as an API's queue would. */
+	after?: Promise<unknown>;
 };
 
 interface ChatMessage {
@@ -97,7 +99,9 @@ export class StubModel {
 				};
 				this.requests.push(r);
 				const reply = this.script(r);
-				setTimeout(() => void this.send(res, json.model, reply), reply.delayMs ?? 0);
+				void (reply.after ?? Promise.resolve()).then(() =>
+					setTimeout(() => void this.send(res, json.model, reply), reply.delayMs ?? 0),
+				);
 			});
 		});
 		await new Promise<void>((r) => this.server?.listen(0, "127.0.0.1", () => r()));

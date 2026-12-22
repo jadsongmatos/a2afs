@@ -1,7 +1,7 @@
 // 7c: the full-screen board overlay with roster, posts and the selected message.
 import { matchesKey } from "@earendil-works/pi-tui";
 import type { SwarmPolicy } from "../policy.ts";
-import { type BoardEntry, fullModelId, type MemberView, promptTokens, type SwarmSnapshot } from "../types.ts";
+import { type BoardEntry, fullModelId, type MemberView, promptTokens, type SwarmSnapshot, USER } from "../types.ts";
 import {
 	cell,
 	clip,
@@ -120,7 +120,7 @@ export class BoardView {
 
 	private memberForPost(): MemberView | undefined {
 		const p = this.selectedPost();
-		const id = p?.to[0] ?? p?.from;
+		const id = p?.to.find((to) => to !== USER) ?? p?.from;
 		return this.snap.members.find((m) => m.id === id);
 	}
 
