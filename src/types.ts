@@ -3,6 +3,9 @@
 
 export type MemberId = string;
 
+/** The user's name on the board: they post and are posted to, like a member, but no post wakes them. */
+export const USER = "user";
+
 export type MemberRole = "coordinator" | "worker" | "verifier" | "monitor";
 
 /**
@@ -107,7 +110,7 @@ export type PostKind = "brief" | "result" | "message" | "reject" | "system" | "a
 export interface BoardEntry {
 	seq: number;
 	ts: number;
-	from: MemberId | "system" | "user";
+	from: MemberId | "system" | typeof USER;
 	to: MemberId[];
 	kind: PostKind;
 	text: string;

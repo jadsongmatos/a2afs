@@ -14,7 +14,7 @@ import {
 } from "../identity.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
-import type { BoardEntry, MemberId, PostKind, PostSignature } from "../types.ts";
+import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
 
 export interface BoardDraft {
@@ -107,14 +107,16 @@ export class LocalBoard implements BoardBackend {
 
 	/**
 	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. The @names are
-	 * the members' and those of the agents outside the run. Two kinds of post stay in the run whatever
-	 * their text names: a brief, which is its member's, and the notices of the system and the monitor.
+	 * the members', the user's, and those of the agents outside the run. Two kinds of post stay in the
+	 * run whatever their text names: a brief, which is its member's, and the notices of the system and
+	 * the monitor.
 	 */
 	recipients(entry: Pick<BoardEntry, "from" | "to" | "text" | "kind">): MemberId[] {
+		const own = [...this.roster, USER];
 		const stays = entry.kind === "brief" || entry.from === "system" || entry.from === "monitor";
-		const names = stays ? this.roster : [...this.roster, ...(this.outside?.names() ?? [])];
+		const names = stays ? own : [...own, ...(this.outside?.names() ?? [])];
 		const ids = [...entry.to, ...parseMentions(entry.text, names)];
-		return [...new Set(ids)].filter((id) => id !== entry.from && (this.roster.includes(id) || this.isOutside(id)));
+		return [...new Set(ids)].filter((id) => id !== entry.from && (own.includes(id) || this.isOutside(id)));
 	}
 
 	/** Members a post wakes: its recipients, plus its thread or every member under the wake rules. */
@@ -197,7 +199,7 @@ export class LocalBoard implements BoardBackend {
 		draft: Omit<BoardDraft, "text"> & { text?: string },
 	): { to: MemberId[]; named: MemberId[] } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
-		const unknown = to.filter((t) => !this.roster.includes(t) && !this.isOutside(t));
+		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const named = [...new Set(to)];
 		if (draft.kind === "reject") {
@@ -213,7 +215,7 @@ export class LocalBoard implements BoardBackend {
 				throw new Error(
 					`Post not sent: #${asked.seq} is a ${asked.kind} post, not a request. Refuse a brief or a teammate's request.`,
 				);
-			if (asked.from !== "user" && !to.includes(asked.from)) to.push(asked.from);
+			if (!to.includes(asked.from)) to.push(asked.from);
 		}
 		this.checkOutside(to, draft.text ?? "");
 		return { to, named };
@@ -243,9 +245,7 @@ export class LocalBoard implements BoardBackend {
 		};
 		entry.to = this.recipients(entry);
 		this.checkOutside(entry.to, text);
-		// The rules wake the run's own: an agent outside gets the post, and its own board wakes it.
-		const wake = draft.mentionsOnly ? entry.to : this.wakeesFor(entry);
-		if (wake.length !== entry.to.filter((id) => this.roster.includes(id)).length) entry.wake = wake;
+		this.setWake(entry, draft.mentionsOnly ? this.members(entry.to) : this.wakeesFor(entry));
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
 		return this.record(entry);
 	}
@@ -259,7 +259,7 @@ export class LocalBoard implements BoardBackend {
 		const answered = e.tags.find((t) => t[0] === "e")?.[1];
 		const ref = answered && this.entries.find((x) => x.nostr?.id === answered)?.seq;
 		const { id, pubkey, created_at, tags, sig } = e;
-		return this.record({
+		const entry: BoardEntry = {
 			seq: this.last + 1,
 			ts: this.clock(),
 			from,
@@ -267,8 +267,23 @@ export class LocalBoard implements BoardBackend {
 			kind: postKindOf(e.kind)!,
 			text: e.content,
 			...(ref ? { ref } : {}),
-			nostr: { id, pubkey, created_at, tags, sig },
-		});
+		};
+		this.setWake(entry, this.members(to));
+		entry.nostr = { id, pubkey, created_at, tags, sig };
+		return this.record(entry);
+	}
+
+	private members(ids: readonly MemberId[]): MemberId[] {
+		return ids.filter((id) => this.roster.includes(id));
+	}
+
+	/**
+	 * Say in a post whom it wakes, where that is not To itself: the wake rules add members, and no post
+	 * wakes the user. One outside the run is left out of this: its own board wakes it.
+	 */
+	private setWake(entry: BoardEntry, wake: MemberId[]): void {
+		const to = entry.to.filter((id) => id === USER || this.roster.includes(id));
+		if (wake.length !== to.length || wake.some((id) => !to.includes(id))) entry.wake = wake;
 	}
 
 	private record(entry: BoardEntry): BoardEntry {

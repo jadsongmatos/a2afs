@@ -751,6 +751,16 @@ describe("extension wiring", () => {
 		expect(f.status.get("swarm")).toContain("stall");
 	});
 
+	it("shows a member's post to the user in the session", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		const post = { seq: 4, ts: Date.now(), from: "worker-1", to: ["user"], kind: "message", text: "Which Python?" };
+		f.seen.opts!.onUserPost!(post as BoardEntry);
+		const m = f.messages.at(-1)!;
+		expect(m).toMatchObject({ customType: "swarm", display: true });
+		expect(m.content).toMatch(/^\*\*@worker-1 → you \(@user\) · #4 · \d\d:\d\d\*\* Which Python\?$/);
+	});
+
 	it("triage actions go to the running swarm", async () => {
 		const f = fakePi();
 		await f.swarmPlan();
@@ -1380,7 +1390,7 @@ describe("/swarm mount", () => {
 			expect(triggers(typed), typed).toBe(false);
 		}
 		expect(asked).toEqual([]);
-		for (const typed of ["~/swar", "~/swarm-notes/", "src/in", "the ~/other/swarm/x"]) {
+		for (const typed of ["~/swar", "~/swarm-notes/", "src/in", "the ~/other/swarm/x", "file://host/x", "file:///%zz"]) {
 			expect(await suggest(typed), typed).toBe(item);
 			expect(triggers(typed), typed).toBe(true);
 		}

@@ -23,7 +23,7 @@ import { Gate } from "../ninep/gate.ts";
 import { mirror } from "../ninep/mirror.ts";
 import { NONE, Server } from "../ninep/server.ts";
 import type { Registry } from "../registry.ts";
-import { type BoardEntry, type MemberView, ZERO_USAGE } from "../types.ts";
+import { type BoardEntry, type MemberView, USER, ZERO_USAGE } from "../types.ts";
 
 /** An agent of the other computer: its name here (names.ts), and its card, without the address it has there. */
 export interface Imported {
@@ -42,8 +42,6 @@ export interface ImportOpts {
 	/** What an agent there is doing now, by its name here. */
 	status(name: string): Promise<string>;
 }
-
-const USER = "user";
 
 const owner = (): string => {
 	try {

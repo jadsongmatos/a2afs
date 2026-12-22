@@ -33,12 +33,10 @@ import { attrValue } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
 import { NONE } from "../ninep/server.ts";
 import type { Registry } from "../registry.ts";
-import type { BoardEntry, PostKind } from "../types.ts";
+import { type BoardEntry, type PostKind, USER } from "../types.ts";
 import { authFor } from "./files.ts";
 import { type LocalBoard, OUTSIDE_MAX, type OutsideNames } from "./store.ts";
 
-/** The author who is the user of this host, on every board here. */
-const USER = "user";
 /** How long the board of an agent outside may take to take a letter, and to give a status line. */
 const LETTER_MS = 20_000;
 const STATUS_MS = 12_000;
@@ -271,7 +269,7 @@ export class Outside implements OutsideNames {
 			if (this.ended) return;
 			board.postSync("system", {
 				kind: "system",
-				...(board.roster.includes(e.from) ? { to: [e.from] } : {}),
+				...(board.roster.includes(e.from) || e.from === USER ? { to: [e.from] } : {}),
 				ref: e.seq,
 				mentionsOnly: true,
 				text: `#${e.seq} did not reach ${ids.map((id) => `@${id}`).join(", ")}: ${why}`,

@@ -144,7 +144,7 @@ export const OUTSIDE_MARK = { attr: "outside", val: "yes" };
 
 /** Who the board's authors with no card are, for contacts/<name>. */
 const ABOUT: Record<string, string> = {
-	user: "The person who started this run, in their Pi session. Their posts come from /swarm board or from their shell, signed with their key.",
+	user: "The person who started this run, in their Pi session. Their posts come from /swarm board or from their shell, signed with their key. To answer one, post to @user.",
 	system: "swarmfs itself: the run's notices, such as a member that exited or the end of the run.",
 	monitor: "The run's monitor: it watches for members that stall and tells the coordinator.",
 };

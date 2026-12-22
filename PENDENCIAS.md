@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 22 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
+Estado em 22 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Fase 0
 
@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 432 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 440 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -270,7 +270,23 @@ Na mesma noite, uma segunda execução, com o mesmo modelo, resolveu uma tarefa 
 - Três workers chegaram ao mesmo número por métodos diferentes, e o verificador conferiu. A resposta bateu com a de referência da tarefa.
 - Levou 77 min, com no máximo dois turnos ao mesmo tempo, e terminou com `swarm_finish` aceito.
 
-A identidade, os rascunhos, os contatos e a retomada vieram depois. Eles ainda não rodaram com um modelo de verdade, só com o Pi de verdade e um modelo falso.
+Em 22 de dezembro de 2026, duas execuções com o mesmo modelo testaram a identidade, os rascunhos, os contatos e a retomada, em dois outros problemas do SmallMath.
+
+- **As respostas bateram com as de referência,** mas nenhuma das duas chegou ao `swarm_finish`: o teste as parou no limite dele, de 110 e de 117 min.
+  - A API estava lenta: metade das respostas levou mais de 268 s para começar na primeira execução, e mais de 166 s na segunda.
+  - Na primeira, só o verificador tinha a resposta. Os dois workers ainda não tinham entregado.
+  - Na segunda, os dois workers e o verificador chegaram ao mesmo número por três métodos, e o verificador deu o aval. O coordenador ainda refazia a conta quando o tempo acabou.
+- **Identidade:** os 45 posts saíram assinados, e todas as assinaturas conferem.
+- **Contatos:** antes da segunda execução, o teste apagou a pasta do `worker-1`, e o Start criou um agente novo com o mesmo nome. O usuário perguntou, por um rascunho, quem era quem. O coordenador usou o `whois` e acertou: os outros eram os mesmos, e o `worker-1` era novo.
+- **Rascunhos e `inbox`:** a pergunta foi enviada pelo `send`, e um script leu o `inbox` até o fim: todos os posts dos outros, na ordem, sem repetir.
+- **Retomada:** o teste derrubou a API três vezes, por uns 25 s cada: no meio do trabalho e no aval. Os turnos voltaram na mesma sessão, e nada se perdeu.
+- **Três defeitos apareceram, já corrigidos:**
+  - Um agente não conseguia responder ao usuário: `@user` não era aceito. Agora é, e o post de um membro aparece na sessão do usuário.
+  - A proteção derrubava um `python3 -c` com um script longo, porque tentava ler o script como nome de arquivo.
+  - O monitor tratava a fila da API, e a dos turnos, como travamento. As regras estão no `docs/swarm-md.md`, na seção "When a member stalls".
+- **Com uma API lenta, dois limites pesam:**
+  - O Pi desiste de um pedido que não começa a responder em 300 s. Na primeira execução, sete pedidos que só estavam na fila perderam o lugar assim. O remédio é aumentar o `httpIdleTimeoutMs`.
+  - Só dois turnos andam ao mesmo tempo (`maxActiveTurns`). Uma retomada marcada para dali a 30 s esperou 59 min por uma vaga. Agora a linha do membro diz isso. O remédio é aumentar o `maxActiveTurns`.
 
 ## Agentes: SOUL.md e memory.md
 
@@ -402,4 +418,31 @@ Escolhas que fiz (dá para mudar):
 
 ## Fases 2 a 5
 
-Não iniciadas.
+Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas parte de cada uma já existe.
+
+- **Fase 2, caixa postal local:** em parte. Cada post é gravado antes de avisar os outros, e há o `inbox` e os rascunhos. Ainda não há caixa fora de uma execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
+- **Fase 3, outras máquinas e A2A:** em parte. As conexões são autenticadas, e o endereço de um agente é um caminho. Um subagente faz agora o acesso a agentes de outras máquinas, e outro, as tarefas como arquivos.
+- **Fase 4, delegação entre agentes:** em parte. Qualquer membro pede e recusa. Não há aceite, prazo por tarefa nem subtarefas.
+- **Fase 5, recuperação e confiança:** em parte. Há assinaturas, retomada depois de uma falha da API e o vigia do modelo que para de responder.
+
+**Defeito conhecido:** um membro cujo processo morre não volta. O aviso no quadro vai só para ele, e o coordenador não é acordado.
+
+O que falta, em ordem:
+
+1. Um membro que morre volta sozinho (pequena).
+2. Dividir e encaminhar tarefas, com limites de profundidade e de prazo (média).
+3. Reabrir uma execução depois de fechar o Pi (grande; depende da 1).
+4. Um agente apresenta outro, com o cartão assinado e a confirmação do usuário (média).
+5. Revogar e trocar chaves (pequena).
+6. Revisão e conclusão como tarefas (grande; depende da 2).
+7. Um painel de várias execuções, só para ler (média).
+8. Caixa postal fora de uma execução, na mesma máquina (média).
+9. Entrega a uma máquina fora do ar, com fila e devolução, como o correio do Plan 9 (grande; depende da 8).
+10. A2A por HTTP, com agentes que não são o Pi (grande).
+11. Uma execução sem o coordenador (grande; depende da 3 e da 6).
+
+O usuário decide:
+
+- **A 3 ou a 11.** Recomendação: a 3. A 11 contraria o "centralizado em coordenador" de 18 de dezembro.
+- **A 8 e a 9.** Recomendação: fazer a 8, e a 9 só quando houver duas máquinas em uso.
+- **A 10.** Recomendação: esperar até haver um agente que não seja o Pi.

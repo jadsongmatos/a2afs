@@ -31,6 +31,7 @@ import { Client } from "../ninep/client.ts";
 import { OREAD } from "../ninep/fcall.ts";
 import { Condition } from "../ninep/tree.ts";
 import type { Registry } from "../registry.ts";
+import { USER } from "../types.ts";
 import { dialTls, type Way } from "./channel.ts";
 import { type Host, offers } from "./hosts.ts";
 import { Import } from "./import.ts";
@@ -61,7 +62,6 @@ export const TIMES: Times = {
 	dialMostMs: 30_000,
 };
 
-const USER = "user";
 const KEY = /^[0-9a-f]{64}$/;
 /** The posts one computer may hand over here in a minute: each may wake an agent, which costs its user money. */
 export const LETTERS_A_MINUTE = 20;
