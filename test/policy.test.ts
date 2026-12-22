@@ -16,6 +16,7 @@ describe("policy", () => {
 			finalMinutes: 3,
 			keepGoing: false,
 			resumeDelaysS: [30, 60, 120, 240],
+			modelSilenceS: 240,
 		});
 	});
 
@@ -31,6 +32,16 @@ describe("policy", () => {
 				30, 60, 120, 240,
 			]);
 		expect(warnings).toEqual(Array(4).fill("x: resumeDelaysS must be a list of numbers ≥ 0 (seconds)"));
+	});
+
+	it("takes the model's longest silence as seconds ≥ 0, and 0 to turn the watch off", () => {
+		const warnings: string[] = [];
+		const warn = (m: string) => warnings.push(m);
+		const limit = (v: unknown) => applyPolicy({ ...DEFAULT_POLICY }, { modelSilenceS: v }, "x", warn).modelSilenceS;
+		expect([limit(90), limit(0.5), limit(0)]).toEqual([90, 0.5, 0]);
+		expect(warnings).toEqual([]);
+		for (const bad of [-1, "90", null, Number.POSITIVE_INFINITY]) expect(limit(bad)).toBe(240);
+		expect(warnings).toEqual(Array(4).fill("x: modelSilenceS must be a number ≥ 0 (seconds; 0 turns it off)"));
 	});
 
 	it("validates board rules and run timing", () => {

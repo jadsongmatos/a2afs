@@ -63,6 +63,7 @@ import {
 import { checkMonitor, DEFAULT_RULES, type MonitorRules } from "./monitor.ts";
 import { clockTime, lastingError, shortError, waitText } from "./resume.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
+import { failureWords, SilenceWatch } from "./silence.ts";
 
 export interface ControllerOptions {
 	cwd: string;
@@ -153,7 +154,8 @@ interface Failures {
 }
 
 /** A pending resume, for a member's row: when it comes, and which one it is. */
-const resumeActivity = (r: Resume) => `API error · resumes at ${clockTime(r.at)} (${r.attempt} of ${r.of})`;
+const resumeActivity = (r: Resume) =>
+	`${failureWords(r.error).row} · resumes at ${clockTime(r.at)} (${r.attempt} of ${r.of})`;
 
 /** A member in a system post: without the @, so that the post wakes no one. */
 const who = (id: MemberId) => (id === "coordinator" ? "The coordinator" : id);
@@ -185,6 +187,8 @@ interface Member {
 	cursorAtTurn: number;
 	/** Model replies without an error in the current turn. */
 	replies: number;
+	/** Ends a turn whose model goes silent in the middle of a reply. */
+	silence: SilenceWatch;
 	lastError?: string;
 	/** Board posts made and read_board calls, to spot silent members. */
 	posts: number;
@@ -667,7 +671,7 @@ export class SwarmController implements SwarmSource {
 		if (this.coordinatorBusy) return "working";
 		const f = this.failures.get("coordinator");
 		if (f?.resume) return resumeActivity(f.resume);
-		if (f?.halted) return `API error, not resumed: ${f.error}`;
+		if (f?.halted) return failureWords(f.error).halted;
 		return "parked until you or an @mention";
 	}
 
@@ -945,6 +949,7 @@ export class SwarmController implements SwarmSource {
 					recent: [],
 					cursorAtTurn: 0,
 					replies: 0,
+					silence: this.silenceWatch(pm.id),
 					posts: 0,
 					reads: 0,
 				};
@@ -1196,6 +1201,7 @@ export class SwarmController implements SwarmSource {
 				m.turnActive = false;
 				// No session is left to resume.
 				this.clearFailures(m.plan.id);
+				m.silence.settled(false);
 				m.state = wasStopping ? "stopped" : "killed";
 				m.activity = wasStopping
 					? "stopped"
@@ -1931,6 +1937,7 @@ export class SwarmController implements SwarmSource {
 
 	private onEvent(m: Member, e: RpcEvent): void {
 		this.opts.onMemberEvent?.(m.plan.id, e);
+		m.silence.see(e);
 		switch (e.type) {
 			case "agent_start":
 				m.state = "working";
@@ -1963,7 +1970,7 @@ export class SwarmController implements SwarmSource {
 				// The turn's last reply decides: an error Pi's own retry got past is no error.
 				if (msg?.role === "assistant") {
 					m.lastError = msg.stopReason === "error" ? (msg.errorMessage ?? "model error") : undefined;
-					if (!m.lastError) m.replies++;
+					if (!m.lastError && msg.stopReason !== "aborted") m.replies++;
 				}
 				if (msg?.role === "assistant" && Array.isArray(msg.content)) {
 					const text = msg.content
@@ -1975,9 +1982,13 @@ export class SwarmController implements SwarmSource {
 				}
 				break;
 			}
-			case "agent_settled":
-				void this.onSettled(m, Boolean(e.aborted));
+			case "agent_settled": {
+				// A turn that the silence watch ended settles as aborted, but it failed, as on an API error.
+				const silent = m.silence.settled(Boolean(e.aborted));
+				if (silent) m.lastError = silent;
+				void this.onSettled(m, Boolean(e.aborted) && !silent);
 				break;
+			}
 		}
 		this.emit();
 	}
@@ -2033,6 +2044,19 @@ export class SwarmController implements SwarmSource {
 	}
 
 	// ── Resuming turns the model's API cut short ─────────────────────────────
+
+	/** A watch that ends `id`'s turn when its model goes silent in the middle of a reply. */
+	private silenceWatch(id: MemberId): SilenceWatch {
+		return new SilenceWatch(
+			() => this.opts.policy.modelSilenceS ?? DEFAULT_POLICY.modelSilenceS,
+			() => {
+				const m = this.members.get(id);
+				if (!m?.child || !m.turnActive || m.stopping) return false;
+				void m.child.abort().catch(() => {});
+				return true;
+			},
+		);
+	}
 
 	/** The waits before each resume, in ms (policy resumeDelaysS). */
 	private resumeDelays(): number[] {
@@ -2096,7 +2120,7 @@ export class SwarmController implements SwarmSource {
 		f.resume = r;
 		const m = this.members.get(id);
 		if (m) m.activity = resumeActivity(r);
-		const text = `${who(id)}'s turn failed on a model API error (${f.error}). swarmfs resumes it in ${waitText(waitMs)}, at ${clockTime(r.at)} (resume ${r.attempt} of ${of}).`;
+		const text = `${who(id)}'s turn failed ${failureWords(f.error).failed}. swarmfs resumes it in ${waitText(waitMs)}, at ${clockTime(r.at)} (resume ${r.attempt} of ${of}).`;
 		this.board.postSync("system", { kind: "system", to: [], mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
 		this.emit();
@@ -2114,7 +2138,7 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (m) {
 			m.state = "stopped";
-			m.activity = `API error, not resumed: ${f.error}`;
+			m.activity = failureWords(f.error).halted;
 		}
 		if (!first) {
 			this.emit();
@@ -2124,7 +2148,7 @@ export class SwarmController implements SwarmSource {
 			id === "coordinator"
 				? "A post that mentions the coordinator, or your next message in this session, gives it one more try."
 				: `A post that mentions ${id} gives it one more try, in the same session.`;
-		const text = `${who(id)} is stopped: its turn failed on a model API error (${f.error}), and swarmfs does not resume it: ${why}. ${next}`;
+		const text = `${who(id)} is stopped: its turn failed ${failureWords(f.error).failed}, and swarmfs does not resume it: ${why}. ${next}`;
 		const to = id === "coordinator" ? [] : ["coordinator"];
 		this.board.postSync("system", { kind: "system", to, mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
@@ -2166,7 +2190,7 @@ export class SwarmController implements SwarmSource {
 		if (!f || !r) return undefined;
 		clearTimeout(r.timer);
 		f.resume = undefined;
-		return `Your last turn stopped early because the model's API failed (${r.error}). This resumes it: carry on from where you stopped.`;
+		return failureWords(r.error).note;
 	}
 
 	/** Forget `id`'s failed turns and cancel its resume: a turn ended well, or its session is gone. */
@@ -2378,7 +2402,7 @@ export class SwarmController implements SwarmSource {
 			const r = m.turnActive || m.queued ? undefined : this.failures.get(m.plan.id)?.resume;
 			if (r)
 				unmet.push({
-					text: `@${m.plan.id} is still working (the model's API cut its turn short, ${r.error}; it resumes at ${clockTime(r.at)}).`,
+					text: `@${m.plan.id} is still working (${failureWords(r.error).working}; it resumes at ${clockTime(r.at)}).`,
 					who: [],
 				});
 		}
