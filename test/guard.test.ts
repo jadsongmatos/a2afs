@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bashRefusal, type GuardContext, parseBash } from "../src/guard.ts";
+import { bashRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
+import { othersFiles } from "../src/home.ts";
 import { loadPrompts } from "../src/prompts.ts";
 
 const root = mkdtempSync(join(tmpdir(), "swarm-guard-"));
@@ -354,10 +355,10 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 			mkdirSync(d, { recursive: true });
 		const own = join(folders, "verifier");
 		const folder: GuardContext = { cwd: own, scratch, env: worker.env };
-		const role = loadPrompts(project, {}).sections["role: verifier (no git)"]!;
-		expect(role).toContain("you cannot cd into theirs");
+		const role = loadPrompts(project, {}).sections["team (no git)"]!;
+		expect(role).toContain("it cannot cd into theirs");
 		expect(role).toContain(
-			"copy every worker's whole folder into your own, unchanged, so each file keeps its path: `cp -r <their folder>/. .` once for each worker",
+			"copies every worker's whole folder into its own, unchanged, so each file keeps its path (`cp -r <their folder>/. .` once for each worker)",
 		);
 		// The prompt's flow, with real folders: every step is allowed.
 		for (const cmd of [
@@ -387,7 +388,7 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		mkdirSync(own);
 		writeFileSync(join(theirs, "src", "wordcount", "__init__.py"), "x\n");
 		writeFileSync(join(theirs, "test", "test_wordcount.py"), "t\n");
-		const role = loadPrompts(project, {}).sections["role: verifier (no git)"]!;
+		const role = loadPrompts(project, {}).sections["team (no git)"]!;
 		// The recipe in the prompt, with <their folder> filled in, run twice.
 		const recipes = [...role.matchAll(/`(cp -r <their folder>[^`]*)`/g)].map((m) => m[1]!);
 		expect(recipes).toEqual(["cp -r <their folder>/. ."]);
@@ -398,5 +399,57 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		// Not flattened to the top of the verifier's folder, and copied twice without nesting.
 		expect(existsSync(join(own, "wordcount"))).toBe(false);
 		expect(existsSync(join(own, "src", "wordcount", "wordcount"))).toBe(false);
+	});
+});
+
+describe("other agents' files", () => {
+	const host = join(root, "host");
+	const env = { ...worker.env, PI_CODING_AGENT_DIR: join(host, "agent") };
+	const agents = join(host, "agent", "agents");
+	for (const id of ["worker-2", "verifier", "coordinator"]) mkdirSync(join(agents, id), { recursive: true });
+	const mine = join(agents, "worker-2");
+	const theirs = join(agents, "verifier", "memory.md");
+	const ctx: GuardContext = { ...worker, env, home: mine, others: othersFiles("worker-2", { env }) };
+
+	it("refuse a member's commands that name another agent's SOUL.md or memory.md", () => {
+		expect(bashRefusal(`cat ${theirs}`, ctx)).toBe(
+			`Refused: ${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md, and only its process uses its key.`,
+		);
+		expect(bashRefusal(`echo hi >> ${theirs}`, ctx)).toContain("is @verifier's own");
+		expect(bashRefusal(`diff --from-file=${theirs} notes.txt`, ctx)).toContain("is @verifier's own");
+		expect(bashRefusal(`grep -r note ${agents}`, ctx)).toContain("holds every agent's own folder");
+		expect(bashRefusal(`cd ${agents} && cat verifier/SOUL.md`, ctx)).toContain("holds every agent's own folder");
+		expect(bashRefusal(`bash -c "cat ${theirs}"`, ctx)).toContain("is @verifier's own");
+	});
+
+	it("let a member read and change its own, and nothing else outside its workspace", () => {
+		expect(bashRefusal(`cat ${join(mine, "SOUL.md")} ${join(mine, "memory.md")}`, ctx)).toBeUndefined();
+		expect(bashRefusal(`echo "- 2026-12-18: the tests need make" >> ${join(mine, "memory.md")}`, ctx)).toBeUndefined();
+		expect(bashRefusal(`echo x > ${join(host, "elsewhere.txt")}`, ctx)).toMatch(/^Refused/);
+	});
+
+	it("refuse a command that names the member's key or the user's socket, in a 9P dial string too", () => {
+		const socket = join(root, "srv", "user");
+		const c: GuardContext = { ...ctx, others: othersFiles("worker-2", { env, userSocket: socket }) };
+		expect(bashRefusal(`cat ${join(mine, "key")}`, c)).toContain("is your secret key");
+		expect(bashRefusal(`9p -a unix!${socket} write board/post`, c)).toContain("is the user's socket for the shell");
+		expect(bashRefusal(`9p -a 'unix!${socket}' rdwr board/post`, c)).toContain("is the user's socket");
+		expect(bashRefusal(`9p --addr=unix!${socket} read goal`, c)).toContain("is the user's socket");
+		expect(bashRefusal(`9p -a unix!${join(root, "srv", "swarm")} read board/log`, c)).toBeUndefined();
+		const others = othersFiles("coordinator", { env, userSocket: socket });
+		expect(othersRefusal(`9p -a unix!${socket} write board/post`, root, others, env)).toContain("is the user's socket");
+	});
+
+	it("refuse the coordinator's commands that name a member's files, in a shell script too", () => {
+		const sessions = join(runDir, "sessions");
+		const others = othersFiles("coordinator", { env, sessions: { root: sessions } });
+		expect(othersRefusal(`cat ${join(agents, "verifier", "SOUL.md")}`, root, others, env)).toContain(
+			"is @verifier's own",
+		);
+		expect(othersRefusal(`sh -c 'tail ${join(sessions, "worker-1", "s.jsonl")}'`, root, others, env)).toContain(
+			"is in the run's sessions",
+		);
+		expect(othersRefusal(`cat ${join(agents, "coordinator", "memory.md")}`, root, others, env)).toBeUndefined();
+		expect(othersRefusal("git log --oneline && cat src/app.py", root, others, env)).toBeUndefined();
 	});
 });

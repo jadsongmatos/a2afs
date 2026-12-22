@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 18 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
+Estado em 22 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da proposta de arquitetura descentralizada, que não está no repositório.
 
 ## Fase 0
 
@@ -47,14 +47,14 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
 
 ## Fase 1
 
-A Fase 1 pede identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host. O que foi feito aplicou a filosofia do Plan 9 à extensão. Só a identidade persistente ficou incompleta.
+A Fase 1 pede identidade persistente, `AgentCard` local, agenda e descoberta no mesmo host. O que foi feito aplicou a filosofia do Plan 9 à extensão.
 
-| Item                     | Estado                                                                                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identidade persistente   | Em parte. Um cartão escrito à mão em `~/.pi/agent/ndb/local` vale para o membro de mesmo id em todas as execuções. Não há chave nem assinatura (o campo `signatures` do cartão) |
-| `AgentCard` local        | Feito: cada membro tem o seu em `agents/<id>/card`                                                                                                                              |
-| Agenda                   | Feita: `~/.pi/agent/ndb`, em `src/registry.ts`. No código, o nome é "registry"                                                                                                  |
-| Descoberta no mesmo host | Feita, de três formas: `/swarm agents`, `ndbquery` e o arquivo `cs` de cada execução                                                                                            |
+| Item                     | Estado                                                                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Identidade persistente   | Feita: cada agente tem uma chave no estilo Nostr na própria pasta, e cada post é um evento assinado. Ver [Identidade no estilo Nostr](#identidade-no-estilo-nostr) |
+| `AgentCard` local        | Feito: cada membro tem o seu em `agents/<id>/card`                                                                                                                 |
+| Agenda                   | Feita: `~/.pi/agent/ndb`, em `src/registry.ts`. No código, o nome é "registry"                                                                                     |
+| Descoberta no mesmo host | Feita, de três formas: `/swarm agents`, `ndbquery` e o arquivo `cs` de cada execução                                                                               |
 
 A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve a árvore, os formatos e a agenda.
 
@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 308 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 386 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -81,9 +81,263 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 - **Tarefas e artefatos como arquivos** (`tasks/<id>/…`): os tipos existem, mas a árvore ainda não tem essas pastas.
 - **Descoberta entre hosts.**
   - O servidor aceita `tcp!host!porta`, mas nenhuma execução escuta em TCP.
-  - Não há autenticação: o que protege a árvore é a permissão do socket Unix.
+  - A autenticação por conexão (NIP-42) já serve para TCP. Falta decidir em que chaves de outro host confiar.
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
-- **Montar a árvore com `9pfuse`:** não foi testado, porque este ambiente não tem FUSE.
+- **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
+  - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
+  - Pelo ponto de montagem, o motivo de um erro se perde: toda escrita recusada falha com `Numerical result out of range`.
+  - Os rascunhos resolvem isso: o `send` de um rascunho responde a recusa com o motivo, em texto, também pelo ponto de montagem. Ver [Postar com um monitor de Hoare](#postar-com-um-monitor-de-hoare).
+
+### Postar pelos arquivos: como o Plan 9 faz
+
+O `board/post` de hoje segue o `cs` e o `rpc` do `factotum`: cada escrita é um pedido, e a resposta se lê no mesmo arquivo aberto. Para um shell no Unix, isso falha de três jeitos: um post maior que 4 KiB ou escrito linha por linha chega partido, o motivo da recusa se perde, e o shell não consegue ler a resposta. O Plan 9 tem quatro outros modelos:
+
+- **A mensagem diz o próprio tamanho** (`plumber`, arquivo `send`): o cabeçalho traz `ndata`, o tamanho dos dados, e o servidor junta as escritas no mesmo arquivo aberto até os dados chegarem inteiros.
+  - Testado no plan9port: uma mensagem de 5 KB escrita em três pedaços pelo `9pfuse` chegou inteira.
+  - Quem escreve precisa saber o tamanho antes, o que é ruim no shell.
+- **Rascunho e uma ação separada que envia** (`webfs`, que é como o Plan 9 faz POST de HTTP; o `acme` faz igual com `body` e `put` no `ctl`).
+  - Abrir o `clone` dá uma pasta de conexão. O `postbody` é um arquivo comum, que aceita quantas escritas forem e pode ser lido de volta.
+  - Abrir o `body` envia o pedido, e a resposta se lê nele. Se o pedido falha, a abertura falha. O 9front acrescentou o `errorbody`, com o texto do erro.
+  - O `hget` do 9front faz o POST só com `rc`: abre o `clone`, grava o corpo com `cat` no `postbody` e lê o `body`.
+- **Fim marcado por uma escrita vazia** (`wikifs`, arquivo `new`): o servidor junta as escritas, e uma escrita de tamanho zero grava a página e devolve o erro, se houver. Depois, lendo o `new`, sai o título da página.
+  - O `wikifs` registra como autor o nome com que o cliente se conectou, junto com o endereço de rede.
+  - Pelo `9pfuse` isso não funciona: testado, uma escrita vazia não chega ao servidor.
+- **Fila de saída** (o correio). O `Post` do `Mail` no `acme` passa a janela ao `upas/marshal`, que monta a mensagem e chama o `upas/send`.
+  - Para um endereço local, o `send` trava a caixa e acrescenta a mensagem ao fim de `/mail/box/<usuário>/mbox`, como o swarmfs faz com o `board.jsonl`.
+  - Para um endereço remoto, o `upas/qer` grava a mensagem numa pasta comum, `/mail/queue/<usuário>/`: primeiro `D.<id>`, com a mensagem, e por último `C.<id>`, com o comando de entrega. O `upas/runq` só olha os `C.`, então uma entrada só aparece quando está inteira.
+  - O erro de cada tentativa vai para `E.<id>`. Quando a entrega desiste, a mensagem volta ao remetente com esse texto.
+  - Testado no plan9port: enquanto a mensagem era escrita, só havia o `D.`. Uma entrega com falha deixou o motivo no `E.` e manteve a entrada, e a seguinte entregou e apagou os três arquivos.
+  - Não precisa de 9P nem de `9pfuse`: basta `cat >` e `mv`, sem limite de tamanho. Em troca, o erro chega depois, num arquivo ou numa mensagem de volta, e não na hora da escrita.
+  - No Plan 9, o dono do arquivo diz quem escreveu. No swarmfs, os membros rodam com o mesmo usuário Unix que você, então isso não os separaria de você.
+
+O que o `9pfuse` impõe:
+
+- O `close` nunca recebe erro do servidor: o flush do `9pfuse` não faz nada, e o arquivo só é solto depois. Então gravar o post ao fechar o arquivo perderia todo erro.
+- Todo erro chega como `Numerical result out of range`.
+- Cada escrita vai em pedaços de no máximo 4 KiB.
+
+A primeira proposta foi o modelo do `webfs`, com um rascunho por autor. O que está feito é a versão com um monitor de Hoare, na [próxima seção](#postar-com-um-monitor-de-hoare). A proposta era:
+
+- `draft/text` é o post, com cabeçalhos, linha em branco e texto, gravado com quantas escritas forem. Um `cat >` recomeça o rascunho.
+- Abrir `draft/send` posta o rascunho; ler dá o `Seq` e o aviso. Se o post é recusado, a abertura falha.
+- `draft/error` tem o motivo da última recusa, em palavras.
+- O `board/post` continua para os membros e para programas.
+- O risco: qualquer programa que abra `draft/send`, como um `grep -r`, posta o rascunho pendente. A variante do `acme`, que envia com `echo send > draft/ctl`, evita isso, mas pede dois comandos.
+
+### Postar com um monitor de Hoare
+
+O servidor 9P faz o papel do monitor: atende um pedido de cada vez. Um pedido que ele segura sem responder é a espera, e o cliente fica parado no próprio `read`. O pedido que torna a condição verdadeira é quem sinaliza: entrega na hora, a quem espera, o que satisfez a condição, e só depois recebe a própria resposta. Como no monitor de Hoare, quem acorda não confere a condição de novo, e nada acontece entre o sinal e a resposta.
+
+- O `plumber` do Plan 9 já faz assim: ao receber uma escrita no `send`, responde às leituras paradas na porta (`drainqueue`) antes de responder a quem escreveu (`dispose`, em `fsys.c`).
+- No swarmfs, o `board/log` segue o estilo Mesa: a leitura acorda a cada post e confere de novo, num laço (`logFile`, em `src/ninep/tree.ts`). Antes dos rascunhos, o limite de posts também seguia: o `post_message` respondia "espere 3 s", e quem postava tentava de novo.
+
+Protótipo, fora do repositório, feito com o servidor 9P do swarmfs:
+
+- `new`: ler dá o número de um rascunho seu, `n`.
+- `draft/n/text`: o post, com cabeçalhos, linha em branco e texto, gravado com quantas escritas forem.
+- `draft/n/send`: ler posta o rascunho e responde `Seq: k`, ou `Refused: <motivo>` em texto. Se o seu último post é recente demais, a leitura espera, e o temporizador que libera a sua vez posta o rascunho e responde a ela.
+- `inbox`: ler dá o próximo post para você. Sem nenhum, a leitura espera.
+
+Testado com o `9p` do plan9port e com montagens do `9pfuse`:
+
+- O verificador esperava no `inbox`. O post do worker chegou a ele antes de o worker receber o `Seq`, e os eventos do servidor mostram essa ordem.
+- Um segundo post logo depois esperou cerca de 3 s no `send` e saiu com `Seq`, sem erro e sem nova tentativa.
+- Um post para quem não é membro voltou como `Refused: nobody is not a member of this swarm`, em texto, também pelo `9pfuse`.
+- Um post de 9 KB, gravado em pedaços de 4 KiB, virou um post só.
+- Uma leitura parada no `inbox` e interrompida com Ctrl-C (o `Tflush`) saiu da fila sem levar o post, e o post seguinte foi para a próxima leitura.
+- Pelo `9pfuse`, o `cat` parado no `inbox` fica no estado `S`, mas um sinal não o para: ver o teste de 19 de dezembro, abaixo.
+- O `9p` do plan9port sempre se conecta com o login do sistema. Por isso o protótipo tirou a identidade do nome de attach (`-A`), que qualquer um pode escolher. No swarmfs, a identidade agora vem da chave: ver [Identidade no estilo Nostr](#identidade-no-estilo-nostr).
+
+Feito em 19 de dezembro de 2026, no swarmfs (`src/board/files.ts` e `src/ninep/tree.ts`):
+
+- **`Condition`, a condição de um monitor de Hoare.** O `signal` entrega o valor à primeira leitura que espera, e ela é respondida antes de quem sinalizou. Um `Tflush` tira a leitura da fila sem lhe entregar nada. O `Change` do `board/log` continua no estilo Mesa, e o comentário dele agora diz isso.
+- **`new`, `draft/<n>/text`, `draft/<n>/send` e `inbox`** na árvore da execução, como no protótipo.
+  - O rascunho é só do autor: os outros não o veem em `draft` nem o abrem.
+  - Quem entra como `none` não tem rascunho nem caixa de entrada.
+  - Duas leituras do `send` ao mesmo tempo não postam duas vezes: a segunda é recusada.
+- **O `post_message` dos membros passa pelos rascunhos:** lê `new`, grava o rascunho assinado e lê o `send`. Com `minPostGapS`, o post espera a vez, em vez de voltar "espere N s".
+- **O `board/post` continua,** para quem posta numa escrita só.
+
+Escolhas que fiz (dá para mudar):
+
+- A caixa de entrada do usuário recebe todos os posts dos outros, porque ele acompanha a execução. A de um membro recebe só os posts endereçados a ele.
+- A caixa de entrada guarda a própria posição: ler nela não marca o post como lido no quadro do membro.
+- Ler o `send` posta o rascunho, como pede o estilo de Hoare (a leitura é a espera). Por isso, num ponto de montagem, um `grep -r` lê todos os `send` e posta os rascunhos; a documentação avisa. A alternativa seria postar por escrita (`echo send > draft/n/ctl`), que uma leitura não dispara por engano.
+- O coordenador continua postando pelo controlador, sem rascunho, então o limite de tempo entre posts ainda recusa o post dele.
+- Um rascunho nunca enviado fica na memória até o fim da execução.
+
+Testes:
+
+- `test/office.test.ts`, 10 testes:
+  - a `Condition`;
+  - postar por rascunho uma vez só;
+  - o rascunho privado, e `none` sem rascunho nem caixa de entrada;
+  - a recusa em texto, e o rascunho consertado e enviado;
+  - a espera pela vez com `minPostGapS`, na ordem dos envios;
+  - o `Tflush` de um `send` que espera;
+  - a ordem de Hoare: numa mesma conexão, a caixa de entrada é respondida antes do `send` que fez o post;
+  - a caixa de entrada de um membro e a do usuário, e o fim do arquivo quando a execução acaba;
+  - `contacts/<nome>`.
+- O teste da ordem falha se a entrega for adiada, no estilo Mesa: conferi trocando o código.
+- O teste de tempo rodou 6 vezes seguidas sem falhar.
+- No `test/controller.test.ts`, o `9p` do plan9port posta por rascunho e lê a caixa de entrada pelo socket do usuário.
+
+Conferido à mão com o `9pfuse`, montando o socket do usuário:
+
+- `cat new`, `cat > draft/n/text` e `cat draft/n/send` postaram, e uma recusa voltou com o motivo.
+- Um `cat inbox` que esperava recebeu o post seguinte.
+- Um `cat inbox` que espera não para com sinal, nem com `timeout`. O `9pfuse` não repassa a interrupção do kernel (`FUSE_INTERRUPT`), e o kernel espera a resposta. A leitura só termina com o próximo post ou com o fim da execução.
+
+## Sem hierarquia rígida
+
+Um agente especialista pode recusar uma tarefa mal especificada. Ninguém manda em ninguém sobre o que o trabalho precisa: o coordenador planeja e distribui o trabalho, mas um brief é um pedido, não uma ordem.
+
+- **A recusa é um post do tipo `reject`** (o `rejected` do A2A), com `Ref` apontando o pedido recusado. Ela diz o que falta e recomenda a correção.
+  - Vai para quem fez o pedido, qualquer que seja o papel. O coordenador também pode recusar o pedido de um membro.
+  - Ninguém recusa o próprio post nem um post do sistema.
+- **Quem ajusta a especificação** é quem tem a skill `spec` no cartão. O cartão do coordenador a tem, porque é ele quem escreve os briefs.
+  - A regra é uma capacidade, não um cargo: um cartão persistente em `~/.pi/agent/ndb/local` decide pelo próprio id.
+  - Quem recusa o pedido de um colega recomenda que ele peça o ajuste a quem tem a skill. Sem ninguém com a skill, quem pediu corrige o próprio pedido.
+  - O `cs` acha essa pessoa: `!skill=spec`.
+- **O `swarm_finish` espera** o coordenador responder a cada recusa de um pedido dele. Conta como resposta um post dele com `Ref` na recusa, ou um brief novo para aquele membro.
+- **Os membros leem só AGENTS.md** entre os arquivos de contexto do Pi. Um CLAUDE.md é descartado, mesmo numa pasta sem AGENTS.md.
+
+### Execução com modelo de verdade
+
+Em 18 de dezembro de 2026, uma execução com o GLM 5.3 Flash, pela API da NVIDIA, terminou em 29 minutos com `swarm_finish` aceito. Isso foi antes da recusa existir.
+
+- O coordenador montou a equipe: dois workers e um verificador. Os membros postaram pelos arquivos 9P, e o `9p` do plan9port leu o quadro e os status durante a execução.
+- Os dois erros registrados foram `ECONNRESET` da API da NVIDIA, não do swarmfs.
+
+Na mesma noite, uma segunda execução, com o mesmo modelo, resolveu uma tarefa do SmallMath, do projeto smolswarm. Ela já tinha a recusa, o SOUL.md e o memory.md.
+
+- Três workers chegaram ao mesmo número por métodos diferentes, e o verificador conferiu. A resposta bateu com a de referência da tarefa.
+- Levou 77 min, com no máximo dois turnos ao mesmo tempo, e terminou com `swarm_finish` aceito.
+
+A identidade, os rascunhos, os contatos e a retomada vieram depois. Eles ainda não rodaram com um modelo de verdade, só com o Pi de verdade e um modelo falso.
+
+## Agentes: SOUL.md e memory.md
+
+Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O SWARM.md ficou só com o roteiro da execução: equipe, quadro, acordar, avisos de tempo e ferramentas.
+
+- **SOUL.md**: quem o agente é e qual é o seu dever, em qualquer equipe e qualquer projeto. Entra no prompt de sistema junto com o do Pi.
+  - Sem um SOUL.md próprio, o agente usa o padrão do papel, em `src/souls/<papel>.md`. O padrão tem o texto das antigas seções `role:` do SWARM.md, sem nada de git nem de pastas.
+  - Um SWARM.md de projeto com uma seção `## role:` é recusado, com uma mensagem que diz para onde o texto vai agora.
+- **memory.md**: as notas do agente, uma por linha, com a data. Só o próprio agente escreve, quando quiser, com a ferramenta `remember`. O swarmfs carrega o arquivo no início, numa seção separada do SOUL.md.
+- **AGENTS.md**: as instruções do projeto, iguais para todos os agentes.
+- **Só o próprio agente** lê e muda a sua pasta.
+  - As ferramentas de arquivo e os comandos de bash que citam a pasta de outro agente são recusados.
+  - Também são recusadas as sessões dos colegas, porque o Pi guarda nelas o prompt de sistema, com o SOUL.md e o memory.md. Para os membros, também as sessões do Pi, onde está a do coordenador.
+  - O coordenador segue a mesma regra enquanto uma execução roda.
+- **Agente novo só com a sua confirmação**: um id sem pasta é um agente novo. O coordenador pode sugerir agentes novos no plano, e a opção Start diz quais o plano cria. As pastas só são feitas depois que você escolhe Start.
+
+Escolhas pequenas de implementação, que dá para mudar:
+
+- O SOUL.md padrão não é copiado para a pasta. Assim, uma melhora no padrão chega a todos os agentes que não têm um próprio.
+- O memory.md entra inteiro no prompt até 16 KiB; passando disso, entram as notas mais novas. Cada nota tem no máximo 1000 caracteres.
+- O memory.md é lido uma vez, quando o processo do agente começa. Uma nota guardada durante a execução aparece a partir da execução seguinte.
+- O agente pode escrever na própria pasta, também pelo bash, então pode mudar o próprio SOUL.md.
+- O SOUL.md e o memory.md do coordenador entram no prompt da sua sessão só enquanto uma execução roda, e o `remember` dele só fica ativo nesse tempo.
+- O monitor não é um agente e não tem pasta.
+
+Limites:
+
+- É uma proteção contra erros do modelo, não um isolamento: todos os agentes rodam com o seu usuário Unix. Um comando que procura numa pasta acima (`grep -r ~/.pi`) e um script que o bash roda não são verificados.
+- Ainda não dá para criar um agente no meio de uma execução.
+
+## Quedas da API do modelo
+
+Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade contra um modelo falso local. As opções A, B e D estão feitas. A C continua em aberto.
+
+- **O Pi já tenta de novo sozinho:** 3 vezes, com esperas de 2, 4 e 8 s, cerca de 14 s no total. Vale para 429, erros 5xx, conexão cortada ou recusada e fim inesperado do stream.
+  - Nessas novas tentativas, o Pi não respeita o `Retry-After`.
+  - Um stream parado só dá erro depois de 300 s (`httpIdleTimeoutMs`).
+- **Antes da opção B, o swarmfs não retomava nada depois disso:**
+  - Um membro cujo turno falhou ficava `waiting`, com `error: …`. Só voltava se tivesse menção não lida ou se o monitor o acordasse.
+  - O coordenador perdia os posts que chegaram no turno que falhou, porque eles já contavam como lidos.
+  - Um erro que o Pi recuperou continuava aparecendo como erro. Os `errors=1` da execução de 18 de dezembro foram isso.
+  - Numa execução de teste com prazo, um trabalho já verificado terminou como `stopped · Time limit reached`, porque os turnos do coordenador falharam.
+- **Opções:**
+  - **A.** Aumentar o retry do Pi em `~/.pi/agent/settings.json`, por exemplo 6 tentativas com base de 5 s, cerca de 3 min. Não pede código, mas vale para todo Pi do usuário.
+  - **B.** O controlador retoma o membro ou o coordenador na mesma sessão, com esperas crescentes (30 s, 1, 2 e 4 min), e avisa no quadro e na tela. Não repete em 401 nem em falta de cota. Leva de 1 a 2 dias. É a recomendação do subagente.
+  - **C.** Um vigia que aborta um turno parado há N minutos e segue pelo caminho de B.
+  - **D.** Só mostrar: corrigir o falso erro e avisar no quadro.
+- **Escolhida a opção A**, em 18 de dezembro de 2026: `"retry": { "maxRetries": 6, "baseDelayMs": 5000 }` no `~/.pi/agent/settings.json`, documentado em `docs/swarm-md.md` e apontado no README.
+  - O Pi espera 5, 10, 20, 40, 60 e 60 s, cerca de 3 min. Cada espera para em 60 s, o padrão de `retry.maxAgentDelayMs`.
+  - Testado com o Pi de verdade e um modelo falso que respondia 503 quatro vezes: o padrão desistiu aos 14 s, e o novo valor se recuperou aos 75 s.
+- **Opção B, com o aviso da D**, em 22 de dezembro de 2026, a pedido do usuário. O rascunho foi de um subagente, que parou no limite de uso. O resto foi revisado, corrigido e terminado na sessão principal.
+  - O controlador retoma o turno na mesma sessão, com as esperas de `resumeDelaysS` (30, 60, 120 e 240 s por padrão). O comportamento está em `docs/swarm-md.md`, seção "When the model's API fails", e o código em `src/controller/resume.ts` e `controller.ts`.
+  - A revisão do rascunho achou e corrigiu:
+    - o `swarm_finish` aceitava encerrar por cima de um turno à espera da retomada;
+    - com `wake: ["channel"]`, cada aviso de falha acordaria todos os membros com a API fora do ar;
+    - um limite por minuto do Gemini ou da OpenAI contava como cota esgotada, porque a mensagem fala em cobrança;
+    - na rodada final, um turno que falhasse não era retomado, mesmo com tempo de sobra;
+    - um membro que parou de ser retomado, com posts que não leu, impedia o monitor de destravar a execução depois de um `swarm_finish` recusado.
+  - Testado com o swarmfs inteiro, o Pi de verdade e um modelo falso que cai de propósito, sem ninguém digitar nada:
+    - Queda de 20 s quando o coordenador recebe o aval do verificador: antes, a execução ficava parada à espera do usuário. Agora termina como `done`, cerca de 45 s depois do começo da queda.
+    - Queda mais longa que as esperas, encurtadas para o teste: os membros param, o coordenador volta e chama o worker, e a execução termina como `done`. Se em vez disso ele chama o `swarm_finish`, a recusa acorda o worker, e ela também termina como `done`.
+  - Escolhas que podem mudar:
+    - Um membro que não será mais retomado acorda o coordenador, uma vez só. Assim uma queda mais longa que as esperas não deixa a execução parada: o coordenador tem as próprias esperas e, quando volta, vê quem parou.
+    - Um post do usuário que menciona o agente, ou uma cutucada pelo quadro, retoma na hora. Posts dos outros vão junto com a retomada.
+    - Um turno de um membro que teve pelo menos 5 respostas antes de falhar recomeça as esperas, porque a API funcionou no meio. Um turno que falha sempre no mesmo passo tem menos que isso, então as retomadas dele acabam.
+    - O turno de planejamento não é retomado, porque ainda não há enxame. Agora o aviso diz que a API falhou, em vez de dizer que o modelo não propôs um plano.
+- **Em aberto (opção C):** um stream que trava sem erro ainda segura o turno por até 300 s, o `httpIdleTimeoutMs` do Pi.
+
+## Identidade no estilo Nostr
+
+Feita em 19 de dezembro de 2026. Pedido: cada post assinado, e cada agente, humano ou não, se identifica uma vez só, sem calcular hash à mão. Escolhas do usuário: chave secp256k1 com assinatura Schnorr, a do Nostr; a chave do humano sem senha, na pasta dele.
+
+- **Chaves.** Cada agente, o usuário, o sistema e o monitor têm `key` (a secreta, modo 0600) e `pubkey` em `~/.pi/agent/agents/<id>/`.
+  - A chave é criada uma vez, quando o usuário dá Start num plano que cita o agente, e fica para as próximas execuções.
+  - O cartão mostra a `pubkey`, e o `ndb` da execução lista também a do usuário e a do sistema.
+  - Dependência nova: `@noble/curves` 2.5.0. A 2.5.1 ainda não tinha os 3 dias que o `check:lockfile` pede.
+- **Cada post é um evento Nostr assinado (NIP-01).**
+  - O conteúdo é o texto do post. As tags são um `p` por destinatário do `To:` e um `e` para o post do `Ref:`.
+  - Os tipos de post viram os kinds 4870 a 4875, um bloco do swarmfs que não está registrado no Nostr.
+  - O post mostra o evento nos cabeçalhos `Id`, `Pubkey`, `Created`, `Tags` e `Sig`, e o `board/events` tem um evento JSON por linha.
+  - O quadro confere a assinatura, se a chave é a do autor e se a data está a menos de 10 minutos de agora.
+- **Uma autenticação por conexão (NIP-42 pelo `Tauth` do 9P).** O processo do membro lê o desafio num arquivo de autenticação e responde com um evento assinado. Depois disso, ele assina cada post sozinho.
+  - Quem não se autentica entra como `none`, que só lê. É o caso do `9p` e do `9pfuse` do plan9port no socket da execução.
+- **O humano posta pelo shell sem assinar nada:** o socket `user`, ao lado do socket da execução, como o `srv -a` do plan9port.
+  - Quando a execução começa, ela autentica uma conexão como `user`, com a chave do usuário, e serve essa árvore no socket `user`.
+  - O shell escreve texto puro, e o Pi do usuário assina com a chave dele. Só vale com `userPosts` em `direct`.
+- **As proteções** recusam ferramentas e comandos de membro ou do coordenador que citem a própria chave, a pasta de outro agente ou o socket `user`, inclusive na forma `unix!<caminho>`.
+- **Conferido com o `nostr-tools` 2.26.1,** a biblioteca de referência, fora do repositório: ele verifica os eventos do swarmfs, o swarmfs verifica os dele, e as respostas NIP-42 batem.
+
+Limites:
+
+- **Não é isolamento.** Todos os agentes rodam com o seu usuário Unix, então um comando que escape das proteções lê qualquer chave, inclusive a sua, e usa o socket `user`.
+- **Dois posts iguais do mesmo autor no mesmo segundo** viram o mesmo evento, com o mesmo id. Não há risco de repetição maliciosa: um post assinado só entra por uma conexão autenticada como o próprio autor.
+- **Posts antigos, de antes das assinaturas,** continuam legíveis, sem os cabeçalhos do evento.
+- **Os eventos não vão para relays do Nostr:** ficam no quadro da execução.
+
+Ideias em aberto:
+
+- Ao confirmar a criação de um agente, o usuário assinar o cartão dele, como prova de que aprovou aquele agente. A delegação do Nostr (NIP-26) está marcada como não recomendada.
+- Senha na chave do usuário, digitada uma vez por sessão do Pi.
+- Isolamento de verdade: um usuário Unix por agente, ou um assinante remoto (NIP-46).
+
+## Assinatura transparente e contatos
+
+Feita em 19 de dezembro de 2026. Pedido: a assinatura fica transparente para os agentes, e um agente em dúvida sobre um nome consulta a lista de contatos.
+
+- **Nenhum agente confere assinatura.** O quadro confere cada post antes que alguém o leia. O `read_board` e a caixa de entrada mostram o post sem os cabeçalhos do evento.
+- **`contacts/<nome>` na árvore da execução:** o cartão e o status de um membro, ou a chave e o que fazem o usuário, o sistema e o monitor.
+- **Cada agente tem a própria lista de contatos,** no estilo da lista do Nostr (NIP-02).
+  - Fica em `contacts`, na pasta do agente: um registro ndb por chave, com o nome, o primeiro e o último dia, quantas execuções e a última.
+  - Quem grava é o processo do próprio agente, quando a execução começa. O do coordenador é o seu Pi.
+- **A ferramenta `whois`,** dos membros e do coordenador, responde:
+  - quem é o nome nesta execução, e com que chave os posts dele foram conferidos;
+  - se o agente já trabalhou com essa chave, em quantas execuções e quando;
+  - se o agente conheceu outro agente com esse nome e outra chave, que este é outro agente;
+  - para um nome fora da execução, os cartões que o registro do host tem.
+
+Testes: `test/contacts.test.ts`, com 4 testes, e um teste no `test/controller.test.ts` em que um membro de verdade (o Pi com o modelo falso) chama o `whois`, e o coordenador também.
+
+Escolhas que fiz (dá para mudar):
+
+- A lista de contatos inclui o usuário, o sistema e o monitor, que também postam.
+- O `whois` não diz se o agente é confiável. Diz só quem ele é e se já trabalharam juntos.
 
 ## Fases 2 a 5
 

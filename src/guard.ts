@@ -31,6 +31,10 @@ export interface GuardContext {
 	env?: NodeJS.ProcessEnv;
 	/** Whether `name` is a local branch (refs/heads/<name>). Defaults to asking git in `cwd`. */
 	isBranch?: (name: string) => boolean;
+	/** The member's own folder (home.ts), where it may also write: its SOUL.md and memory.md. */
+	home?: string;
+	/** Why a path is another agent's alone (home.ts othersFiles); no command may name one. */
+	others?: (abs: string) => string | undefined;
 }
 
 /**
@@ -301,6 +305,67 @@ const CHANGES_LAST = new Set(["cp", "ln", "install", "rsync"]);
 /** Git's own variables that say which repository and checkout it works on. */
 const GIT_PIN = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY)$/;
 
+/**
+ * The paths a word may name: itself, the value of an option written `--name=value`, and the socket
+ * of a 9P dial string written `unix!<path>` (plan9port's 9p -a).
+ */
+const named = (w: Word): Word[] => {
+	const eq = w.text.indexOf("=");
+	const words = w.text.startsWith("-") && eq > 0 ? [w, { ...w, text: w.text.slice(eq + 1) }] : [w];
+	for (const x of [...words]) {
+		const dial = /^unix!(.+)$/.exec(x.text);
+		if (dial) words.push({ ...x, text: dial[1]! });
+	}
+	return words;
+};
+
+/** Why one of `words` names another agent's private files, by `others`. */
+function othersIn(
+	words: Word[],
+	pathOf: (w: Word) => string | undefined,
+	others: (abs: string) => string | undefined,
+): string | undefined {
+	for (const w of words.flatMap(named)) {
+		const abs = pathOf(w);
+		const why = abs === undefined ? undefined : others(abs);
+		if (why) return `Refused: ${why}`;
+	}
+	return undefined;
+}
+
+/**
+ * For a session that is not a member's, such as the coordinator's: why a bash command names
+ * another agent's private files (home.ts othersFiles), or undefined. Like bashRefusal, it reads the
+ * command's words: a script or program it runs is not checked.
+ */
+export function othersRefusal(
+	command: string,
+	cwd: string,
+	others: (abs: string) => string | undefined,
+	env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+	const home = env.HOME ?? homedir();
+	const vars = { HOME: home, TMPDIR: env.TMPDIR, TMP: env.TMP, TEMP: env.TEMP, PWD: cwd };
+	const pathOf = (w: Word): string | undefined => {
+		if (w.dynamic) return undefined;
+		let p = w.text;
+		if (p === "~") p = home;
+		else if (p.startsWith("~/")) p = home + p.slice(1);
+		else if (p.startsWith("~")) return undefined;
+		return resolve(cwd, p);
+	};
+	for (const s of parseBash(command, vars)) {
+		const why = othersIn([...s.words, ...s.writes], pathOf, others);
+		if (why) return why;
+		const name = s.words[0]?.text.replace(/^.*\//, "");
+		const k = s.words.findIndex((a) => a.text === "-c" || /^-\w*c$/.test(a.text));
+		const script = name && SHELLS.has(name) && k > 0 ? s.words[k + 1]?.text : undefined;
+		const inner = script === undefined ? undefined : othersRefusal(script, cwd, others, env);
+		if (inner) return inner;
+	}
+	return undefined;
+}
+
 const operands = (words: Word[]) => {
 	const out: Word[] = [];
 	let opts = true;
@@ -326,7 +391,9 @@ const operands = (words: Word[]) => {
 export function bashRefusal(command: string, ctx: GuardContext): string | undefined {
 	const env = ctx.env ?? process.env;
 	const home = env.HOME ?? homedir();
-	const roots = [ctx.cwd, ...(ctx.scratch ? [ctx.scratch] : [])].map((r) => landsAt(r) ?? r);
+	const roots = [ctx.cwd, ...(ctx.scratch ? [ctx.scratch] : []), ...(ctx.home ? [ctx.home] : [])].map(
+		(r) => landsAt(r) ?? r,
+	);
 	const where = ctx.scratch
 		? `your workspace (${ctx.cwd}) or your scratch folder ($TMPDIR, ${ctx.scratch})`
 		: `your workspace (${ctx.cwd})`;
@@ -414,6 +481,10 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 	};
 
 	const checkSimple = (s: Simple): string | undefined => {
+		if (ctx.others) {
+			const why = othersIn([...s.words, ...s.writes], pathOf, ctx.others);
+			if (why) return why;
+		}
 		for (const w of s.writes) {
 			const why = writeRefusal(w, "writing to");
 			if (why) return why;

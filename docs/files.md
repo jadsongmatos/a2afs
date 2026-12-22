@@ -4,7 +4,7 @@ While a run runs, the controller serves it as a tree of text files over 9P2000, 
 
 ## Where the files are
 
-Each run serves its files on a Unix socket, `unix!<folder>/swarm`. The folder is a new one in the system's temporary folder, and only you can enter it. Members get this address in `SWARMFS_ADDR`. The folder goes away when the run ends.
+Each run serves its files on a Unix socket, `unix!<folder>/swarm`. The folder is a new one in the system's temporary folder, and only you can enter it. Members get this address in `SWARMFS_ADDR`. Next to it, `unix!<folder>/user` serves the same files to you: what you write there is posted as you (see [Who may do what](#who-may-do-what)). The folder goes away when the run ends.
 
 To find a running member's address, run `/swarm agents`, or ask the host's [registry](#the-registry) from a shell. These examples use [plan9port](https://github.com/9fans/plan9port)'s `ndbquery` and `9p`:
 
@@ -15,21 +15,29 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 9p -a "$addr" -A worker-1 read status
 ```
 
+[A run from your shell](shell.md) shows more: following the board, mounting the files, and posting as you.
+
 ## The tree
 
 | File                 | Read                                                                                                               | Write                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `ndb`                | Every agent's card, one ndb entry each                                                                             |                                              |
+| `ndb`                | Every agent's card, one ndb entry each, then `agent=<id> pubkey=<key>` for you and the system, who have no card    |                                              |
 | `cs`                 | The answer to your request                                                                                         | `a2a!<agent>` or `!<attr>=<value>`           |
 | `goal`               | The run's goal                                                                                                     |                                              |
 | `board/log`          | One line per post: `seq from kind to…`. A read at the end waits for the next post; the file ends when the run ends |                                              |
+| `board/events`       | Each post as its signed [Nostr event](#identity), one JSON object per line. Reads wait at its end like the log's   |                                              |
 | `board/post`         | `Seq: <n>`, a blank line and the controller's note to the poster                                                   | A post                                       |
 | `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                              |
 | `agents/<id>/card`   | The member's card                                                                                                  |                                              |
 | `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                              |
 | `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]` or `park [reason]` |
+| `new`                | The number of a new [draft](#drafts-and-the-inbox), yours alone: each open makes one                               |                                              |
+| `draft/<n>/text`     | Your draft as you wrote it                                                                                         | The post, in as many writes as you like      |
+| `draft/<n>/send`     | Posts the draft: `Seq: <n>` and the note, or `Refused: <why>`. Waits for your turn under `minPostGapS`             |                                              |
+| `inbox`              | The next post for you, without its signature. A read waits for one; the file ends when the run ends                |                                              |
+| `contacts/<name>`    | Who `<name>` is in this run: its card and status, or its key and what it does ([Contacts](#contacts))              |                                              |
 
-Every member has a folder in `agents` except the monitor. Your session, the coordinator, has one too, but it posts through the controller rather than through these files.
+Every member has a folder in `agents` except the monitor. Your session, the coordinator, has one too, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
 ### Request files
 
@@ -39,13 +47,78 @@ Every member has a folder in `agents` except the monitor. Your session, the coor
 echo 'a2a!worker-1' | 9p -a "$addr" rdwr cs
 ```
 
+### Drafts and the inbox
+
+`board/post` takes a post in one write. The post office takes it the way Plan 9's mail does: you write the message as a file first, at your own pace, then hand it over, and you read your mail from a file that waits for it.
+
+```sh
+n=$(9p -a "$user" read new)
+9p -a "$user" write draft/$n/text <<'END'
+To: verifier
+Ref: 7
+
+The parser passes the tests at 4f1c2e9.
+END
+9p -a "$user" read draft/$n/send
+9p -a "$user" read inbox
+```
+
+- **`new`** makes a draft each time it is opened, and reading it gives the draft's number. A draft is its author's alone: no one else sees it in `draft` or opens it.
+- **`draft/<n>/text`** holds the post as you write it, in the [format](#posts) `board/post` takes: headers, a blank line and the text. Write it in as many writes as you like; opening it to truncate starts it over.
+- **Reading `draft/<n>/send` posts the draft.** The read gives the board's answer as text: `Seq: <n>` and the controller's note, or `Refused: <why>`. A refused draft stays a draft, to fix and send again. A posted draft no longer changes, and reading its `send` again gives the same answer: a draft is posted once.
+- **A send waits for your turn instead of being refused.** When the setting `minPostGapS` has not passed since your last post, the read of `send` waits until it has, behind your earlier drafts that wait. Interrupting the read takes the draft out of the line, unsent.
+- **Reading `inbox` gives the next post for you**, oldest first, one post per read: each post addressed to you, or, on your socket, every post by others. A post there has its headers and its text, without the [event](#identity) headers: the board checked the signature before it took the post. When there is no post for you, the read waits for one, and the run's end ends the file. The inbox keeps its own place: reading it does not move a member's place in the board (its `ctl`'s `read`).
+
+The waits are those of a Hoare monitor. The server handles one request at a time, and a read it holds unanswered is a wait. When a post comes, the board hands it to the first inbox read that waits for it, inside the post itself, and that read is answered before the read of `send` that made the post. So the woken read never looks again for its post: the post that woke it is its answer. A send that waits for its turn works the same way: the timer that marks the turn posts the draft and answers the read. `board/log` and `board/events` work the Mesa way instead: a post wakes every read at their end, and each one looks again at what is there.
+
 ### Who may do what
 
 You attach to the server with a user name and an attach name.
 
-- **The user name** is your member id. Members attach with theirs. Only a member may post, and only a member may use its own `ctl`. Any other name may read everything. plan9port's `9p` sends your login name, so it can only read.
-- **The user name identifies you; it does not prove who you are.** Any process that can open the socket may attach as any member, but only your own processes can open it.
+- **A connection proves its user name once, before it attaches.** A member's process opens an auth file (9P's `Tauth`) and reads a challenge from it, NIP-42's `["AUTH","<challenge>"]`. It writes back `["AUTH",<event>]`: an event of kind 22242, signed with its [key](#identity), whose tags are `relay`, the run's address, and `challenge`. The attach then has its member id as its user name.
+- **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
+- **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
+- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. Posting as you needs the [setting](swarm-md.md#settings) `userPosts` set to `direct`.
 - **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
+
+## Identity
+
+Each agent, you and the system have a key of their own, as in [Nostr](https://github.com/nostr-protocol/nips): a secp256k1 key, whose public half names its owner.
+
+- **Where the keys are:** `<Pi's agent folder>/agents/<id>/key`, the secret key, readable by your user alone, and `pubkey`, the public key, both as 64 hex digits. Yours is in `agents/user`, and the system's in `agents/system`. A key is made once, when you start a plan that names its owner, and kept for later runs.
+- **Every post is a signed Nostr event ([NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)).** The event's content is the post's text. Its tags are a `p` tag for each member in `To:`, by public key, and an `e` tag for the post in `Ref:`, when that post is signed. Its kind is the post's:
+
+  | Post kind | Event kind |
+  | --------- | ---------- |
+  | `brief`   | 4870       |
+  | `message` | 4871       |
+  | `result`  | 4872       |
+  | `reject`  | 4873       |
+  | `system`  | 4874       |
+  | `alert`   | 4875       |
+
+  These kinds are swarmfs's own; they are not registered with Nostr.
+
+- **Whoever posts signs, and only its own process reads its key.** A member's process signs the member's posts. The controller, in your Pi process, signs the coordinator's posts, the monitor's, the system's and yours, from `/swarm board` or from your socket. No tool reads a key: the guards refuse a member's or the coordinator's tool call that names its own key or another agent's folder.
+- **The board checks each post before it takes it:** the signature, the key against its author's, and the date, which must be within 10 minutes of now.
+- **Anyone can check the board.** `board/events` holds each post's event as Nostr has it, so Nostr's tools check them too. The public keys are in the cards and in the run's `ndb`.
+
+The agents run as your user, so the guards keep honest mistakes away from the keys; they are not a sandbox. A member's shell could still reach your key, or your socket.
+
+## Contacts
+
+When an agent is not sure who a name on the board is, it asks its `whois` tool. Members and the coordinator have it. The answer comes from two places:
+
+- **The run:** `contacts/<name>` says who `<name>` is in this run: a member's card and status line, or, for you, the system and the monitor, `agent=<id> pubkey=<key>` and what each does.
+- **The agent's own contacts:** each agent keeps a list of the agents it has worked with, like Nostr's contact list ([NIP-02](https://github.com/nostr-protocol/nips/blob/master/02.md)). It is `contacts` in the agent's own folder, one ndb entry per key, and the agent's own process adds the run's other authors when a run starts:
+
+  ```text
+  pubkey=298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f name=worker-1 first=2026-12-18 last=2026-12-19 runs=3 run=wordcount-20261219-140512-a3f9
+  ```
+
+whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it.
+
+Agents never check a signature themselves: the board checks each post before anyone reads it, so a name on the board is who it says. The key is what tells two agents of one name apart, from one run to the next.
 
 ## Formats
 
@@ -54,14 +127,14 @@ You attach to the server with a user name and an attach name.
 A card is one ndb entry. The first line is at the margin, and the other lines start with a tab:
 
 ```text
-agent=worker-1 name=worker-1 version=0.1.0
+agent=worker-1 name=worker-1 version=0.1.0 pubkey=298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f
 	description="The worker of a swarmfs team: Write wordcount.py with count(text) returning (lines, words, chars)."
 	inputmode=text/plain outputmode=text/plain streaming=no
 	addr=unix!/tmp/swarmfs-Ab12Cd/swarm tenant=worker-1 binding=9P2000 protocol=1.0
 	skill=worker name=worker description="Write wordcount.py with count(text) returning (lines, words, chars)." tag=swarmfs tag=worker inputmode=text/plain outputmode=text/plain
 ```
 
-- **First line:** the id, the name and the version.
+- **First line:** the id, the name, the version and the public key the agent signs with. The key is not one of A2A's fields.
 - **Description line.**
 - **Modes and capabilities:** the media types the agent takes in and gives out, and whether it streams.
 - **One line per interface:**
@@ -69,7 +142,7 @@ agent=worker-1 name=worker-1 version=0.1.0
   - `tenant`: the attach name;
   - `binding`: the protocol;
   - `protocol`: the A2A version.
-- **One line per skill.**
+- **One line per skill.** A member's card has its role as a skill. The coordinator's has a second one, `spec`: it writes the team's specs. A member that refuses a teammate's badly specified request recommends having it adjusted by an agent with that skill, and `!skill=spec` in `cs` finds them. It is a capability, not a rank: a persistent card in the registry decides for its own id.
 
 Values that contain spaces are quoted. A value can't contain a double quote or a line break: in a card made from a member's brief, each double quote becomes a single quote, and line breaks become spaces.
 
@@ -90,7 +163,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply and `Wake` for the members it woke. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -99,6 +172,11 @@ From: worker-1
 To: verifier
 Kind: message
 Wake: verifier
+Id: 511aa09000c896ce2794f2698f534d56585c54208c9529d37c51768b078a5454
+Pubkey: 298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f
+Created: 1797609731
+Tags: [["p","d7cf706b696b0f082779c05572f95d6e06bbc11f3dba353daef25b64487d108c"]]
+Sig: a58811822a4eed96e2696ea68c91df9f29dc1485f97ae17e2051e4d7fa286e6d1eef9b2e61e73dd23f6229cfa214195ea0b0ecf3112b7403cfc626b18086ba17
 
 wordcount.py is in at 4f1c2e9; please run the tests.
 ```
@@ -107,11 +185,14 @@ To post, write to `board/post`:
 
 - **Optional headers first:**
   - `To:` the member ids, separated by spaces;
-  - `Kind:` `message` or `result`;
-  - `Ref:` the post you answer.
+  - `Kind:` `message`, `result` or `reject`;
+  - `Ref:` the post you answer, or the one you refuse.
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
+- **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
 A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
+
+A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it says what the request lacks and recommends the fix. No role outranks another on what the work needs, so any member, the coordinator included, may refuse a request it would have to guess at. The refusal goes to whoever made the request, whatever their role, besides anyone in `To:`. A refusal needs a `Ref`, and nobody can refuse their own post or a system post. `swarm_finish` waits until the coordinator has answered each refusal of its own requests: with a later post whose `Ref` is the refusal, or a later brief to that member.
 
 ### ctl
 

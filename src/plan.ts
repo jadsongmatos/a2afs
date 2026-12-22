@@ -66,8 +66,8 @@ export function buildPlan(
 			role: "coordinator",
 			workspace: { kind: "session" },
 			brief: git
-				? "Relays your instructions, answers questions and proposes the merge when @verifier signs off."
-				: "Relays your instructions, answers questions and finishes the run when @verifier signs off.",
+				? "Relays the user's instructions, answers questions and proposes the merge when @verifier signs off."
+				: "Relays the user's instructions, answers questions and finishes the run when @verifier signs off.",
 		},
 	];
 	for (const m of input.members) {

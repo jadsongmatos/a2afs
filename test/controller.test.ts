@@ -12,10 +12,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { authFor, BoardFiles } from "../src/board/files.ts";
+import type { BoardDraft } from "../src/board/store.ts";
 import { cardFromNdb } from "../src/card.ts";
+import { loadContacts, shortKey } from "../src/contacts.ts";
 import {
 	COORDINATOR_POSTS_PER_TURN,
 	type FinishRefusal,
@@ -23,6 +26,7 @@ import {
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
+import { cleanText, eventOf, POST_KINDS, postTemplate, signerOf, verifyEvent } from "../src/identity.ts";
 import { parseEntry } from "../src/message.ts";
 import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
@@ -105,6 +109,30 @@ function land(c: SwarmController, cwd: string, report = true): string {
 	return commit;
 }
 
+/**
+ * A member's post as its own process makes it: signed with the member's key (identity.ts), which
+ * the controller made in the test's agent folder.
+ */
+function memberPost(c: SwarmController, id: string, draft: BoardDraft): BoardEntry {
+	const keys = c.board.keys;
+	if (!keys) return c.board.postSync(id, draft);
+	const signer = signerOf(id, { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") });
+	const text = cleanText(draft.text).trim();
+	const template = postTemplate(
+		{
+			kind: draft.kind ?? "message",
+			text,
+			to: draft.to ?? [],
+			...(draft.ref ? { ref: draft.ref } : {}),
+			created_at: Math.floor(Date.now() / 1000),
+		},
+		(x) => keys.pubkeyOf(x),
+		(seq) => c.board.entries.find((x) => x.seq === seq)?.nostr?.id,
+	);
+	const e = signer.sign(template);
+	return c.board.postSync(id, { ...draft, text, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } });
+}
+
 /** The verifier's checkout moves to `commit` (as a wake does), then it reports `text` from there. */
 function signOff(
 	c: SwarmController,
@@ -113,7 +141,7 @@ function signOff(
 ) {
 	const vwt = join(c.runDir, "worktrees", "verifier");
 	execFileSync("git", ["checkout", "-q", "--force", "--detach", commit], { cwd: vwt, stdio: "pipe" });
-	return c.board.postSync("verifier", { text, kind: "result" });
+	return memberPost(c, "verifier", { text, kind: "result" });
 }
 
 /** Land a commit adding `path` on `branch`, built in a private index (no checkout holds the branch). */
@@ -332,6 +360,8 @@ describe("SwarmController with real Pi children", () => {
 			expect(readFileSync(presence, "utf8")).toContain(`run=${c.runId} pid=${process.pid}`);
 			expect(await fs.ask("cs", "a2a!worker-1")).toContain(`${addr} worker-1\n`);
 			expect(await fs.ask("cs", "!skill=verifier")).toContain(`agent=verifier addr=${addr} tenant=verifier\n`);
+			// Whoever writes the team's specs is found by that skill: the coordinator, which writes the briefs.
+			expect(await fs.ask("cs", "!skill=spec")).toContain(`agent=coordinator addr=${addr} tenant=coordinator\n`);
 			await expect(fs.ask("cs", "a2a!nobody")).rejects.toThrow(/no such agent is up/);
 			// The log does not end while the run is on: read what is there, once.
 			const log = await fs.withOpen("board/log", 0, async (fid) => Buffer.from(await fs.read(fid, 0)).toString());
@@ -351,6 +381,281 @@ describe("SwarmController with real Pi children", () => {
 		}
 		await expect(Client.dial(addr, { uname: "observer" })).rejects.toThrow();
 		expect(readFileSync(join(home, ".pi", "agent", "ndb", "presence"), "utf8")).not.toContain(`run=${c.runId}`);
+	}, 120_000);
+
+	it("signs every post, authenticates each connection once, and takes the user's shell posts as the user's", async () => {
+		const cwd = repo();
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, { userPosts: "direct" }, mentions);
+		await c.start();
+		const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		const keyOf = (id: string) => readFileSync(join(home, ".pi", "agent", "agents", id, "pubkey"), "utf8").trim();
+		// A connection that does not authenticate is the user none, whatever name it gives.
+		const fs = await Client.dial(c.addr, { uname: "worker-1" });
+		const worker = new BoardFiles(c.addr, "worker-1", signerOf("worker-1", env));
+		try {
+			await until(() => mentions.length > 0, 20_000, "coordinator mention");
+			// Each author has a key in its own folder; the cards and the run's ndb give the public ones.
+			const { card } = cardFromNdb(parseNdb(await fs.readText("agents/worker-1/card"))[0]!);
+			expect(card.pubkey).toMatch(/^[0-9a-f]{64}$/);
+			expect(card.pubkey).toBe(keyOf("worker-1"));
+			expect(await fs.readText("ndb")).toContain(`agent=user pubkey=${keyOf("user")}`);
+			// The coordinator's brief is a signed Nostr event, in board/1 and on board/events' first line.
+			const brief = parseEntry(await fs.readText("board/1"));
+			const event = eventOf(brief)!;
+			expect(event.pubkey).toBe(keyOf("coordinator"));
+			expect(event.kind).toBe(POST_KINDS.brief);
+			expect(event.tags).toContainEqual(["p", keyOf("worker-1")]);
+			expect(verifyEvent(event)).toBeUndefined();
+			const events = await fs.withOpen("board/events", 0, async (fid) => Buffer.from(await fs.read(fid, 0)).toString());
+			expect(JSON.parse(events.split("\n")[0]!)).toEqual(event);
+			// It reads, and posts nothing.
+			await expect(fs.ask("board/post", "To: verifier\n\nready\n")).rejects.toThrow(/authenticate first/);
+			// Authenticating takes the member's own key: another's is refused.
+			await expect(
+				Client.dial(c.addr, { uname: "worker-1", auth: authFor(signerOf("verifier", env), c.addr) }),
+			).rejects.toThrow(/could not authenticate as worker-1/);
+			// A member authenticates once, and its process signs each post.
+			const { entry } = await worker.post({ to: ["verifier"], text: "Ready at HEAD", kind: "message" });
+			const reply = parseEntry(await fs.readText(`board/${entry.seq}`));
+			expect(eventOf(reply)?.pubkey).toBe(keyOf("worker-1"));
+			expect(verifyEvent(eventOf(reply)!)).toBeUndefined();
+			expect(eventOf(reply)?.tags).toEqual([["p", keyOf("verifier")]]);
+
+			// The user's socket, next to the run's: what comes through it is the user's, signed with the user's key.
+			const userSocket = c.userSocket!;
+			expect(userSocket).toBe(join(dirname(c.addr.slice("unix!".length)), "user"));
+			const ninep = join(process.env.PLAN9 ?? "/usr/local/plan9", "bin", "9p");
+			if (existsSync(ninep)) {
+				const run = (args: string[], input = "") =>
+					new Promise<{ stdout: string; stderr: string; failed: boolean }>((res) => {
+						const p = execFile(ninep, args, { encoding: "utf8", timeout: 10_000 }, (err, stdout, stderr) =>
+							res({ stdout, stderr, failed: !!err }),
+						);
+						p.stdin?.end(input);
+					});
+				// plan9port's 9p does not authenticate: on the run's socket it reads, and its post is refused.
+				expect((await run(["-a", c.addr, "read", "goal"])).failed).toBe(false);
+				const refused = await run(["-a", c.addr, "write", "board/post"], "To: verifier\n\nhello\n");
+				expect(refused.failed).toBe(true);
+				expect(refused.stderr).toMatch(/authenticate first/);
+				// On the user's socket it reads the same files, and posts as the user.
+				const user = `unix!${userSocket}`;
+				expect((await run(["-a", user, "ls"])).stdout.split("\n").filter(Boolean)).toEqual(
+					expect.arrayContaining(["agents", "board", "goal", "ndb"]),
+				);
+				expect((await run(["-a", user, "-A", "verifier", "read", "card"])).stdout).toMatch(/^agent=verifier /);
+				const posted = await run(["-a", user, "rdwr", "board/post"], "@worker-1 use only the standard library\n");
+				expect(posted.failed).toBe(false);
+				const seq = Number(/Seq: (\d+)/.exec(posted.stdout)?.[1]);
+				const mine = parseEntry(await fs.readText(`board/${seq}`));
+				expect(mine).toMatchObject({ from: "user", text: "@worker-1 use only the standard library" });
+				expect(eventOf(mine)?.pubkey).toBe(keyOf("user"));
+				expect(verifyEvent(eventOf(mine)!)).toBeUndefined();
+				// A post with headers, in one write, as docs/shell.md shows it.
+				const headed = await run(
+					["-a", user, "write", "board/post"],
+					`To: worker-1 verifier\nRef: ${seq}\n\nUse only the standard library: the target machine has no pip.\n`,
+				);
+				expect(headed.failed).toBe(false);
+				const last = parseEntry(await fs.readText(`board/${seq + 1}`));
+				expect(last).toMatchObject({ from: "user", to: ["worker-1", "verifier"], ref: seq });
+				expect(eventOf(last)?.tags).toEqual([
+					["p", keyOf("worker-1")],
+					["p", keyOf("verifier")],
+					["e", eventOf(mine)!.id, "", "reply"],
+				]);
+				expect(verifyEvent(eventOf(last)!)).toBeUndefined();
+				// The post office through the user's socket: a draft from new, its text, then its send.
+				const n = (await run(["-a", user, "read", "new"])).stdout.trim();
+				expect(n).toMatch(/^[1-9]\d*$/);
+				const wrote = await run(["-a", user, "write", `draft/${n}/text`], "To: verifier\n\nPASS on my machine too\n");
+				expect(wrote.failed).toBe(false);
+				const sent = await run(["-a", user, "read", `draft/${n}/send`]);
+				const office = Number(/^Seq: (\d+)$/m.exec(sent.stdout)?.[1]);
+				expect(parseEntry(await fs.readText(`board/${office}`))).toMatchObject({
+					from: "user",
+					to: ["verifier"],
+					text: "PASS on my machine too",
+				});
+				// The user's inbox: every post by others, oldest first, without the signatures the board checked.
+				const inbox = await run(["-a", user, "read", "inbox"]);
+				expect(inbox.stdout).toMatch(/^Seq: 1\nDate: \S+\nFrom: coordinator\n/);
+				expect(inbox.stdout).not.toMatch(/^(Sig|Pubkey):/m);
+				expect((await run(["-a", user, "read", "contacts/worker-1"])).stdout).toMatch(/^agent=worker-1 /);
+			}
+		} finally {
+			fs.close();
+			worker.close();
+			land(c, cwd);
+			await c.finish("All done");
+		}
+		expect(existsSync(c.userSocket!)).toBe(false);
+	}, 120_000);
+
+	it("lets a member refuse its brief, and holds the finish until the coordinator answers", async () => {
+		const cwd = repo();
+		// The project's instructions are its AGENTS.md, for every agent; a CLAUDE.md is not read by members.
+		writeFileSync(join(cwd, "AGENTS.md"), "AGENTS-MARK: run the tests with make test\n");
+		execFileSync("git", ["add", "AGENTS.md"], { cwd });
+		execFileSync("git", ["commit", "-qm", "AGENTS.md"], { cwd });
+		const claude = join(home, ".pi", "agent", "CLAUDE.md");
+		writeFileSync(claude, "CLAUDE-MARK: not for swarm members\n");
+		const from = stub.requests.length;
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			if (r.turn === 0 && r.step === 0)
+				return {
+					tool: "post_message",
+					args: {
+						kind: "reject",
+						ref: 1,
+						text: "Build reader.py from what? Say the input format and when it is done.",
+					},
+				};
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, {}, mentions);
+		const parked = () => c.snapshot().members.every((m) => m.state !== "working" && m.state !== "tool");
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.kind === "reject"), 30_000, "refusal");
+			const refusal = c.board.entries.find((e) => e.kind === "reject")!;
+			expect(refusal).toMatchObject({ from: "worker-1", ref: 1, to: ["coordinator"] });
+			await until(() => mentions.some((e) => e.seq === refusal.seq), 20_000, "coordinator woken");
+			await until(parked, 20_000, "park");
+			land(c, cwd);
+			const unanswered = `@worker-1 refused #1 in #${refusal.seq}, and @coordinator has not answered it`;
+			expect((await c.finishCheck(0)).join("\n")).toContain(unanswered);
+			// A post that does not answer it changes nothing.
+			c.post({ text: "@verifier how is it going?" });
+			await until(parked, 20_000, "park 2");
+			expect((await c.finishCheck(0)).join("\n")).toContain(unanswered);
+			c.post({
+				to: ["worker-1"],
+				kind: "brief",
+				ref: refusal.seq,
+				text: "reader.py reads CSV on stdin and prints each row as a JSON array; done when make test passes.",
+			});
+			await until(() => c.snapshot().members.find((m) => m.id === "worker-1")!.wakes >= 2, 20_000, "rebriefed");
+			await until(parked, 20_000, "park 3");
+			expect((await c.finishCheck(0)).join("\n")).not.toContain("refused");
+			// The member's prompt: the project's AGENTS.md and no CLAUDE.md, and who adjusts a refused request.
+			const system = stub.requests.slice(from).find((r) => r.member === "worker-1")!.system;
+			expect(system).toContain("AGENTS-MARK");
+			expect(system).not.toContain("CLAUDE-MARK");
+			expect(system).toContain("@coordinator writes the team's specs");
+		} finally {
+			hook = undefined;
+			rmSync(claude, { force: true });
+			await c.stop();
+		}
+	}, 120_000);
+
+	it("gives each agent its own soul and memory, keeps what it remembers, and keeps others' private", async () => {
+		const cwd = repo();
+		const agents = join(home, ".pi", "agent", "agents");
+		const own = join(agents, "worker-1");
+		mkdirSync(own, { recursive: true });
+		writeFileSync(join(own, "SOUL.md"), "SOUL-MARK: you write parsers, and you test them first.\n");
+		writeFileSync(join(own, "memory.md"), "- 2026-12-01: MEMORY-MARK the tests run with make test\n");
+		const theirs = join(agents, "verifier", "memory.md");
+		const from = stub.requests.length;
+		const mine = () => stub.requests.slice(from);
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			if (r.turn === 0 && r.step === 0)
+				return { tool: "remember", args: { note: "REMEMBER-MARK the parser is reader.py" } };
+			if (r.turn === 0 && r.step === 1) return { tool: "read", args: { path: theirs } };
+			return r.step === 2 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const c = controller(cwd);
+		try {
+			await c.start();
+			// Starting the plan made a folder for each agent it names, but the monitor.
+			for (const id of ["coordinator", "worker-1", "verifier"])
+				expect(existsSync(join(agents, id, "memory.md"))).toBe(true);
+			// The monitor posts too, so it has a key, and nothing else: no soul, no memory.
+			expect(readdirSync(join(agents, "monitor")).sort()).toEqual(["key", "pubkey"]);
+			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 2);
+			await until(() => read() !== undefined, 30_000, "worker-1 read the verifier's memory");
+			// An agent's own soul and memory are in its system prompt, and no other agent's are.
+			const worker = mine().find((r) => r.member === "worker-1")!.system;
+			expect(worker).toContain(`This is your SOUL.md, at ${join(own, "SOUL.md")}`);
+			expect(worker).toContain("SOUL-MARK");
+			expect(worker).toContain("MEMORY-MARK");
+			const verifier = mine().find((r) => r.member === "verifier")!.system;
+			expect(verifier).toContain("This is your role's default SOUL.md");
+			expect(verifier).toContain("you never change the program");
+			expect(verifier).toContain("No notes yet.");
+			expect(verifier).not.toContain("SOUL-MARK");
+			expect(verifier).not.toContain("MEMORY-MARK");
+			// remember keeps a dated note in the agent's memory.md, and another agent's is refused.
+			expect(readFileSync(join(own, "memory.md"), "utf8")).toMatch(
+				/MEMORY-MARK.*\n- \d{4}-\d\d-\d\d: REMEMBER-MARK the parser is reader\.py\n$/s,
+			);
+			expect(JSON.stringify(read()!.messages)).toContain(
+				`${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md, and only its process uses its key.`,
+			);
+		} finally {
+			hook = undefined;
+			rmSync(own, { recursive: true, force: true });
+			await c.stop();
+		}
+	}, 120_000);
+
+	it("tells a member and the coordinator who a name is, from the run and each one's own contacts", async () => {
+		const cwd = repo();
+		const agents = join(home, ".pi", "agent", "agents");
+		// Earlier tests ran these agents in this home: start their contact lists afresh.
+		for (const id of ["worker-1", "coordinator"]) rmSync(join(agents, id, "contacts"), { force: true });
+		const from = stub.requests.length;
+		const mine = () => stub.requests.slice(from);
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			if (r.turn === 0 && r.step === 0) return { tool: "whois", args: { name: "@verifier" } };
+			if (r.turn === 0 && r.step === 1) return { tool: "whois", args: { name: "ghost" } };
+			return r.step === 2 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const c = controller(cwd);
+		try {
+			await c.start();
+			const stepAt = (step: number) => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === step);
+			await until(() => stepAt(2) !== undefined, 30_000, "worker-1 asked whois twice");
+			const keyOf = (id: string) => readFileSync(join(agents, id, "pubkey"), "utf8").trim();
+			expect(stepAt(0)!.tools.map((t) => t.name)).toContain("whois");
+			const answer = (step: number) => {
+				const last = stepAt(step)!.messages.at(-1)!;
+				return typeof last.content === "string" ? last.content : JSON.stringify(last.content);
+			};
+			// Who @verifier is: in the run, its posts checked against its key, its card, and new to worker-1.
+			const verifier = answer(1);
+			expect(verifier).toContain(
+				`@verifier is in this run. Every post from @verifier on this board was checked against its key before anyone read it, signed with its key ${shortKey(keyOf("verifier"))}.`,
+			);
+			expect(verifier).toMatch(/agent=verifier name=verifier/);
+			expect(verifier).toContain(
+				"From your contacts: @verifier is new to you: you have not worked with its key before.",
+			);
+			expect(answer(2)).toContain("No one is called @ghost in this run.");
+			// worker-1's process added the run's other authors to its contacts, by key; its own folder holds them.
+			const contacts = loadContacts("worker-1", { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") });
+			expect(contacts.map((x) => x.name)).toEqual(expect.arrayContaining(["coordinator", "verifier", "user"]));
+			expect(contacts.find((x) => x.name === "verifier")?.pubkey).toBe(keyOf("verifier"));
+			expect(contacts.some((x) => x.name === "worker-1")).toBe(false);
+			// The coordinator's whois, in this process, from its own contacts.
+			expect(c.whois("@worker-1")).toContain("@worker-1 is in this run.");
+			expect(c.whois("worker-1")).toContain("@worker-1 is new to you");
+			expect(c.whois("ghost")).toBe("No one is called @ghost in this run.\n\nYour contacts have no @ghost either.");
+			expect(c.whois("../x")).toContain("No one is called @../x in this run.");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
 	}, 120_000);
 
 	it("a mention that races with parking is handed over instead of parked", async () => {
@@ -401,7 +706,7 @@ describe("SwarmController with real Pi children", () => {
 			if (r.step === 0) return { tool: "read_board" };
 			if (r.step === 1) {
 				// The verifier mentions worker-1 after its read; worker-1 posts its result without reading.
-				c.board.postSync("verifier", { text: "@worker-1 also handle u64" });
+				memberPost(c, "verifier", { text: "@worker-1 also handle u64" });
 				return { tool: "post_message", args: { text: "Reader done, @verifier" } };
 			}
 			return { tool: "swarm_wait" };
@@ -539,7 +844,7 @@ describe("SwarmController with real Pi children", () => {
 			writeFileSync(join(vwt, "README.md"), "verifier's edit\n");
 			writeFileSync(join(vwt, "my_case.py"), "x\n");
 			writeFileSync(join(vwt, "test_case.py"), "verifier's case\n");
-			c.board.postSync("worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
 			await until(() => mine().some((r) => r.member === "verifier" && r.turn === 1), 30_000, "verifier woken");
 			expect(wakeOf(1)).toContain(
 				`Your checkout is now at ${landed.slice(0, 7)}, the latest commit of \`${c.branch}\`. Run the committed tests there as they are, and the program on a real input; a sign-off must name ${landed.slice(0, 7)}.`,
@@ -595,7 +900,7 @@ describe("SwarmController with real Pi children", () => {
 			const landed = landFile(cwd, c.branch, "test_case.py", "landed test\n");
 			// Something holds the verifier's index: git cannot check out there.
 			writeFileSync(join(g(vwt, "rev-parse", "--absolute-git-dir"), "index.lock"), "");
-			c.board.postSync("worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${landed.slice(0, 7)}, @verifier please check` });
 			await until(() => mine().some((r) => r.member === "verifier" && r.turn === 1), 30_000, "verifier woken");
 			expect(g(vwt, "rev-parse", "HEAD")).toBe(base);
 			expect(wakeOf(1)).toContain(
@@ -643,7 +948,7 @@ describe("SwarmController with real Pi children", () => {
 				case 1:
 					// worker-1 lands B and hands it off while the verifier is still in its first turn.
 					b = landFile(cwd, c.branch, "b.py", "b\n");
-					c.board.postSync("worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
+					memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 					return { tool: "swarm_wait" };
 				case 2:
 					// It runs something at B, then signs off on B.
@@ -656,7 +961,7 @@ describe("SwarmController with real Pi children", () => {
 				case 4:
 					// D lands; the verifier reads about it but its checkout stays at B.
 					d = landFile(cwd, c.branch, "d.py", "d\n");
-					c.board.postSync("worker-1", { text: `@coordinator landed ${d.slice(0, 7)} too` });
+					memberPost(c, "worker-1", { text: `@coordinator landed ${d.slice(0, 7)} too` });
 					return { tool: "read_board" };
 				case 5:
 					return {
@@ -715,7 +1020,7 @@ describe("SwarmController with real Pi children", () => {
 				case 1:
 					// B, whose test fails, lands and is handed off; in one batch the verifier tests A and waits.
 					b = landFile(cwd, c.branch, "test.sh", "exit 1\n");
-					c.board.postSync("worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
+					memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 					return { batch: [{ tool: "bash", args: { command: test } }, { tool: "swarm_wait" }] };
 				case 2:
 					return {
@@ -731,7 +1036,7 @@ describe("SwarmController with real Pi children", () => {
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
 			// A, whose test passes, lands; the verifier is woken at A.
 			a = landFile(cwd, c.branch, "test.sh", "exit 0\n");
-			c.board.postSync("worker-1", { text: `Landed ${a.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${a.slice(0, 7)}, @verifier please check` });
 			const verifier = (round: number) =>
 				mine().find((r) => r.member === "verifier" && r.turn === 1 && r.round === round);
 			await until(() => verifier(3) !== undefined, 30_000, "the verifier's sign-off");
@@ -797,7 +1102,7 @@ describe("SwarmController with real Pi children", () => {
 			await c.start();
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
 			b = landFile(cwd, c.branch, "test.sh", "exit 0\n");
-			c.board.postSync("worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
+			memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 			const verifier = (round: number) =>
 				mine().find((r) => r.member === "verifier" && r.turn === 1 && r.round === round);
 			await until(() => verifier(3) !== undefined, 30_000, "the verifier's sign-off");
@@ -896,13 +1201,13 @@ describe("SwarmController with real Pi children", () => {
 		const held: BoardEntry[] = [];
 		const b = controller(repo(), { budgetUsd: 0.000001 }, held);
 		await b.start();
-		b.board.postSync("worker-1", { text: "@coordinator a question" });
+		memberPost(b, "worker-1", { text: "@coordinator a question" });
 		await sleep(300);
 		expect(held).toEqual([]);
 		expect(b.board.entries.some((e) => e.text.startsWith("budget:"))).toBe(true);
 		// Nor do posts that arrive while the coordinator is mid-turn, once that turn ends.
 		b.setCoordinatorBusy(true);
-		b.board.postSync("verifier", { text: "@coordinator another" });
+		memberPost(b, "verifier", { text: "@coordinator another" });
 		b.setCoordinatorBusy(false);
 		await sleep(300);
 		expect(held).toEqual([]);
@@ -929,13 +1234,13 @@ describe("SwarmController with real Pi children", () => {
 				20_000,
 				"w1 working",
 			);
-			c.board.postSync("worker-1", { text: "@coordinator quick question" });
+			memberPost(c, "worker-1", { text: "@coordinator quick question" });
 			await sleep(300);
 			expect(seen).toEqual([]);
 			await until(() => seen.length > 0, 30_000, "coordinator wake");
 			expect(seen[0]).toEqual({ trigger: true, busyChildren: 0 });
 			const wakes = c.snapshot().members.find((m) => m.id === "worker-1")!.wakes;
-			c.board.postSync("verifier", { text: "@worker-1 one more" });
+			memberPost(c, "verifier", { text: "@worker-1 one more" });
 			await sleep(1000);
 			expect(c.snapshot().members.find((m) => m.id === "worker-1")!.wakes).toBe(wakes);
 			c.setCoordinatorBusy(false);
@@ -949,8 +1254,8 @@ describe("SwarmController with real Pi children", () => {
 			);
 			const n = seen.length;
 			c.setCoordinatorBusy(true);
-			c.board.postSync("verifier", { text: "@coordinator fyi" });
-			c.board.postSync("verifier", { text: "@worker-1 and another" });
+			memberPost(c, "verifier", { text: "@coordinator fyi" });
+			memberPost(c, "verifier", { text: "@worker-1 and another" });
 			await sleep(1000);
 			expect(seen.length).toBe(n);
 			const before = c.snapshot().members.find((m) => m.id === "worker-1")!.wakes;
@@ -1274,7 +1579,7 @@ describe("SwarmController with real Pi children", () => {
 			await c.start();
 			expect(c.timeLeftMs()).toBeUndefined();
 			// In kernels-pilot-3 the coordinator checked the shared branch out, and members' pushes to it were refused.
-			expect(c.coordinatorPrompt()).toContain("never check it out where members push");
+			expect(c.coordinatorPrompt()).toContain("never checks it out where members push");
 			expect(c.coordinatorPrompt()).toContain(
 				`Call swarm_finish when @verifier has signed off on a commit of \`${c.branch}\`, saying which commit.`,
 			);
@@ -1356,14 +1661,14 @@ describe("SwarmController with real Pi children", () => {
 			// A report on commit A does not cover commit B, landed after it; nor do posts that are not reports.
 			signOff(c, a, `Checked ${a.slice(0, 7)}. @coordinator signed off.`);
 			const b = land(c, cwd, false);
-			c.board.postSync("verifier", { text: `@worker-1 is ${b.slice(0, 7)} ready for me?` });
-			c.board.postSync("verifier", { text: "@coordinator still checking, all good so far" });
+			memberPost(c, "verifier", { text: `@worker-1 is ${b.slice(0, 7)} ready for me?` });
+			memberPost(c, "verifier", { text: "@coordinator still checking, all good so far" });
 			// A status or question to the coordinator naming the latest commit is not a sign-off either.
-			c.board.postSync("verifier", { text: `@coordinator should I test ${b.slice(0, 7)} on big files too?` });
+			memberPost(c, "verifier", { text: `@coordinator should I test ${b.slice(0, 7)} on big files too?` });
 			expect(((await c.finish("Verified")) as FinishRefusal).refused).toContain(b.slice(0, 7));
 			// A sign-off that names B, made from a checkout still at A, covers A (as in a real run, where
 			// the verifier signed off on a commit it had checked out itself).
-			c.board.postSync("verifier", { text: `Checked ${b.slice(0, 7)}. @coordinator signed off.`, kind: "result" });
+			memberPost(c, "verifier", { text: `Checked ${b.slice(0, 7)}. @coordinator signed off.`, kind: "result" });
 			expect(((await c.finish("Verified")) as FinishRefusal).refused).toMatch(
 				new RegExp(
 					`its last sign-off \\(#\\d+\\) was posted with its checkout at ${a.slice(0, 7)}, so it covers that commit, not ${b.slice(0, 7)}`,
@@ -1488,17 +1793,17 @@ describe("SwarmController with real Pi children", () => {
 			mkdirSync(join(folder("worker-1"), "notes"), { recursive: true });
 			writeFileSync(join(folder("worker-1"), "reader.py"), "x = 1\n");
 			writeFileSync(join(folder("worker-1"), "notes", "a.txt"), "a\n");
-			c.board.postSync("worker-1", { text: "reader.py saved, @verifier please check", kind: "result" });
+			memberPost(c, "worker-1", { text: "reader.py saved, @verifier please check", kind: "result" });
 			// A post that is not a sign-off (no kind result) does not count.
-			c.board.postSync("verifier", { text: "@coordinator checking reader.py now" });
+			memberPost(c, "verifier", { text: "@coordinator checking reader.py now" });
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("@verifier has not signed off");
 			// A sign-off without the workers' files in the verifier's folder covers nothing.
-			c.board.postSync("verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
+			memberPost(c, "verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain(
 				"@verifier did not check the workers' files as they are: notes/a.txt (@worker-1's), reader.py (@worker-1's) are not in its folder.",
 			);
 			cpSync(folder("worker-1"), folder("verifier"), { recursive: true });
-			c.board.postSync("verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
+			memberPost(c, "verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
 			// An edit after the sign-off undoes it.
 			writeFileSync(join(folder("worker-1"), "reader.py"), "x = 2\n");
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("changed after @verifier's sign-off");
@@ -1609,7 +1914,7 @@ describe("SwarmController with real Pi children", () => {
 				job = [...calls, sign];
 				jobs++;
 				const turn = jobs;
-				c.board.postSync("worker-2", { text: "please check", to: ["verifier"] });
+				memberPost(c, "worker-2", { text: "please check", to: ["verifier"] });
 				await until(
 					() =>
 						stub.requests
@@ -1645,7 +1950,7 @@ describe("SwarmController with real Pi children", () => {
 				rmSync(join(folder("worker-2"), "count.py"));
 				expect(await refusal()).toContain("Files in the workers' folders changed after @verifier's sign-off");
 				// A sign-off on its "fixed" copy is not one on worker-1's file.
-				c.board.postSync("verifier", { text: "Checked again. @coordinator signed off.", kind: "result" });
+				memberPost(c, "verifier", { text: "Checked again. @coordinator signed off.", kind: "result" });
 				expect(await refusal()).toContain(
 					"@verifier did not check the workers' files as they are: count.py (@worker-1's) is not the same in its folder.",
 				);
@@ -1728,7 +2033,7 @@ describe("SwarmController with real Pi children", () => {
 				writeFileSync(join(folder("worker-1"), "count.py"), "real\n");
 				writeFileSync(join(folder("worker-2"), "test_count.py"), "tests\n");
 				// The verifier signs off on copies it never made.
-				c.board.postSync("verifier", { text: "All pass. @coordinator signed off.", kind: "result" });
+				memberPost(c, "verifier", { text: "All pass. @coordinator signed off.", kind: "result" });
 				c.setCoordinatorBusy(true);
 				const first = (await c.finish("Done")) as FinishRefusal;
 				expect(first.refused).toContain("@verifier did not check the workers' files as they are");
@@ -2110,7 +2415,7 @@ describe("SwarmController with real Pi children", () => {
 				expect((await refuse()).endTurn).toBeUndefined();
 				expect((await refuse()).endTurn).toBeUndefined();
 				// A member's post is progress: the count starts again.
-				c.board.postSync("verifier", { text: "@coordinator still checking" });
+				memberPost(c, "verifier", { text: "@coordinator still checking" });
 				expect((await refuse()).endTurn).toBeUndefined();
 				expect((await refuse()).endTurn).toBeUndefined();
 				expect(c.snapshot().phase).toBe("running");
@@ -2142,7 +2447,7 @@ describe("SwarmController with real Pi children", () => {
 				};
 				for (let i = 1; i < COORDINATOR_POSTS_PER_TURN; i++) expect(await post(`Waiting... ${i}`)).toBeUndefined();
 				// A member's post starts the count again.
-				c.board.postSync("worker-1", { text: "@coordinator on it" });
+				memberPost(c, "worker-1", { text: "@coordinator on it" });
 				for (let i = 1; i < COORDINATOR_POSTS_PER_TURN; i++)
 					expect(await post(`@verifier sign off ${i}`)).toBeUndefined();
 				const last = await post("@verifier please sign off now");
@@ -2187,7 +2492,7 @@ describe("SwarmController with real Pi children", () => {
 			land(c, cwd);
 			const n = mentions.length;
 			c.setCoordinatorBusy(true);
-			c.board.postSync("worker-1", { text: "@coordinator one more thing" });
+			memberPost(c, "worker-1", { text: "@coordinator one more thing" });
 			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 			c.setCoordinatorBusy(false);
 			await sleep(300);
@@ -2215,6 +2520,421 @@ describe("SwarmController with real Pi children", () => {
 			expect(stopped.outcome).toBe("stopped");
 			expect(r.refused).toMatch(/The run ended while swarm_finish was checking it/);
 			expect(c.board.entries.some((e) => e.from === "coordinator" && e.kind === "result")).toBe(false);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+});
+
+describe("turns the model's API cut short, with real Pi children", () => {
+	// Pi's own retry: one more try, at once, so a failed turn is two requests and takes milliseconds.
+	let settings = "";
+	let before: string | undefined;
+	beforeAll(() => {
+		settings = join(home, ".pi", "agent", "settings.json");
+		before = existsSync(settings) ? readFileSync(settings, "utf8") : undefined;
+		writeFileSync(settings, JSON.stringify({ retry: { maxRetries: 1, baseDelayMs: 1 } }));
+	});
+	afterAll(() => {
+		if (before === undefined) rmSync(settings, { force: true });
+		else writeFileSync(settings, before);
+	});
+
+	const UNAVAILABLE = { fail: 503, message: "Service temporarily unavailable" };
+	const ERROR_503 = '503: {"message":"Service temporarily unavailable","type":"stub_error","code":503}';
+	/** The verifier reads the board and parks; worker-1 gets `worker` (the default script when undefined). */
+	const only = (worker: (r: Parameters<Script>[0]) => ReturnType<Script> | undefined) => (r: Parameters<Script>[0]) => {
+		if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		return r.member === "worker-1" ? worker(r) : undefined;
+	};
+	const workerView = (c: SwarmController) => c.snapshot().members.find((m) => m.id === "worker-1")!;
+	const system = (c: SwarmController, re: RegExp) =>
+		c.board.entries.filter((e) => e.from === "system" && re.test(e.text)).map((e) => e.text);
+	const clockless = (texts: string[]) => texts.map((t) => t.replace(/at \d\d:\d\d:\d\d/, "at hh:mm:ss"));
+
+	it("resumes a member's failed turn in its session after growing waits, and the member finishes", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// The turn and its first resume fail (each a request and Pi's retry); the second resume gets through.
+		hook = only((r) => {
+			if (mine().length <= 4) return UNAVAILABLE;
+			if (r.step === 0) return { tool: "read_board" };
+			if (r.step === 1) return { tool: "post_message", args: { text: "Reader done, @verifier", kind: "result" } };
+			return { tool: "swarm_wait" };
+		});
+		const notices: string[] = [];
+		const c = controller(cwd, { resumeDelaysS: [0.1, 0.2, 0.4, 0.8] }, [], undefined, undefined, {
+			onNotice: (t) => notices.push(t),
+		});
+		const activities = new Set<string>();
+		c.subscribe(() => activities.add(workerView(c).activity));
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.from === "worker-1"), 30_000, "worker-1's post");
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			const failed = system(c, /^worker-1's turn failed/);
+			expect(clockless(failed)).toEqual([
+				"worker-1's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 100 ms, at hh:mm:ss (resume 1 of 4).",
+				"worker-1's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 200 ms, at hh:mm:ss (resume 2 of 4).",
+			]);
+			// On the screen too, and in the member's row while it waits; the posts wake no one.
+			expect(notices).toEqual(failed);
+			expect(c.board.entries.filter((e) => failed.includes(e.text)).every((e) => !e.to.length)).toBe(true);
+			expect([...activities]).toContain("API error · Pi retries (1 of 1)");
+			expect([...activities].some((a) => /^API error · resumes at \d\d:\d\d:\d\d \(2 of 4\)$/.test(a))).toBe(true);
+			// Each resume is a new prompt in the same session: the first wake is still in its context.
+			const resumed = mine().filter((r) => r.lastUser.includes("Your last turn stopped early"));
+			expect(resumed.length).toBe(5);
+			expect(resumed[0]!.lastUser).toContain(
+				"the model's API failed (503 Service temporarily unavailable). This resumes it: carry on from where you stopped.",
+			);
+			expect(JSON.stringify(resumed.at(-1)!.messages)).toContain("New posts for you on the swarm board: #");
+			// The two failed turns count as errors; the turn that got through clears the rest.
+			expect(workerView(c)).toMatchObject({ wakes: 3, toolErrors: 2, state: "waiting" });
+			await until(() => c.idle(), 20_000, "everyone idle");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("does not resume a turn whose key the API refused, and tells the user and the coordinator once", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		hook = only(() => ({ fail: 401, message: "Invalid API key" }));
+		const mentions: BoardEntry[] = [];
+		const notices: string[] = [];
+		const c = controller(cwd, { resumeDelaysS: [0.05, 0.05] }, mentions, undefined, undefined, {
+			onNotice: (t) => notices.push(t),
+		});
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped", 30_000, "worker-1 stopped");
+			const stopped = system(c, /^worker-1 is stopped/);
+			expect(stopped).toEqual([
+				"worker-1 is stopped: its turn failed on a model API error (401 Invalid API key), and swarmfs does not resume it: the API refused the key, and waiting will not change that. A post that mentions worker-1 gives it one more try, in the same session.",
+			]);
+			expect(notices).toEqual(stopped);
+			await until(() => mentions.some((e) => e.text === stopped[0]), 10_000, "the coordinator told");
+			expect(workerView(c).activity).toBe("API error, not resumed: 401 Invalid API key");
+			await sleep(400);
+			// Pi does not retry a 401, and neither does swarmfs; the monitor leaves it alone too.
+			expect(stub.count("worker-1") - from).toBe(1);
+			expect(system(c, /resumes it in/)).toEqual([]);
+			await until(() => c.idle(), 20_000, "everyone idle");
+			// A mention still wakes it for one more try, which the board is not told about again.
+			c.post({ text: "@worker-1 the key is fixed, try again" });
+			await until(() => workerView(c).wakes === 2 && workerView(c).state === "stopped", 20_000, "stopped again");
+			await sleep(300);
+			expect(stub.count("worker-1") - from).toBe(2);
+			expect(system(c, /^worker-1 is stopped/)).toEqual(stopped);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("stops resuming after the last wait, and says why", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		// The connection is cut on every request.
+		hook = only(() => ({ cut: true }));
+		const c = controller(cwd, { resumeDelaysS: [0.05, 0.1] });
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped", 30_000, "worker-1 stopped");
+			expect(system(c, /^worker-1's turn failed/)).toHaveLength(2);
+			expect(system(c, /^worker-1 is stopped/)).toEqual([
+				expect.stringMatching(
+					/^worker-1 is stopped: its turn failed on a model API error \(.+\), and swarmfs does not resume it: it failed again after 2 resumes\. A post that mentions worker-1 gives it one more try, in the same session\.$/,
+				),
+			]);
+			// The turn, then two resumes: each a request and Pi's retry. Then nothing more.
+			expect(stub.count("worker-1") - from).toBe(6);
+			await sleep(400);
+			expect(stub.count("worker-1") - from).toBe(6);
+			expect(workerView(c)).toMatchObject({ wakes: 3, toolErrors: 3 });
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("does not count an error Pi's own retry got past, nor resume the turn", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// Only the first request fails; Pi's retry gets the default script's reply.
+		hook = only(() => (mine().length === 1 ? UNAVAILABLE : undefined));
+		const c = controller(cwd);
+		const activities = new Set<string>();
+		c.subscribe(() => activities.add(workerView(c).activity));
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.from === "worker-1"), 30_000, "worker-1's post");
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			// The failed request, Pi's retry (read_board), the post, the wait.
+			expect(mine()).toHaveLength(4);
+			expect([...activities]).toContain("API error · Pi retries (1 of 1)");
+			expect([...activities].filter((a) => a.startsWith("error:"))).toEqual([]);
+			expect(workerView(c)).toMatchObject({ toolErrors: 0, wakes: 1 });
+			expect(system(c, /model API error/)).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("never schedules a resume past the run's time limit", async () => {
+		const cwd = repo();
+		hook = only(() => UNAVAILABLE);
+		const c = controller(cwd, { timeLimitMinutes: 1, resumeDelaysS: [0.05, 120] });
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped", 30_000, "worker-1 stopped");
+			expect(system(c, /^worker-1's turn failed/)).toHaveLength(1);
+			expect(system(c, /^worker-1 is stopped/)).toEqual([
+				"worker-1 is stopped: its turn failed on a model API error (503 Service temporarily unavailable), and swarmfs does not resume it: the next resume, in 2 min, would come after the run's time is up. A post that mentions worker-1 gives it one more try, in the same session.",
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("cancels a pending resume when the run stops", async () => {
+		const cwd = repo();
+		hook = only(() => UNAVAILABLE);
+		// The default waits: the first resume would come in 30 s.
+		const c = controller(cwd);
+		try {
+			await c.start();
+			await until(() => system(c, /^worker-1's turn failed/).length === 1, 30_000, "resume scheduled");
+			expect(system(c, /^worker-1's turn failed/)[0]).toContain("swarmfs resumes it in 30 s");
+			// With everyone else parked, the pending resume alone keeps the run from being idle.
+			await until(() => parked(c, "verifier"), 20_000, "verifier parked");
+			await sleep(200);
+			expect(c.idle()).toBe(false);
+			const n = stub.count("worker-1");
+			await c.stop();
+			expect(c.idle()).toBe(true);
+			expect(workerView(c)).toMatchObject({ state: "stopped", activity: "stopped", wakes: 1 });
+			await sleep(300);
+			expect(stub.count("worker-1")).toBe(n);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("resumes a waiting turn at once when the user nudges the member or posts to it", async () => {
+		const cwd = repo();
+		let down = true;
+		hook = only((r) => {
+			if (down) return UNAVAILABLE;
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		// The default waits: by itself, the first resume would come in 30 s and the second in 1 min.
+		const c = controller(cwd);
+		try {
+			await c.start();
+			await until(() => system(c, /resume 1 of 4/).length === 1, 30_000, "resume 1 scheduled");
+			// A teammate's post waits for the resume.
+			memberPost(c, "verifier", { to: ["worker-1"], text: "Anything to check yet?" });
+			await sleep(300);
+			expect(workerView(c).wakes).toBe(1);
+			c.nudge("worker-1");
+			await until(() => system(c, /resume 2 of 4/).length === 1, 20_000, "resume 2 scheduled");
+			down = false;
+			const back = c.board.postSync("user", { text: "@worker-1 the API works again" });
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			expect(workerView(c).wakes).toBe(3);
+			// One turn, with the note of the resume and every post that came meanwhile.
+			const prompt = stub.requests.filter((r) => r.member === "worker-1").at(-1)!.lastUser;
+			expect(prompt).toMatch(/^Your last turn stopped early because the model's API failed/);
+			expect(prompt).toContain(`#${back.seq}.`);
+			await until(() => c.idle(), 20_000, "everyone idle");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("counts a member that waits to resume as still working, and wakes the coordinator once it does not", async () => {
+		const cwd = repo();
+		hook = only(() => UNAVAILABLE);
+		const mentions: BoardEntry[] = [];
+		const c = controller(cwd, {}, mentions, undefined, undefined, { finishGraceMs: 0 });
+		const ended = () => mentions.some((e) => e.text.startsWith("Every member has ended its turn."));
+		try {
+			await c.start();
+			await until(() => system(c, /resume 1 of 4/).length === 1, 30_000, "resume scheduled");
+			await until(() => parked(c, "verifier"), 20_000, "verifier parked");
+			const r = await c.finish("all done");
+			expect((r as { refused: string }).refused.replace(/at \d\d:\d\d:\d\d/, "at hh:mm:ss")).toContain(
+				"- @worker-1 is still working (the model's API cut its turn short, 503 Service temporarily unavailable; it resumes at hh:mm:ss).",
+			);
+			expect(ended()).toBe(false);
+			// The user stops the member: no one is left to wait for, so the coordinator is woken as promised.
+			await c.stopMember("worker-1");
+			await until(() => ended() && c.idle(), 10_000, "the promised wake");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("a refused finish wakes a member that is not resumed any more, even with posts it has not read", async () => {
+		const cwd = repo();
+		let refused = true;
+		hook = only((r) => {
+			if (refused) return { fail: 401, message: "Invalid API key" };
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 0 });
+		try {
+			await c.start();
+			await until(() => workerView(c).state === "stopped" && parked(c, "verifier") && c.idle(), 30_000, "all stopped");
+			// It never read its brief, and the monitor does not wake it for that.
+			expect(c.board.unreadFor("worker-1").length).toBeGreaterThan(0);
+			c.runMonitor();
+			await sleep(300);
+			expect(workerView(c).wakes).toBe(1);
+			refused = false;
+			expect(await c.finish("done")).toMatchObject({
+				refused: expect.stringContaining("No member has landed a commit"),
+			});
+			c.runMonitor();
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 woken");
+			expect(system(c, /^@worker-1 swarm_finish was refused, and every member has stopped/)).toHaveLength(1);
+			expect(c.board.unreadFor("worker-1")).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("starts the waits over for a turn that failed after real progress", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// Fails at once; resumed, it gets 5 replies, then fails again; resumed, it parks.
+		hook = only(() => {
+			const n = mine().length;
+			if (n <= 2 || n === 8 || n === 9) return UNAVAILABLE;
+			return n <= 7 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		// One resume: without the progress in between, the second failure would have none left.
+		const c = controller(cwd, { resumeDelaysS: [0.05] });
+		try {
+			await c.start();
+			await until(() => mine().length === 10 && parked(c, "worker-1"), 40_000, "worker-1 parked");
+			expect(system(c, /^worker-1's turn failed.*\(resume 1 of 1\)/)).toHaveLength(2);
+			expect(system(c, /^worker-1 is stopped/)).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("gives a turn that fails in the final round a fresh start, within the grace period", async () => {
+		const cwd = repo();
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		// The run's clock: the time limit is at 601 s, and the final round lasts 3 min more.
+		let now = 1_000;
+		let down = false;
+		hook = only((r) => {
+			// The first turn runs into the time limit, and the final round's fails as well.
+			if (mine().length === 1) now = 600_950;
+			if (mine().length <= 4 || down) return UNAVAILABLE;
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		});
+		const c = controller(cwd, { timeLimitMinutes: 10, resumeDelaysS: [0.1] }, [], undefined, undefined, {
+			monotonic: () => now,
+		});
+		const stopped = () => system(c, /^worker-1 is stopped.*would come after the run's time is up/);
+		try {
+			await c.start();
+			await until(() => stopped().length === 1, 30_000, "worker-1 stopped");
+			expect(system(c, /^worker-1's turn failed/)).toEqual([]);
+			now = 601_000;
+			c.runMonitor();
+			await until(() => mine().length >= 6 && parked(c, "worker-1"), 30_000, "worker-1 resumed");
+			expect(system(c, /^worker-1's turn failed.*\(resume 1 of 1\)/)).toHaveLength(1);
+			// No resume after the grace period either: the run would be over.
+			now = 601_000 + 180_000 - 50;
+			down = true;
+			memberPost(c, "verifier", { to: ["worker-1"], text: "One more thing" });
+			await until(() => stopped().length === 2, 30_000, "worker-1 stopped again");
+			await until(() => c.idle(), 20_000, "everyone idle");
+			c.runMonitor();
+			await until(() => c.results !== undefined, 20_000, "the run's end");
+			expect(c.results).toMatchObject({ outcome: "stopped", summary: "Time limit reached" });
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("resumes the coordinator's failed turn with its posts and those that came meanwhile", async () => {
+		const cwd = repo();
+		hook = only(() => undefined);
+		const deliveries: { seqs: number[]; resumed?: string }[] = [];
+		let waiting = "";
+		const c: SwarmController = controller(
+			cwd,
+			{ resumeDelaysS: [0.2, 0.2] },
+			[],
+			(e, o: { triggerTurn: boolean; resumed?: string }) => {
+				deliveries.push({ seqs: e.map((x) => x.seq), ...(o.resumed ? { resumed: o.resumed } : {}) });
+				const n = deliveries.length;
+				// The user's session, turn by turn.
+				setTimeout(() => {
+					if (n === 1) {
+						// A post comes while the turn runs; then the model's API cuts the turn short.
+						memberPost(c, "worker-1", { to: ["coordinator"], text: "One more thing for you" });
+						c.setCoordinatorBusy(false, ERROR_503);
+						waiting = c.snapshot().members.find((m) => m.id === "coordinator")!.activity;
+					} else if (n === 3) {
+						c.setCoordinatorBusy(false, ERROR_503);
+						// The user starts a turn of their own before the resume comes: it takes the resume's place.
+						c.setCoordinatorBusy(true);
+						c.setCoordinatorBusy(false);
+					} else c.setCoordinatorBusy(false);
+				}, 0);
+			},
+		);
+		try {
+			await c.start();
+			// worker-1 hands off to nobody here: the verifier's brief turn only parks. So mention the
+			// coordinator as the verifier would.
+			await until(() => parked(c, "verifier") && parked(c, "worker-1"), 30_000, "members parked");
+			const first = memberPost(c, "verifier", { to: ["coordinator"], text: "Signed off on the latest commit." });
+			await until(() => deliveries.length === 2, 20_000, "the resume");
+			const meanwhile = c.board.entries.find((e) => e.text === "One more thing for you")!;
+			expect(deliveries[0]).toEqual({ seqs: [first.seq] });
+			expect(waiting).toMatch(/^this session · API error · resumes at \d\d:\d\d:\d\d \(1 of 2\)$/);
+			expect(clockless(system(c, /^The coordinator's turn failed/))).toEqual([
+				"The coordinator's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 200 ms, at hh:mm:ss (resume 1 of 2).",
+			]);
+			// The failed turn's post again, with the one that came meanwhile, after the resume's note.
+			expect(deliveries[1]).toEqual({
+				seqs: [first.seq, meanwhile.seq],
+				resumed:
+					"Your last turn stopped early because the model's API failed (503 Service temporarily unavailable). This resumes it: carry on from where you stopped.",
+			});
+			await until(() => c.idle(), 20_000, "the resumed turn ends");
+			// A failed turn whose resume the user's own turn replaced: its post comes after that turn.
+			const third = memberPost(c, "verifier", { to: ["coordinator"], text: "A third post." });
+			await until(() => deliveries.length === 4, 20_000, "the post given back");
+			expect(deliveries.slice(2)).toEqual([{ seqs: [third.seq] }, { seqs: [third.seq] }]);
+			await sleep(400);
+			expect(deliveries).toHaveLength(4);
+			expect(system(c, /^The coordinator's turn failed/)).toHaveLength(2);
+			await until(() => c.idle(), 20_000, "everyone idle");
 		} finally {
 			hook = undefined;
 			await c.stop();

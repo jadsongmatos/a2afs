@@ -16,7 +16,7 @@ import {
 	toJsonState,
 	urlToDial,
 } from "../src/a2a.ts";
-import { cardFromNdb, cardText, cardToNdb, memberCard, ndbText } from "../src/card.ts";
+import { cardFromNdb, cardText, cardToNdb, memberCard, ndbText, SPEC_SKILL, writesSpecs } from "../src/card.ts";
 import { draftText, entryText, entryToA2a, parseDraft, parseEntry } from "../src/message.ts";
 import { formatNdb, Ndb, parseNdb } from "../src/ndb.ts";
 import type { BoardEntry } from "../src/types.ts";
@@ -173,6 +173,12 @@ describe("AgentCard in ndb", () => {
 			{ url: "unix:///tmp/swarmfs-x/swarm", protocolBinding: "9P2000", protocolVersion: "1.0", tenant: "worker-1" },
 		]);
 		expect(card.skills.map((s) => s.id)).toEqual(["worker"]);
+		expect(writesSpecs(card)).toBe(false);
+		// The coordinator writes the briefs, so its card says it writes specs: others find it by that skill.
+		const coordinator = memberCard({ id: "coordinator", role: "coordinator", brief: "Relays" }, { version: "0.1.0" });
+		expect(coordinator.skills.map((s) => s.id)).toEqual(["coordinator", SPEC_SKILL]);
+		expect(writesSpecs(coordinator)).toBe(true);
+		expect(cardText("coordinator", coordinator)).toContain("\tskill=spec name=spec description=");
 		const [entry] = parseNdb(cardText("worker-1", card));
 		expect(cardFromNdb(entry!).card).toEqual(card);
 		expect(ndbText(`a\t"b"\n c `)).toBe("a 'b' c");
@@ -235,10 +241,16 @@ describe("messages", () => {
 		expect(parseDraft(draftText({ text: "To: everyone, tests pass" }))).toEqual({ text: "To: everyone, tests pass" });
 		expect(parseDraft("hello\n")).toEqual({ text: "hello\n" });
 		expect(parseDraft("to: @a, @b\nkind: message\n\nhi")).toEqual({ text: "hi", to: ["a", "b"], kind: "message" });
+		// A refusal names the post it refuses.
+		expect(parseDraft("Kind: reject\nRef: 4\n\nWhich file? Say what done means.")).toEqual({
+			text: "Which file? Say what done means.",
+			kind: "reject",
+			ref: 4,
+		});
 	});
 
 	it("says what is wrong with a draft", () => {
-		expect(() => parseDraft("Kind: brief\n\nx")).toThrow(/message or result/);
+		expect(() => parseDraft("Kind: brief\n\nx")).toThrow(/message, result or reject, not brief/);
 		expect(() => parseDraft("Ref: 0\n\nx")).toThrow(/post number/);
 		expect(() => parseDraft("To: a\nTo: b\n\nx")).toThrow(/twice/);
 		expect(() => parseDraft('Ran: {"before":{}}\n\nx')).toThrow(/Ran must be JSON/);

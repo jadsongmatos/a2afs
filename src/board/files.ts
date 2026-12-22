@@ -8,20 +8,41 @@
 //	goal               the run's goal
 //	board/log          one line per post, "seq from kind to…"; a read at its end waits for the next
 //	                   post, and the log ends with the run
-//	board/post         write a post; read back "Seq: n" and the controller's note
-//	board/<seq>        a post, headers and body
+//	board/events       each post as its signed Nostr event, one JSON object per line; reads wait
+//	                   at its end like the log's
+//	board/post         write a signed post; read back "Seq: n" and the controller's note
+//	board/<seq>        a post, headers and body, its Nostr event's among them
 //	agents/<id>/card   the agent's AgentCard
 //	agents/<id>/status what it is doing now, one ndb line
 //	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]" and "park [reason]"
+//	new                read: a new draft of yours, its number n
+//	draft/<n>/text     your post: headers, a blank line and the text, in as many writes as it takes
+//	draft/<n>/send     read: posts the draft and answers "Seq: k" and the controller's note, or
+//	                   "Refused: <why>"; while board.minPostGapS keeps you from posting, the read
+//	                   waits, and the timer that frees your turn posts the draft and answers it
+//	inbox              read: the next post for you, one per open; with none, the read waits
+//	contacts/<name>    who a name on the board is: its card and its key
 //
-// Attach with your member id as user name to post and to use your ctl; any other name only reads.
-// The attach name <id> roots the tree at agents/<id>, the way A2A's tenant picks an agent.
+// new, draft, send and inbox work as a Hoare monitor (Condition in ../ninep/tree.ts): a read that
+// waits is answered with what it waited for, handed over by the post or timer that made it true,
+// before that post's own answer; board/log, older, works as a Mesa monitor, where a woken read
+// checks again.
+//
+// To post and to use your ctl, authenticate as your member id (NIP-42 over Tauth: identity.ts),
+// and sign each post with your key; an attach that did not authenticate is the user none, who
+// only reads. The attach name <id> roots the tree at agents/<id>, the way A2A's tenant picks an agent.
+// Next to the run's socket, <folder>/user serves the same files as the user, through a connection
+// the run authenticated with the user's key (USER_SOCKET): the user's shell posts there.
+import { dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
 import { cardText, ndbText } from "../card.ts";
+import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
 import { type Draft, draftText, entryText, parseDraft, parseEntry, splitMessage } from "../message.ts";
 import { formatNdb, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
-import { askFile, Change, dir, logFile, type Node, textFile } from "../ninep/tree.ts";
+import { OTRUNC, QTFILE } from "../ninep/fcall.ts";
+import { NONE } from "../ninep/server.ts";
+import { askFile, Change, Condition, dir, type Fid, logFile, type Node, qidPath, textFile } from "../ninep/tree.ts";
 import type { BoardEntry, MemberId, MemberView } from "../types.ts";
 import type { BoardDraft, BoardPage, LocalBoard } from "./store.ts";
 
@@ -57,8 +78,10 @@ export interface SwarmFilesSource {
 	goal: string;
 	/** The agents served: the run's members as they are now. */
 	views(): MemberView[];
-	/** A member's card. */
+	/** A member's card, with its public key. */
 	card(id: MemberId): AgentCard | undefined;
+	/** Every author's public key, by id; the ndb lists those with no card (the monitor, the user, the system) by key alone. */
+	keys?(): [string, string][];
 	/** Answers for cs: the host's registry, one per line (registry.ts). */
 	resolve?(query: string): string[];
 }
@@ -82,17 +105,255 @@ export function statusLine(v: MemberView): string {
 const answer = (headers: [string, string][], note?: string) =>
 	`${headers.map(([k, v]) => `${k}: ${v}`).join("\n")}\n\n${note ?? ""}`;
 
+/** Who the board's authors with no card are, for contacts/<name>. */
+const ABOUT: Record<string, string> = {
+	user: "The person who started this run, in their Pi session. Their posts come from /swarm board or from their shell, signed with their key.",
+	system: "swarmfs itself: the run's notices, such as a member that exited or the end of the run.",
+	monitor: "The run's monitor: it watches for members that stall and tells the coordinator.",
+};
+
 const logLine = (e: BoardEntry) => `${[e.seq, e.from, e.kind, ...e.to].join(" ")}\n`;
+
+/** What a refused draft's send answers: the reason in words, since a mount loses error text. */
+const refused = (why: string) => `Refused: ${why.replace(/^Post not sent: /, "")}\n`;
+
+/** A draft, from new: its author and its text so far, and the answer once it is posted. */
+interface Draft9 {
+	n: number;
+	owner: string;
+	text: Buffer;
+	/** While a read of its send posts it, or waits for its turn to. */
+	sending?: boolean;
+	sent?: string;
+}
+
+/** A draft whose send waits for its author's turn, and the condition its read waits on. */
+interface Queued {
+	draft: Draft9;
+	request: Extract<BoardRequest, { op: "post" }>;
+	turn: Condition<string>;
+}
+
+const EMPTY = new Uint8Array(0);
+const slice = (b: Uint8Array, offset: number, count: number) =>
+	offset >= b.length ? EMPTY : b.subarray(offset, offset + count);
+
+/** A file node of the post office, which takes the reader from its fid. */
+const officeFile = (path: string, mode: number, ops: Partial<Node>): Node => ({
+	name: path.split("/").at(-1)!,
+	qid: { type: QTFILE, vers: 0, path: qidPath(path) },
+	mode,
+	...ops,
+});
+
+/** Only someone who authenticated has drafts and an inbox. */
+function author(fid: Fid): string {
+	if (fid.uname === NONE) throw new Error("permission denied: authenticate first, to post and to have an inbox");
+	return fid.uname;
+}
+
+/** The post request a draft makes, as board/post makes it. */
+function postRequest(text: string): Extract<BoardRequest, { op: "post" }> {
+	const d = parseDraft(text);
+	const draft: BoardDraft = { text: d.text, ...(d.to ? { to: d.to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
+	if (d.ref) draft.ref = d.ref;
+	if (d.signed) draft.signed = d.signed;
+	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
+}
+
+/**
+ * The post office: new, draft/<n>/{text,send} and inbox, a Hoare monitor (see the header). Each
+ * reader is the user name its connection proved: a member, or the user.
+ */
+function postOffice(src: SwarmFilesSource) {
+	const drafts = new Map<number, Draft9>();
+	let next = 1;
+	let ended = false;
+	/** Per reader, the last post its inbox handed over, and the inbox reads that wait for the next. */
+	const handed = new Map<string, number>();
+	const inboxes = new Map<string, Condition<BoardEntry | undefined>>();
+	/** Per author, the drafts whose send waits for its turn under minPostGapS, and the timer that posts the first. */
+	const queues = new Map<string, Queued[]>();
+	const timers = new Map<string, NodeJS.Timeout>();
+
+	const inboxOf = (u: string) => {
+		let c = inboxes.get(u);
+		if (!c) {
+			c = new Condition();
+			inboxes.set(u, c);
+		}
+		return c;
+	};
+	/** Whether post `e` is for reader `u`'s inbox: one addressed to it, and every other author's post for the user, who oversees the run. */
+	const isFor = (u: string, e: BoardEntry) => e.from !== u && (u === "user" || e.to.includes(u));
+
+	/** Post the draft now. The inboxes it is for were answered inside the board's post (onPost), before this answer. */
+	async function commit(q: Omit<Queued, "turn">): Promise<string> {
+		try {
+			const reply = await src.handle(q.draft.owner, q.request);
+			if (!("entry" in reply)) return refused("the board did not post");
+			q.draft.sent = answer([["Seq", String(reply.entry.seq)]], reply.note);
+			return q.draft.sent;
+		} catch (err) {
+			return refused((err as Error).message);
+		}
+	}
+
+	/** When `who`'s turn comes, the timer is the signaler: it posts the first draft that waits, and hands its read the answer. */
+	function arm(who: string): void {
+		clearTimeout(timers.get(who));
+		timers.set(
+			who,
+			setTimeout(
+				async () => {
+					timers.delete(who);
+					const q = queues.get(who);
+					if (!q?.length || ended) return;
+					if (src.board.gapLeft(who) > 0) return arm(who);
+					const first = q.shift()!;
+					first.turn.signal(await commit(first));
+					if (q.length) arm(who);
+				},
+				Math.max(0, src.board.gapLeft(who)),
+			),
+		);
+	}
+
+	async function send(d: Draft9, signal: AbortSignal): Promise<string> {
+		if (d.sent) return d.sent;
+		if (d.sending) return refused("this draft is being sent already; the read of send that sends it gets the answer");
+		if (ended) return refused("the run has ended");
+		let request: Queued["request"];
+		try {
+			request = postRequest(d.text.toString("utf8"));
+		} catch (err) {
+			return refused((err as Error).message);
+		}
+		d.sending = true;
+		try {
+			const q = queues.get(d.owner) ?? [];
+			if (!q.length && src.board.gapLeft(d.owner) <= 0) return await commit({ draft: d, request });
+			// Its author's turn has not come: wait for it, behind the drafts that wait already.
+			const item: Queued = { draft: d, request, turn: new Condition() };
+			q.push(item);
+			queues.set(d.owner, q);
+			if (q.length === 1) arm(d.owner);
+			try {
+				return await item.turn.wait(signal);
+			} catch (err) {
+				const left = (queues.get(d.owner) ?? []).filter((x) => x !== item);
+				queues.set(d.owner, left);
+				if (!left.length) clearTimeout(timers.get(d.owner));
+				throw err;
+			}
+		} finally {
+			d.sending = false;
+		}
+	}
+
+	const newNode = officeFile("/new", 0o444, {
+		open(fid) {
+			const d: Draft9 = { n: next++, owner: author(fid), text: Buffer.alloc(0) };
+			drafts.set(d.n, d);
+			fid.aux = Buffer.from(`${d.n}\n`);
+		},
+		read: (fid, offset, count) => slice(fid.aux as Buffer, offset, count),
+	});
+
+	/** A draft's text changes only before its send. */
+	const unsent = (d: Draft9) => {
+		if (d.sent) throw new Error("this draft was posted; read new for another");
+		if (d.sending) throw new Error("this draft is being sent");
+	};
+	const draftDir = (d: Draft9): Node =>
+		dir(`/draft/${d.n}`, () => [
+			officeFile(`/draft/${d.n}/text`, 0o644, {
+				length: () => d.text.length,
+				open(_fid, mode) {
+					if (mode & OTRUNC) {
+						unsent(d);
+						d.text = Buffer.alloc(0);
+					}
+				},
+				write(_fid, offset, data) {
+					unsent(d);
+					const end = offset + data.length;
+					if (end > d.text.length) d.text = Buffer.concat([d.text, Buffer.alloc(end - d.text.length)]);
+					d.text.set(data, offset);
+					return data.length;
+				},
+				read: (_fid, offset, count) => slice(d.text, offset, count),
+			}),
+			officeFile(`/draft/${d.n}/send`, 0o444, {
+				async read(fid, offset, count, signal) {
+					fid.aux ??= Buffer.from(await send(d, signal));
+					return slice(fid.aux as Buffer, offset, count);
+				},
+			}),
+		]);
+	const mine = (fid: Fid) => [...drafts.values()].filter((d) => d.owner === fid.uname);
+	const draftsNode: Node = {
+		...dir("/draft", (fid) => mine(fid).map(draftDir)),
+		lookup(name, fid) {
+			const d = /^[1-9]\d*$/.test(name) ? drafts.get(Number(name)) : undefined;
+			return d && d.owner === fid.uname ? draftDir(d) : undefined;
+		},
+	};
+
+	const inboxNode = officeFile("/inbox", 0o444, {
+		async read(fid, offset, count, signal) {
+			if (fid.aux === undefined) {
+				const u = author(fid);
+				const after = handed.get(u) ?? 0;
+				let e = src.board.entries.find((x) => x.seq > after && isFor(u, x));
+				if (e) handed.set(u, e.seq);
+				else if (!ended) e = await inboxOf(u).wait(signal);
+				fid.aux = e ? Buffer.from(`${entryText(e, { event: false })}\n`) : EMPTY;
+			}
+			return slice(fid.aux as Uint8Array, offset, count);
+		},
+	});
+
+	return {
+		nodes: [newNode, draftsNode, inboxNode],
+		/** A post was made: hand it to each inbox read that waits for it, inside the post, before its poster is answered. */
+		onPost(e: BoardEntry): void {
+			for (const [u, c] of inboxes) if (c.waiting && isFor(u, e) && c.signal(e)) handed.set(u, e.seq);
+		},
+		/** The run ended: inbox reads that wait get end of file, and sends that wait are refused. */
+		end(): void {
+			ended = true;
+			for (const c of inboxes.values()) c.signalAll(undefined);
+			for (const [who, q] of queues) {
+				clearTimeout(timers.get(who));
+				for (const item of q.splice(0)) item.turn.signal(refused("the run has ended"));
+			}
+		},
+	};
+}
 
 /**
  * The tree, and end(): after it, the log ends and its waiting reads return end of file.
  */
-export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname: string): Node; end(): void } {
+export function swarmFiles(src: SwarmFilesSource): {
+	attach(uname: string, aname: string): Node;
+	end(): void;
+	/** What contacts/<id> says, or undefined when the run has no author `id`. */
+	contact(id: string): string | undefined;
+} {
 	const change = new Change();
+	const eventLine = (e: BoardEntry) => {
+		const ev = eventOf(e);
+		return ev ? `${JSON.stringify(ev)}\n` : "";
+	};
 	let log = Buffer.from(src.board.entries.map(logLine).join(""));
+	let events = Buffer.from(src.board.entries.map(eventLine).join(""));
 	let ended = false;
+	const office = postOffice(src);
 	src.board.subscribe((e) => {
 		log = Buffer.concat([log, Buffer.from(logLine(e))]);
+		events = Buffer.concat([events, Buffer.from(eventLine(e))]);
+		office.onPost(e);
 		change.notify();
 	});
 
@@ -100,6 +361,7 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 		const d = parseDraft(request);
 		const draft: BoardDraft = { text: d.text, ...(d.to ? { to: d.to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
 		if (d.ref) draft.ref = d.ref;
+		if (d.signed) draft.signed = d.signed;
 		const reply = await src.handle(fid.uname, {
 			op: "post",
 			draft,
@@ -112,10 +374,12 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 	const postFile = (e: BoardEntry) =>
 		textFile(`/board/${e.seq}`, () => entryText(e), { mtime: () => Math.floor(e.ts / 1000) });
 	const logNode = logFile("/board/log", { bytes: () => log, change, ended: () => ended });
+	const eventsNode = logFile("/board/events", { bytes: () => events, change, ended: () => ended });
 	const board: Node = {
-		...dir("/board", () => [logNode, post, ...src.board.entries.map(postFile)]),
+		...dir("/board", () => [logNode, eventsNode, post, ...src.board.entries.map(postFile)]),
 		lookup(name) {
 			if (name === "log") return logNode;
+			if (name === "events") return eventsNode;
 			if (name === "post") return post;
 			const e = /^[1-9]\d*$/.test(name) ? src.board.entries.find((x) => x.seq === Number(name)) : undefined;
 			return e && postFile(e);
@@ -180,19 +444,60 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 	};
 	const agents = () => src.views().filter((v) => v.role !== "monitor");
 
+	// contacts/<name>: who each author of the board is, for anyone in doubt about a name.
+	const keys = () => new Map(src.keys?.() ?? []);
+	const people = () => {
+		const ids = [...agents().map((v) => v.id), ...keys().keys()];
+		return [...new Set(ids)].filter((id) => src.card(id) || keys().has(id));
+	};
+	const contactText = (id: string) => {
+		const card = src.card(id);
+		const v = src.views().find((x) => x.id === id);
+		const status = v ? statusLine(v) : "";
+		if (card) return cardText(id, card) + status;
+		const about = ABOUT[id] ?? "An author on this board.";
+		return (
+			formatNdb([
+				[
+					[
+						{ attr: "agent", val: id },
+						{ attr: "pubkey", val: keys().get(id) ?? "" },
+					],
+					[{ attr: "description", val: about }],
+				],
+			]) + status
+		);
+	};
+	const contactFile = (id: string) => textFile(`/contacts/${id}`, () => contactText(id));
+	const contacts: Node = {
+		...dir("/contacts", () => people().map(contactFile)),
+		lookup: (name) => (people().includes(name) ? contactFile(name) : undefined),
+	};
+
 	const root = dir("/", () => [
 		textFile("/ndb", () =>
-			formatNdb(
-				agents().flatMap((v) => {
+			formatNdb([
+				...agents().flatMap((v) => {
 					const card = src.card(v.id);
 					return card ? parseNdb(cardText(v.id, card)) : [];
 				}),
-			),
+				// The authors with no card here (the monitor, the user, the system): their key alone.
+				...(src.keys?.() ?? [])
+					.filter(([id]) => !agents().some((v) => v.id === id && src.card(id)))
+					.map(([id, pubkey]) => [
+						[
+							{ attr: "agent", val: id },
+							{ attr: "pubkey", val: pubkey },
+						],
+					]),
+			]),
 		),
 		...(src.resolve ? [askFile("/cs", (_fid, request) => `${src.resolve!(request).join("\n")}\n`)] : []),
 		textFile("/goal", () => `${src.goal}\n`),
 		board,
 		dir("/agents", () => agents().map(agent)),
+		...office.nodes,
+		contacts,
 	]);
 
 	return {
@@ -205,25 +510,96 @@ export function swarmFiles(src: SwarmFilesSource): { attach(uname: string, aname
 		end() {
 			ended = true;
 			change.notify();
+			office.end();
 		},
+		contact: (id) => (people().includes(id) ? contactText(id) : undefined),
 	};
 }
 
+/** The user's socket's name, in the folder of the run's socket. */
+export const USER_SOCKET = "user";
+
+/** The path of the user's socket for a run whose files are at `addr` (unix!<folder>/swarm), if it is a Unix socket. */
+export function userSocketOf(addr: string): string | undefined {
+	const m = /^unix!(.+)$/.exec(addr);
+	return m ? join(dirname(m[1]!), USER_SOCKET) : undefined;
+}
+
+/** The public keys the run's ndb lists, by agent. */
+export async function readKeys(c: Client): Promise<Map<string, string>> {
+	const keys = new Map<string, string>();
+	for (const e of parseNdb(await c.readText("ndb"))) {
+		const pairs = e.flat();
+		const agent = pairs.find((q) => q.attr === "agent")?.val;
+		const pubkey = pairs.find((q) => q.attr === "pubkey")?.val;
+		if (agent && pubkey) keys.set(agent, pubkey);
+	}
+	return keys;
+}
+
+/**
+ * A draft signed as `signer` (identity.ts): the recipients it names by key, from `keyOf`, and the
+ * post it refs by its event id, from board/<ref>. Its text is cleaned and trimmed first, since the
+ * signature covers it as it is.
+ */
+export async function signDraft(
+	c: Client,
+	signer: Signer,
+	d: Draft,
+	keyOf: (id: string) => Promise<string | undefined>,
+	now = Date.now(),
+): Promise<Draft> {
+	const text = cleanText(d.text).trim();
+	if (!text) throw new Error("post_message needs some text");
+	const to = d.to ?? [];
+	const keys = new Map<string, string>();
+	for (const id of new Set(to.map((t) => t.replace(/^@/, "")))) {
+		const k = await keyOf(id);
+		if (k) keys.set(id, k);
+	}
+	const refId = d.ref
+		? await c.readText(`board/${d.ref}`).then(
+				(t) => parseEntry(t).nostr?.id,
+				() => undefined,
+			)
+		: undefined;
+	const e = signer.sign(
+		postTemplate(
+			{ kind: d.kind ?? "message", text, to, ...(d.ref ? { ref: d.ref } : {}), created_at: Math.floor(now / 1000) },
+			(id) => keys.get(id),
+			() => refId,
+		),
+	);
+	return { ...d, text, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } };
+}
+
+/** How a client authenticates to the run's files as `signer`: NIP-42's answer for the address it dials. */
+export const authFor =
+	(signer: Signer, dial: string) =>
+	(said: string): string =>
+		authAnswer(signer, dial, parseAuthMessage(said));
+
 /**
  * A member's side of the board: the three requests its tools make, as file operations. It dials
- * on first use and again after the connection drops.
+ * on first use and again after the connection drops, authenticating once per connection, and signs
+ * each post with the member's key.
  */
 export class BoardFiles {
 	private conn: Promise<Client> | undefined;
+	private keys: Map<string, string> | undefined;
 
 	constructor(
 		private dial: string,
 		readonly member: MemberId,
+		private signer?: Signer,
 	) {}
 
 	private client(): Promise<Client> {
 		if (!this.conn)
-			this.conn = Client.dial(this.dial, { uname: this.member }).then(
+			this.conn = Client.dial(this.dial, {
+				uname: this.member,
+				...(this.signer ? { auth: authFor(this.signer, this.dial) } : {}),
+			}).then(
 				(c) => {
 					c.onHangup(() => {
 						this.conn = undefined;
@@ -244,12 +620,42 @@ export class BoardFiles {
 		return out;
 	}
 
+	/** A teammate's public key, from the run's ndb (read again for one it has not seen). */
+	private async keyOf(c: Client, id: string): Promise<string | undefined> {
+		if (!this.keys?.has(id)) this.keys = await readKeys(c);
+		return this.keys.get(id);
+	}
+
+	/**
+	 * Post through the post office (see the header): a new draft, its text, then a read of its send,
+	 * which waits for the member's turn under minPostGapS rather than refusing. The member's process
+	 * signs the draft with its key: the member's model never sees a signature.
+	 */
 	async post(draft: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
-		const { headers, body } = splitMessage(await c.ask("board/post", draftText(draft)), ["seq"]);
+		const signed = this.signer ? await signDraft(c, this.signer, draft, (id) => this.keyOf(c, id)) : draft;
+		const n = (await c.readText("new")).trim();
+		await c.writeFile(`draft/${n}/text`, draftText(signed));
+		const said = await c.readText(`draft/${n}/send`);
+		if (said.startsWith("Refused: ")) throw new Error(`Post not sent: ${said.slice("Refused: ".length).trim()}`);
+		const { headers, body } = splitMessage(said, ["seq"]);
 		const [entry] = await this.posts(c, headers.get("seq"));
 		if (!entry) throw new Error("the board did not say which post it made");
 		return body ? { entry, note: body } : { entry };
+	}
+
+	/** Who `name` is in the run: its contacts/<name> file, or undefined when the run has no one by that name. */
+	async contact(name: string): Promise<string | undefined> {
+		if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return undefined;
+		const c = await this.client();
+		return c.readText(`contacts/${name}`).catch(() => undefined);
+	}
+
+	/** The run's authors and their public keys, from its ndb. */
+	async people(): Promise<Map<string, string>> {
+		const c = await this.client();
+		this.keys = await readKeys(c);
+		return this.keys;
 	}
 
 	async read(after?: number, limit?: number): Promise<{ page: BoardPage; note?: string }> {

@@ -1,11 +1,11 @@
-// The SWARM.md prompt layer: templated sections that make up each member's prompt, the wakes,
-// keep-going, time-warning and final messages, and the board tools' descriptions.
+// The SWARM.md prompt layer, the run's script: templated sections that make up each member's
+// prompt, the wakes, keep-going, time-warning and final messages, and the board tools' descriptions.
+// What each role is for is not here but in the agent's SOUL.md (home.ts).
 // Format and lookup order: docs/swarm-md.md.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { MemberRole } from "./types.ts";
 
 export const BUNDLED_SWARM_MD = join(dirname(fileURLToPath(import.meta.url)), "prompts", "SWARM.md");
 /**
@@ -14,25 +14,14 @@ export const BUNDLED_SWARM_MD = join(dirname(fileURLToPath(import.meta.url)), "p
  */
 export const SWARM_MD_ENV = "SWARMFS_MD";
 
-export const SECTIONS = [
-	"team",
-	"board",
-	"role: coordinator",
-	"role: worker",
-	"role: verifier",
-	"wake",
-	"wake: coordinator",
-	"keep-going",
-	"time-warning",
-	"final",
-] as const;
+export const SECTIONS = ["team", "board", "wake", "wake: coordinator", "keep-going", "time-warning", "final"] as const;
 export type Section = (typeof SECTIONS)[number];
 /**
  * A section's variant for a folder that is not in a git repository, where members work in
  * subfolders of their own and there is no team branch: `## team (no git)` replaces `## team` there.
  */
 export const NO_GIT = " (no git)";
-export const TOOLS = ["post_message", "read_board", "swarm_wait"] as const;
+export const TOOLS = ["post_message", "read_board", "swarm_wait", "whois"] as const;
 export type BoardTool = (typeof TOOLS)[number];
 
 /** Placeholders a section may use. Anything else in `{{…}}` is an error, so typos fail early. */
@@ -53,6 +42,7 @@ export const PLACEHOLDERS = [
 	"minutes",
 	"finish",
 	"finish_now",
+	"specs",
 ] as const;
 export type Vars = Partial<Record<(typeof PLACEHOLDERS)[number], string | number>>;
 
@@ -102,6 +92,10 @@ export function parseSwarmMd(text: string, source = "SWARM.md"): Pick<SwarmPromp
 			tools[tool] = t;
 		} else if ((SECTIONS as readonly string[]).includes(name.replace(NO_GIT, ""))) {
 			sections[name as Section] = body;
+		} else if (name.startsWith("role:")) {
+			throw new Error(
+				`${source}: "## ${name}" is no longer a SWARM.md section. What a role is for is now its default SOUL.md (src/souls/<role>.md), and an agent's own SOUL.md, in ~/.pi/agent/agents/<id>/, replaces it. Move the duty there, and what the run needs from that role into ## team.`,
+			);
 		} else {
 			throw new Error(`${source}: unknown section "## ${name}" (sections: ${SECTIONS.join(", ")}, tool: <name>)`);
 		}
@@ -182,10 +176,7 @@ export function section(p: SwarmPrompts, name: Section, vars: Vars): string | un
 	return body ? render(body, vars) : undefined;
 }
 
-/** A member's appended system prompt: team, board and its role's section. */
-export function memberSystemPrompt(p: SwarmPrompts, role: MemberRole, vars: Vars): string {
-	const roleSection = `role: ${role}` as Section;
-	return [section(p, "team", vars), section(p, "board", vars), section(p, roleSection, vars)]
-		.filter(Boolean)
-		.join("\n\n");
+/** A member's appended system prompt: the team and board sections. Its soul comes in a section of its own. */
+export function memberSystemPrompt(p: SwarmPrompts, vars: Vars): string {
+	return [section(p, "team", vars), section(p, "board", vars)].filter(Boolean).join("\n\n");
 }

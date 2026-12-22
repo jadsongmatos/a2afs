@@ -6,6 +6,7 @@ import { CombinedAutocompleteProvider, Editor, type SlashCommand, type TUI } fro
 import { describe, expect, it } from "vitest";
 import { memberCard } from "../src/card.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
+import { makeHome } from "../src/home.ts";
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
 import { Registry } from "../src/registry.ts";
 import { FixtureSource } from "../src/source.ts";
@@ -107,8 +108,8 @@ function fakeFactory(
 			compact: async (id) => `Compacted @${id}`,
 			replace: async (id) => `Replaced @${id}`,
 			recent: () => [],
-			setCoordinatorBusy: (b) => {
-				log.push(`busy ${b}`);
+			setCoordinatorBusy: (b, failed) => {
+				log.push(`busy ${b}${failed ? ` (${failed})` : ""}`);
 			},
 			recordCoordinatorUsage: (u) => {
 				log.push(`usage ${u.costUsd}`);
@@ -286,7 +287,14 @@ describe("extension wiring", () => {
 		expect([...f.commands.keys()]).toEqual(["swarm"]);
 		expect([...f.shortcuts.keys()].sort()).toEqual(["alt+s", "alt+t", "alt+w"]);
 		expect(f.renderers).toEqual(new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents"]));
-		expect([...f.tools.keys()].sort()).toEqual(["post_message", "read_board", "swarm_finish", "swarm_plan"]);
+		expect([...f.tools.keys()].sort()).toEqual([
+			"post_message",
+			"read_board",
+			"remember",
+			"swarm_finish",
+			"swarm_plan",
+			"whois",
+		]);
 		expect(f.active()).toEqual(["read", "bash"]);
 	});
 
@@ -370,6 +378,26 @@ describe("extension wiring", () => {
 			await swarm("agents a b c");
 			expect(f.notes.at(-1)).toContain("Usage: /swarm agents [<attr>=<value>]");
 			await registry.unregister("run-1");
+		} finally {
+			if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = saved;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("Start names the agents the plan makes: those with no folder of their own yet", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "swarm-new-agents-"));
+		const saved = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = dir;
+		try {
+			makeHome("verifier", { PI_CODING_AGENT_DIR: dir });
+			const f = fakePi();
+			await f.swarmPlan();
+			const made = /, makes (?:a new agent|\d+ new agents) \(([^)]*)\)$/.exec(f.selects[0]![0]!)?.[1]?.split(", ");
+			expect(made).toContain("@coordinator");
+			expect(made?.some((a) => a.startsWith("@worker"))).toBe(true);
+			expect(made).not.toContain("@verifier");
+			expect(made).not.toContain("@monitor");
 		} finally {
 			if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = saved;
@@ -481,6 +509,45 @@ describe("extension wiring", () => {
 		f.handlers.get("agent_start")?.({}, f.ctx);
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.log).toEqual(expect.arrayContaining(["busy true", "busy false"]));
+	});
+
+	it("a coordinator turn that ends on a model API error is reported as failed, unless Pi got past it or the user aborted", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		const turn = (replies: object[], settled: object = {}) => {
+			f.handlers.get("agent_start")?.({}, f.ctx);
+			for (const r of replies) f.handlers.get("message_end")?.({ message: { role: "assistant", ...r } }, f.ctx);
+			f.handlers.get("agent_settled")?.(settled, f.ctx);
+			return f.log.filter((l) => l.startsWith("busy false")).at(-1);
+		};
+		const error = { stopReason: "error", errorMessage: "503: overloaded" };
+		expect(turn([{ stopReason: "toolUse" }, error])).toBe("busy false (503: overloaded)");
+		// The error does not outlive its turn.
+		expect(turn([{ stopReason: "stop" }])).toBe("busy false");
+		expect(turn([error, { stopReason: "stop" }])).toBe("busy false");
+		expect(turn([error], { aborted: true })).toBe("busy false");
+		expect(turn([])).toBe("busy false");
+	});
+
+	it("a resumed coordinator turn starts with the note, then the posts of the failed one", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		const resumed = "Your last turn stopped early because the model's API failed (503 overloaded).";
+		const post: BoardEntry = {
+			seq: 9,
+			ts: 0,
+			from: "verifier",
+			to: ["coordinator"],
+			kind: "message",
+			text: "signed off",
+		};
+		f.seen.opts!.onCoordinatorMention!([post], { triggerTurn: true, resumed });
+		expect(f.messages.at(-1)?.content).toMatch(
+			/^Your last turn stopped early .*\n\nBoard posts for you \(@coordinator\), that turn's again and any since:\n\n[\s\S]*signed off/,
+		);
+		// A failed turn the user started may have had no posts.
+		f.seen.opts!.onCoordinatorMention!([], { triggerTurn: true, resumed });
+		expect(f.messages.at(-1)?.content).toBe(resumed);
 	});
 
 	it("the planning turn holds its slot and is charged before members start", async () => {
@@ -987,6 +1054,24 @@ describe("finishing and planning", () => {
 		// Later turns are left alone.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.notes.filter((n) => n.includes("did not propose a plan"))).toHaveLength(1);
+	});
+
+	it("a planning turn the model's API failed says so, not that the model proposed no plan", async () => {
+		const f = fakePi();
+		await f.commands.get("swarm")?.handler("Build gguf-peek", f.ctx);
+		const fail = () => {
+			const message = { role: "assistant", stopReason: "error", errorMessage: '503: {"message":"Overloaded"}' };
+			f.handlers.get("message_end")?.({ message }, f.ctx);
+			f.handlers.get("agent_settled")?.({}, f.ctx);
+		};
+		fail();
+		// The one reminder is a second try.
+		expect(f.userMessages).toHaveLength(2);
+		fail();
+		expect(f.userMessages).toHaveLength(2);
+		expect(f.notes.at(-1)).toBe(
+			"The model's API failed (503 Overloaded) before the model proposed a plan, so no swarm was started. Run /swarm Build gguf-peek again once it answers.",
+		);
 	});
 
 	it("a planning turn that calls swarm_plan is not nudged", async () => {

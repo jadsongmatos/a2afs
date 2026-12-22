@@ -20,9 +20,9 @@ export interface Node {
 	/** Permission bits, with DMDIR for a directory. */
 	readonly mode: number;
 	/** A directory's entries now. */
-	children?(fid: Fid): Node[];
+	children?(fid: Fid): Node[] | Promise<Node[]>;
 	/** One entry by name; by default, the child of that name. */
-	lookup?(name: string, fid: Fid): Node | undefined;
+	lookup?(name: string, fid: Fid): Node | undefined | Promise<Node | undefined>;
 	/** Size in bytes, for stat; the fid is the one stat or the directory read came through. */
 	length?(fid: Fid): number;
 	mtime?(): number;
@@ -101,7 +101,10 @@ export function askFile(
 	};
 }
 
-/** Wakes everyone waiting for a change. */
+/**
+ * Wakes everyone waiting for a change, as a Mesa monitor's notify does: each woken read checks
+ * again whether what it waits for is there (logFile).
+ */
 export class Change {
 	private waiters = new Set<() => void>();
 
@@ -125,6 +128,55 @@ export class Change {
 
 	notify(): void {
 		for (const w of [...this.waiters]) w();
+	}
+}
+
+/**
+ * A condition of a Hoare monitor. The 9P server is the monitor: it handles one request at a time,
+ * and a read it holds unanswered is a wait, with the client blocked in its own read. signal(v)
+ * hands `v`, what made the condition true, to the first waiting read at once, and that read is
+ * answered before the request or timer that signaled it (signal and urgent wait). So the woken
+ * read never checks its condition again, and nothing happens between the signal and its answer.
+ * A Tflush takes its read out of the queue, and nothing is handed to it.
+ */
+export class Condition<T> {
+	private queue: { give(v: T): void }[] = [];
+
+	/** How many reads wait. */
+	get waiting(): number {
+		return this.queue.length;
+	}
+
+	/** Holds the caller until a signal hands it a value, or rejects when `signal` aborts (a Tflush). */
+	wait(signal: AbortSignal): Promise<T> {
+		return new Promise((res, rej) => {
+			if (signal.aborted) return rej(new Error("interrupted"));
+			const waiter = {
+				give: (v: T) => {
+					signal.removeEventListener("abort", stop);
+					res(v);
+				},
+			};
+			const stop = () => {
+				this.queue = this.queue.filter((w) => w !== waiter);
+				rej(new Error("interrupted"));
+			};
+			signal.addEventListener("abort", stop, { once: true });
+			this.queue.push(waiter);
+		});
+	}
+
+	/** Hands `v` to the first waiting read; false when no read waits. */
+	signal(v: T): boolean {
+		const w = this.queue.shift();
+		if (!w) return false;
+		w.give(v);
+		return true;
+	}
+
+	/** Hands `v` to every waiting read: what they wait for will not come. */
+	signalAll(v: T): void {
+		while (this.signal(v));
 	}
 }
 

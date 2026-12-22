@@ -50,8 +50,20 @@ export class Client {
 		sock.on("close", () => this.shut(new Error("9P connection closed")));
 	}
 
-	/** Connect to `dial` (unix!/path or tcp!host!port) and attach as `uname` to the tree `aname`. */
-	static async dial(dial: string, opts: { uname: string; aname?: string; msize?: number }): Promise<Client> {
+	/**
+	 * Connect to `dial` (unix!/path or tcp!host!port) and attach as `uname` to the tree `aname`.
+	 * With `auth`, authenticate first: read the server's challenge from an auth fid, and write
+	 * `auth`'s answer to it. A server that refuses to authenticate, or refuses the answer, fails the dial.
+	 */
+	static async dial(
+		dial: string,
+		opts: {
+			uname: string;
+			aname?: string;
+			msize?: number;
+			auth?: (challenge: string) => string | Promise<string>;
+		},
+	): Promise<Client> {
 		const where = parseDial(dial);
 		const sock = await new Promise<Socket>((res, rej) => {
 			const s = "path" in where ? createConnection(where.path) : createConnection(where.port, where.host);
@@ -65,7 +77,27 @@ export class Client {
 			});
 			if (v.version !== VERSION) throw new Error(`server speaks ${v.version}, not ${VERSION}`);
 			c.msize = v.msize;
-			await c.rpc({ type: "Tattach", fid: c.root, afid: NOFID, uname: opts.uname, aname: opts.aname ?? "" }, "Rattach");
+			const aname = opts.aname ?? "";
+			let afid = NOFID;
+			if (opts.auth) {
+				afid = c.fid();
+				try {
+					await c.rpc({ type: "Tauth", afid, uname: opts.uname, aname }, "Rauth");
+					const said: Buffer[] = [];
+					for (let off = 0; ; ) {
+						const r = await c.rpc({ type: "Tread", fid: afid, offset: BigInt(off), count: c.iounit }, "Rread");
+						if (!r.data.length) break;
+						said.push(Buffer.from(r.data));
+						off += r.data.length;
+					}
+					const answer = Buffer.from(await opts.auth(Buffer.concat(said).toString("utf8")), "utf8");
+					await c.rpc({ type: "Twrite", fid: afid, offset: 0n, data: answer }, "Rwrite");
+				} catch (err) {
+					throw new Error(`could not authenticate as ${opts.uname}: ${(err as Error).message}`);
+				}
+			}
+			await c.rpc({ type: "Tattach", fid: c.root, afid, uname: opts.uname, aname }, "Rattach");
+			if (afid !== NOFID) await c.rpc({ type: "Tclunk", fid: afid }, "Rclunk");
 		} catch (err) {
 			c.close();
 			throw err;

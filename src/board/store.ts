@@ -2,8 +2,10 @@
 // plan.json, members.json and results.json beside it. Members reach it through the run's files (files.ts).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { cleanText, eventId, postTemplate, type Signer, SKEW_S, verifyEvent } from "../identity.ts";
+import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
-import type { BoardEntry, MemberId, PostKind } from "../types.ts";
+import type { BoardEntry, MemberId, PostKind, PostSignature } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
 
 export interface BoardDraft {
@@ -11,6 +13,23 @@ export interface BoardDraft {
 	kind?: PostKind;
 	text: string;
 	ref?: number;
+	/**
+	 * The author's signature, for a post its author signed elsewhere (a member, through the files).
+	 * The text is then taken as it is, since the signature covers it.
+	 */
+	signed?: Signed;
+	/** Wakes only those it is for: the board's wake rules (threads, channel) add no one. */
+	mentionsOnly?: boolean;
+}
+
+/**
+ * The keys a board signs and checks posts with (identity.ts): every author's public key, and the
+ * signers of the authors who post from this process (the system, the monitor, the coordinator and
+ * the user). With keys, every post is signed: by its signer here, or by its author elsewhere.
+ */
+export interface BoardKeys {
+	pubkeyOf(author: string): string | undefined;
+	signer(author: string): Signer | undefined;
 }
 
 export interface BoardPage {
@@ -37,6 +56,8 @@ export class LocalBoard implements BoardBackend {
 	readonly cursors = new Map<MemberId, number>();
 	private listeners = new Set<(e: BoardEntry) => void>();
 	readonly file: string;
+	/** The keys posts are signed and checked with; without them (as in some tests), posts are not signed. */
+	keys: BoardKeys | undefined;
 
 	constructor(
 		readonly dir: string,
@@ -104,12 +125,22 @@ export class LocalBoard implements BoardBackend {
 			throw new Error(
 				`Post not sent: you have used all ${maxPosts} of your posts in this run. Keep working without posting.`,
 			);
-		const last = mine.at(-1);
-		if (minPostGapS && last) {
-			const wait = Math.ceil(minPostGapS - (this.clock() - last.ts) / 1000);
-			if (wait > 0)
-				throw new Error(`Post not sent: wait ${wait}s; the board allows one post every ${minPostGapS}s per member.`);
-		}
+		const gap = this.gapLeft(author);
+		if (gap > 0)
+			throw new Error(
+				`Post not sent: wait ${Math.ceil(gap / 1000)}s; the board allows one post every ${minPostGapS}s per member.`,
+			);
+	}
+
+	/**
+	 * Milliseconds until `author` may post again under board.minPostGapS, counted from its last post
+	 * that is not a brief; 0 when it may post now.
+	 */
+	gapLeft(author: MemberId): number {
+		const { minPostGapS } = this.rules;
+		if (!minPostGapS) return 0;
+		const last = this.entries.findLast((e) => e.from === author && e.kind !== "brief");
+		return last ? Math.max(0, minPostGapS * 1000 - (this.clock() - last.ts)) : 0;
 	}
 
 	/** How many more posts `author` may make in this run under board.maxPosts (Infinity without it). */
@@ -120,11 +151,28 @@ export class LocalBoard implements BoardBackend {
 	}
 
 	postSync(author: BoardEntry["from"], draft: BoardDraft): BoardEntry {
-		const text = draft.text.trim();
-		if (!text) throw new Error("post_message needs some text");
+		const text = draft.signed ? draft.text : cleanText(draft.text).trim();
+		if (!text.trim()) throw new Error("post_message needs some text");
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
 		const unknown = to.filter((t) => !this.roster.includes(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
+		// Whom the author named: the recipients its signature covers, before the board adds any.
+		const named = [...new Set(to)];
+		if (draft.kind === "reject") {
+			// A refusal names the request it refuses, and goes to whoever made it, whatever their role.
+			const asked = draft.ref ? this.entries.find((e) => e.seq === draft.ref) : undefined;
+			if (!asked)
+				throw new Error(
+					"Post not sent: a reject refuses one request. Set ref to the number of the post you refuse, and post again.",
+				);
+			if (asked.from === author)
+				throw new Error(`Post not sent: #${asked.seq} is your own post; you cannot refuse it.`);
+			if (asked.from === "system" || asked.kind === "system" || asked.kind === "alert")
+				throw new Error(
+					`Post not sent: #${asked.seq} is a ${asked.kind} post, not a request. Refuse a brief or a teammate's request.`,
+				);
+			if (asked.from !== "user" && !to.includes(asked.from)) to.push(asked.from);
+		}
 		const entry: BoardEntry = {
 			seq: this.last + 1,
 			ts: this.clock(),
@@ -135,14 +183,55 @@ export class LocalBoard implements BoardBackend {
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
 		entry.to = this.recipients(entry);
-		const wake = this.wakeesFor(entry);
+		const wake = draft.mentionsOnly ? entry.to : this.wakeesFor(entry);
 		if (wake.length !== entry.to.length) entry.wake = wake;
+		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
 		appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
 		this.entries.push(entry);
 		// Posting does not advance the author's read cursor: a mention that arrived after its last
 		// read must stay unread until it is read or delivered.
 		for (const l of this.listeners) l(entry);
 		return entry;
+	}
+
+	/**
+	 * A post's Nostr event: the author's own signature checked, or made here by the author's signer.
+	 * Throws, with what to do, when the post is not the author's to make. Two posts alike, by one
+	 * author in one second, are one event: posted twice, they share it. A signed post comes only
+	 * through a connection its author authenticated, so no one else can post it again.
+	 */
+	private signature(
+		keys: BoardKeys,
+		author: string,
+		kind: PostKind,
+		text: string,
+		named: MemberId[],
+		ref: number | undefined,
+		signed: Signed | undefined,
+	): PostSignature {
+		const idOf = (seq: number) => this.entries.find((e) => e.seq === seq)?.nostr?.id;
+		const created_at = signed?.created_at ?? Math.floor(this.clock() / 1000);
+		const t = postTemplate(
+			{ kind, text, to: named, ...(ref ? { ref } : {}), created_at },
+			(id) => keys.pubkeyOf(id),
+			idOf,
+		);
+		if (signed) {
+			const pubkey = keys.pubkeyOf(author);
+			if (!pubkey) throw new Error(`Post not sent: @${author} has no key in this run.`);
+			if (signed.pubkey !== pubkey) throw new Error(`Post not sent: it is signed with a key that is not @${author}'s.`);
+			const e = { ...t, pubkey, sig: signed.sig };
+			const id = eventId(e);
+			const bad = verifyEvent({ ...e, id });
+			if (bad) throw new Error(`Post not sent: its signature does not check, since ${bad}.`);
+			if (Math.abs(created_at - Date.now() / 1000) > SKEW_S)
+				throw new Error("Post not sent: it was signed more than 10 minutes from now. Sign it again.");
+			return { id, pubkey, created_at, tags: t.tags, sig: signed.sig };
+		}
+		const signer = keys.signer(author);
+		if (!signer) throw new Error(`Post not sent: @${author} signs its own posts, and this one has no signature.`);
+		const e = signer.sign(t);
+		return { id: e.id, pubkey: e.pubkey, created_at: e.created_at, tags: e.tags, sig: e.sig };
 	}
 
 	async post(author: BoardEntry["from"], draft: BoardDraft): Promise<BoardEntry> {

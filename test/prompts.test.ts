@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LocalBoard } from "../src/board/store.ts";
-import { finishNow, memberPrompt, promptVars } from "../src/controller/controller.ts";
-import { outsideWorkspace, postedText, toolText } from "../src/member.ts";
+import { finishNow, memberPrompt, promptVars, specsText } from "../src/controller/controller.ts";
+import { defaultSoul } from "../src/home.ts";
+import { onlyAgentsMd, outsideWorkspace, postedText, toolText } from "../src/member.ts";
 import { buildPlan, type PlanInput, planningPrompt, relativeBriefs } from "../src/plan.ts";
 import { loadPrompts, NO_GIT, parseSwarmMd, render, SECTIONS, section, TOOLS, withoutGit } from "../src/prompts.ts";
 import type { HostedModel } from "../src/types.ts";
@@ -42,7 +43,7 @@ describe("SWARM.md", () => {
 		expect(p.hash).toMatch(/^[0-9a-f]{8}$/);
 	});
 
-	it("composes a member's prompt from team, board and role sections", () => {
+	it("composes a member's prompt from the team and board sections", () => {
 		const p = loadPrompts(dir(), {});
 		const w = plan.members.find((m) => m.id === "worker-1")!;
 		const text = memberPrompt(plan, w, "/tmp/wt", p, "swarm/run/main");
@@ -52,29 +53,52 @@ describe("SWARM.md", () => {
 		expect(text).toContain("Your brief: Own wc");
 		expect(text).toContain("claim your piece");
 		expect(text).not.toContain("{{");
+		// How each role works on the team branch is the run's, so every member reads all of it.
+		expect(text).toContain(
+			"A worker lands small commits on `swarm/run/main` often, and @mentions @verifier with the commit SHA when a piece is ready for checking.",
+		);
 		const v = memberPrompt(plan, plan.members.find((m) => m.id === "verifier")!, "/tmp/s", p, "b");
-		expect(v).toContain("You never change the program");
 		expect(v).toContain("without file-editing tools");
+		expect(v).toContain("Its checkout is detached at the latest commit of `b`");
+		expect(v).toContain(
+			"Only a sign-off naming the latest commit, posted after it ran the tests with its checkout at that commit, lets the run finish.",
+		);
+		const nv = memberPrompt(plan, plan.members.find((m) => m.id === "verifier")!, "/tmp/s", p, "b", true);
+		// Without git it tests copies of every worker's whole folder, so its sign-off can cover them.
+		expect(nv).toContain("copies every worker's whole folder into its own, unchanged, so each file keeps its path");
+		expect(nv).toContain("If two workers have different files at the same path, it does not sign off");
+		expect(nv).not.toContain("detached");
+	});
+
+	it("gives each role a default soul: its duty, the same in any run", () => {
+		const v = defaultSoul("verifier");
+		expect(v).toContain("you never change the program");
 		// A Qwen3.5-9B verifier re-implemented the code and tests inline and passed a CLI that read
-		// its filename instead of the file: it runs the committed tests and the real program.
-		expect(v).toContain("run the committed tests as they are, with the project's own test command.");
+		// its filename instead of the file: it runs the team's tests and the real program.
+		expect(v).toContain("Then run the team's tests as they are, with the project's own test command.");
 		// A verifier ran `cd test && python3 -m unittest …` while the goal's command, run from the top,
 		// found no tests: the goal's own check command is run as written, from the top.
 		expect(v).toContain(
-			"If the goal or your brief gives a command to check the work, run that command exactly as written, from the top of your checkout (your workspace), never from a subfolder",
+			"If the goal or your brief gives a command to check the work, run that command exactly as written, from the top of your workspace, never from a subfolder",
 		);
 		expect(v).toMatch(/Never rewrite them, or the code they test, in a script of your own/);
 		expect(v).toMatch(/Check each requirement in the goal on the real program.*run the tool on it/);
 		expect(v).toMatch(/If anything fails, do not sign off/);
-		const nv = memberPrompt(plan, plan.members.find((m) => m.id === "verifier")!, "/tmp/s", p, "b", true);
-		expect(nv).toContain("run their tests as they are");
-		expect(nv).toContain(
-			"run that command exactly as written, from the top of your own folder, never from a subfolder",
+		expect(defaultSoul("worker")).toContain(
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, stub it and say so on the board.",
 		);
-		// Without git it tests copies of every worker's whole folder, so its sign-off can cover them.
-		expect(nv).toContain("copy every worker's whole folder into your own, unchanged, so each file keeps its path");
-		expect(nv).toContain("If two workers have different files at the same path, do not sign off");
-		expect(nv).toMatch(/If anything fails, do not sign off/);
+		expect(defaultSoul("worker")).toContain("Land your first working piece as soon as you have one, then improve it.");
+		expect(defaultSoul("coordinator")).toContain("write no code yourself");
+		expect(defaultSoul("coordinator")).toContain("Once the members are briefed and working, wait for their posts.");
+		// A soul goes with its agent to any run: no placeholders, branches, commits or folders.
+		for (const role of ["coordinator", "worker", "verifier"] as const)
+			expect(defaultSoul(role)).not.toMatch(/\{\{|\bbranch|\bcommit|\bSHA\b|\bfolder|\bgit\b/);
+	});
+
+	it("refuses a project's role section, and says where its text goes now", () => {
+		const cwd = dir();
+		writeFileSync(join(cwd, "SWARM.md"), "## role: worker\n\nBe quick.\n");
+		expect(() => loadPrompts(cwd, {})).toThrow(/"## role: worker" is no longer a SWARM.md section.*SOUL\.md/);
 	});
 
 	it("lets a project override sections and tools; an empty section switches it off", () => {
@@ -250,7 +274,9 @@ describe("repo-relative paths", () => {
 			/"Runs the committed tests as they are on each handed-off commit, then runs the program on a real input/,
 		);
 		expect(planningPrompt("g", { git: false })).toMatch(/"Runs the workers' tests as they are on each handoff/);
-		expect(loadPrompts(dir(), {}).sections["role: coordinator"]).toMatch(/relative to the repository root/);
+		expect(loadPrompts(dir(), {}).sections.team).toMatch(
+			/relative to the repository root \(`src\/app.py`\), never by absolute path/,
+		);
 	});
 
 	it("a member writes only inside its workspace and its scratch folder, by Pi's path rules and real paths", () => {
@@ -347,8 +373,8 @@ describe("subfolder mode prompts", () => {
 			expect(text).toContain(`your own folder at /proj/.pi/swarms/run/folders/${id}`);
 			expect(text).not.toMatch(/git (push|rebase|commit|checkout)|commit SHA|swarm\/run\/main/);
 		}
-		const coordinator = withoutGit(p).sections["role: coordinator"]!;
-		expect(coordinator).not.toMatch(/git (push|rebase|commit|checkout|log)|\{\{branch\}\}/);
+		const coordinator = memberPrompt(plan, plan.members.find((x) => x.id === "coordinator")!, "/proj", p, "b", true);
+		expect(coordinator).not.toMatch(/git (push|rebase|commit|checkout|log)|commit SHA/);
 		expect(planningPrompt("g", { git: false })).toMatch(/not a git repository: each member will work in a subfolder/);
 	});
 });
@@ -374,10 +400,38 @@ describe("SWARM.md: starting and finishing reliably", () => {
 	});
 
 	it("the coordinator waits for members' posts instead of finishing at the start", () => {
-		for (const p of both())
-			expect(p.sections["role: coordinator"]).toContain(
-				"The members were briefed and are working now; while they work, you wait for their posts.",
-			);
+		expect(defaultSoul("coordinator")).toContain("Once the members are briefed and working, wait for their posts.");
+	});
+
+	it("says who adjusts a refused request: whoever writes specs, by their card, else whoever asked", () => {
+		expect(specsText("worker-1", ["coordinator"])).toBe(
+			"@coordinator writes the team's specs (its card lists the skill spec). When you refuse a teammate's request, recommend that they have @coordinator adjust it; when a request of yours is refused, fix it or ask @coordinator to, with ref set to the refusal.",
+		);
+		expect(specsText("coordinator", ["coordinator"])).toMatch(
+			/^You write the team's specs \(your card lists the skill spec\): when a member asks you to adjust a request that was refused, post the corrected request to whoever refused it, with ref set to the refusal\.$/,
+		);
+		expect(specsText("coordinator", ["coordinator", "editor"])).toMatch(/ @editor write specs too\.$/);
+		expect(specsText("worker-1", ["coordinator", "editor"])).toContain(
+			"@coordinator and @editor write the team's specs (their cards list the skill spec)",
+		);
+		expect(specsText("worker-1", [])).toBe(
+			"No one on the team writes specs for the others (no card lists the skill spec): whoever made a refused request fixes it.",
+		);
+		// The default: the coordinator, as the cards made from the plan say.
+		expect(String(promptVars(plan, plan.members[1]!, "/x", "b").specs)).toMatch(
+			/^@coordinator writes the team's specs/,
+		);
+	});
+
+	it("keeps only AGENTS.md among the context files Pi found", () => {
+		const files = [
+			{ path: "/home/u/.pi/agent/CLAUDE.md", content: "global" },
+			{ path: "/repo/AGENTS.md", content: "project" },
+			{ path: "/repo/sub/AGENTS.override.md", content: "override" },
+			{ path: "/repo/lib/CLAUDE.MD", content: "lib" },
+			{ path: "/repo/web/AGENTS.MD", content: "web" },
+		];
+		expect(onlyAgentsMd(files).map((f) => f.content)).toEqual(["project", "override", "web"]);
 	});
 
 	it("wake: coordinator states the finish rule and the next action, with and without git", () => {
@@ -389,11 +443,11 @@ describe("SWARM.md: starting and finishing reliably", () => {
 			branch: "swarm/run/main",
 		};
 		expect(section(git, "wake: coordinator", vars)).toBe(
-			"FINISH-RULE. If a post above is @checker's sign-off on the latest commit of `swarm/run/main`, call swarm_finish now. If it lists failures, @mention their owner with them. Otherwise answer what is addressed to you, then end your turn.",
+			"FINISH-RULE. If a post above refuses a request of yours (kind reject), answer it first: a corrected brief with kind brief and ref set to the refusal, or why that work is dropped. If a post above is @checker's sign-off on the latest commit of `swarm/run/main`, call swarm_finish now. If it lists failures, @mention their owner with them. Otherwise answer what is addressed to you, then end your turn.",
 		);
 		const folder = section(noGit, "wake: coordinator", vars)!;
 		expect(folder).toMatch(
-			/^FINISH-RULE\. If a post above is @checker's sign-off after the workers' last changes, call swarm_finish now\./,
+			/^FINISH-RULE\. If a post above refuses a request of yours \(kind reject\), answer it first: .+ If a post above is @checker's sign-off after the workers' last changes, call swarm_finish now\./,
 		);
 		expect(folder).toContain("If it lists failures, @mention their owner with them.");
 		expect(folder).not.toMatch(/commit|swarm\/run\/main/);
@@ -412,18 +466,13 @@ describe("SWARM.md: starting and finishing reliably", () => {
 
 	it("workers start now, stub what they need and land a first piece early", () => {
 		const [git, noGit] = both();
-		for (const p of [git, noGit]) {
-			expect(p.sections["role: worker"]).toContain(
-				"Start on your piece now; do not wait for teammates. If you need a teammate's part, stub it and say so on the board.",
-			);
+		for (const p of [git, noGit])
 			expect(p.sections.wake).toContain("claim your piece in one line, then start on it in this same turn.");
-		}
-		expect(git.sections["role: worker"]).toContain(
-			"Land your first working piece as soon as you have one, then improve it.",
+		expect(defaultSoul("worker")).toContain(
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, stub it and say so on the board.",
 		);
-		expect(noGit.sections["role: worker"]).toContain(
-			"Save your first working piece as soon as you have one, then improve it.",
-		);
+		expect(git.sections.team).toContain("A worker lands small commits on `{{branch}}` often");
+		expect(noGit.sections.team).toContain("A worker saves small working steps in its own folder often");
 	});
 
 	it("a post counts only when post_message says it was posted, matching the tool's real output", async () => {

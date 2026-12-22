@@ -15,11 +15,13 @@ import {
 	OWRITE,
 	pack,
 	packDir,
+	QTAUTH,
 	QTDIR,
 	unpack,
 	unpackDirs,
 } from "../src/ninep/fcall.ts";
-import { Server } from "../src/ninep/server.ts";
+import { mirror } from "../src/ninep/mirror.ts";
+import { Server, type ServerOptions } from "../src/ninep/server.ts";
 import { askFile, Change, dir, logFile, type Node, textFile } from "../src/ninep/tree.ts";
 
 const plan9 = process.env.PLAN9 ?? "/usr/local/plan9";
@@ -140,7 +142,7 @@ function fixture() {
 	};
 }
 
-async function serve(t: ReturnType<typeof fixture>) {
+async function serve(t: ReturnType<typeof fixture>, more: Partial<ServerOptions> = {}) {
 	const d = mkdtempSync(join(tmpdir(), "ninep-"));
 	const dial = `unix!${join(d, "srv")}`;
 	const server = new Server({
@@ -149,6 +151,7 @@ async function serve(t: ReturnType<typeof fixture>) {
 			if (uname === "nobody") throw new Error("nobody may attach");
 			return aname === "sub" ? t.sub : t.root;
 		},
+		...more,
 	});
 	await server.announce(dial);
 	cleanups.push(async () => {
@@ -236,6 +239,144 @@ describe("Server and Client", () => {
 	});
 });
 
+/** A server where glenda authenticates by writing "plan9" to her auth file; anyone else attaches as none. */
+const glendaAuth: Partial<ServerOptions> = {
+	auth: (uname) =>
+		uname === "glenda"
+			? {
+					challenge: "say the word\n",
+					answer: (text) => {
+						if (text !== "plan9") throw new Error("wrong word");
+					},
+				}
+			: undefined,
+};
+
+describe("Authentication", () => {
+	it("authenticates a connection once: its attach is the user it proved, any other attach is none", async () => {
+		const t = fixture();
+		const dial = await serve(t, glendaAuth);
+		let said = "";
+		const c = await Client.dial(dial, {
+			uname: "glenda",
+			auth: (s) => {
+				said = s;
+				return "plan9";
+			},
+		});
+		cleanups.push(() => c.close());
+		expect(said).toBe("say the word\n");
+		expect(await c.readText("hello")).toBe("hello glenda\n");
+		expect(await (await client(dial, "glenda")).readText("hello")).toBe("hello none\n");
+		await expect(Client.dial(dial, { uname: "glenda", auth: () => "unix" })).rejects.toThrow(
+			"could not authenticate as glenda: wrong word",
+		);
+		await expect(Client.dial(dial, { uname: "rob", auth: () => "plan9" })).rejects.toThrow(
+			"could not authenticate as rob: authentication not required",
+		);
+	});
+
+	it("takes one answer per auth file, for the user and tree it was opened for, and only auth files", async () => {
+		const t = fixture();
+		const dial = await serve(t, glendaAuth);
+		const c = await client(dial, "glenda");
+		const afid = 900;
+		const auth = await c.rpc({ type: "Tauth", afid, uname: "glenda", aname: "" }, "Rauth");
+		expect(auth.aqid.type).toBe(QTAUTH);
+		await expect(c.rpc({ type: "Twrite", fid: afid, offset: 0n, data: Buffer.from("unix") }, "Rwrite")).rejects.toThrow(
+			"wrong word",
+		);
+		await c.rpc({ type: "Twrite", fid: afid, offset: 0n, data: Buffer.from("plan9") }, "Rwrite");
+		await expect(
+			c.rpc({ type: "Twrite", fid: afid, offset: 0n, data: Buffer.from("plan9") }, "Rwrite"),
+		).rejects.toThrow("already authenticated");
+		// The proof is for glenda at the root: another name, or another tree, attaches as none.
+		await c.rpc({ type: "Tattach", fid: 901, afid, uname: "rob", aname: "" }, "Rattach");
+		await c.rpc({ type: "Tattach", fid: 902, afid, uname: "glenda", aname: "" }, "Rattach");
+		await c.rpc({ type: "Tattach", fid: 903, afid, uname: "glenda", aname: "sub" }, "Rattach");
+		const hello = async (root: number, fid: number) => {
+			await c.rpc({ type: "Twalk", fid: root, newfid: fid, wname: ["hello"] }, "Rwalk");
+			await c.rpc({ type: "Topen", fid, mode: OREAD }, "Ropen");
+			const r = await c.rpc({ type: "Tread", fid, offset: 0n, count: 100 }, "Rread");
+			return Buffer.from(r.data).toString();
+		};
+		expect(await hello(901, 911)).toBe("hello none\n");
+		expect(await hello(902, 912)).toBe("hello glenda\n");
+		await expect(c.rpc({ type: "Twalk", fid: 903, newfid: 913, wname: ["x"] }, "Rwalk")).resolves.toBeDefined();
+		// An attach through a fid that is not an auth file is refused.
+		await expect(
+			c.rpc({ type: "Tattach", fid: 904, afid: 912, uname: "glenda", aname: "" }, "Rattach"),
+		).rejects.toThrow("not an auth fid");
+		// A server without authentication says so.
+		const open = await client(await serve(fixture()));
+		await expect(open.rpc({ type: "Tauth", afid, uname: "glenda", aname: "" }, "Rauth")).rejects.toThrow(
+			"authentication not required",
+		);
+	});
+});
+
+describe("A mirror", () => {
+	/** A mirror of `dial`'s tree, through one connection that authenticated as glenda. */
+	async function mirrored(dial: string, override?: (path: string) => Node | undefined) {
+		const up = await Client.dial(dial, { uname: "glenda", auth: () => "plan9" });
+		cleanups.push(() => up.close());
+		const d = mkdtempSync(join(tmpdir(), "ninep-"));
+		const mdial = `unix!${join(d, "mirror")}`;
+		const server = new Server({
+			owner: "swarm",
+			attach: (_uname, aname) => mirror(up, aname, override ? { override } : {}),
+		});
+		await server.announce(mdial);
+		cleanups.push(async () => {
+			await server.close();
+			rmSync(d, { recursive: true, force: true });
+		});
+		return mdial;
+	}
+
+	it("serves another server's tree as the user its connection authenticated as", async () => {
+		const t = fixture();
+		const dial = await mirrored(await serve(t, glendaAuth), (p) =>
+			p === "sub/x" ? textFile("/sub/x", () => "served here\n") : undefined,
+		);
+		const c = await client(dial, "rob");
+		expect((await c.readdir("/")).map((d) => d.name)).toEqual(["hello", "ask", "log", "sub"]);
+		expect(await c.readText("hello")).toBe("hello glenda\n");
+		expect((await c.stat("hello")).length).toBe(BigInt("hello glenda\n".length));
+		expect(await c.ask("ask", "ping")).toBe("PING");
+		await expect(c.ask("ask", "fail now")).rejects.toThrow("refused: fail now");
+		await expect(c.readText("nope")).rejects.toThrow(/does not exist/);
+		await expect(c.writeFile("hello", "x")).rejects.toThrow(/permission denied/);
+		// What it serves itself, at the root and under an attach name.
+		expect(await c.readText("sub/x")).toBe("served here\n");
+		const sub = await client(dial, "rob", "sub");
+		expect((await sub.readdir("/")).map((d) => d.name)).toEqual(["x"]);
+		expect(await sub.readText("x")).toBe("served here\n");
+	});
+
+	it("waits at the end of a log as the server does, and a flush reaches the server", async () => {
+		const t = fixture();
+		const c = await client(await mirrored(await serve(t, glendaAuth)), "rob");
+		t.append("1 posted\n");
+		const fid = await c.walk("log");
+		await c.open(fid, OREAD);
+		expect(Buffer.from(await c.read(fid, 0)).toString()).toBe("1 posted\n");
+		const next = c.read(fid, 9);
+		await until(() => t.pending() === 1);
+		t.append("2 posted\n");
+		expect(Buffer.from(await next).toString()).toBe("2 posted\n");
+		const ctl = new AbortController();
+		const waiting = c.read(fid, 18, 100, ctl.signal);
+		await until(() => t.pending() === 1);
+		ctl.abort();
+		await expect(waiting).rejects.toThrow("interrupted");
+		await until(() => t.pending() === 0);
+		t.end();
+		expect((await c.read(fid, 18)).length).toBe(0);
+		await c.clunk(fid);
+	});
+});
+
 // The server runs in this process, so the 9p commands must not block its event loop: no execFileSync.
 describe.skipIf(!existsSync(ninep))("plan9port's 9p uses the same server", () => {
 	const env = { ...process.env, PLAN9: plan9 };
@@ -257,6 +398,11 @@ describe.skipIf(!existsSync(ninep))("plan9port's 9p uses the same server", () =>
 		rdwr.stdin.end("ping\n");
 		await new Promise((res) => rdwr.on("close", res));
 		expect(out).toContain("PING");
+	});
+
+	it("reads as none from a server that authenticates, since 9p does not", async () => {
+		const dial = await serve(fixture(), glendaAuth);
+		expect(await run(dial, "read", "hello")).toBe("hello none\n");
 	});
 
 	it("a killed 9p read leaves no read waiting in the server", async () => {

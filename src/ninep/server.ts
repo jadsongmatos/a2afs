@@ -1,7 +1,12 @@
 // A 9P2000 file server over a tree of synthetic nodes (tree.ts), one per attach. Requests on a
 // connection are answered concurrently, so a read that waits does not hold up the others, and a
-// Tflush aborts the request it names. There is no authentication: serve only where every client
-// is trusted, such as a Unix socket in a folder only its owner can enter.
+// Tflush aborts the request it names.
+//
+// Without `auth`, there is no authentication: every attach is the user it names. With it, a client
+// authenticates the 9P way: Tauth gives it an auth fid, it reads the server's challenge from that
+// fid and writes its answer, and then attaches with it. An attach without a good auth fid is the
+// user none. What the challenge and the answer are is up to `auth` (the swarm's is NIP-42's).
+import { randomUUID } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
 import { parseDial } from "./dial.ts";
@@ -21,11 +26,20 @@ import {
 	OWRITE,
 	pack,
 	packDir,
+	QTAUTH,
 	unpack,
 	unpackDirs,
 	VERSION,
 } from "./fcall.ts";
-import type { Fid, Node } from "./tree.ts";
+import { type Fid, type Node, qidPath } from "./tree.ts";
+
+/** One client's authentication on its auth fid: the client reads the challenge, then writes its answer. */
+export interface AuthConversation {
+	/** What the auth fid reads. */
+	readonly challenge: string;
+	/** Check the answer, written in one write: throw to refuse it. */
+	answer(text: string): void | Promise<void>;
+}
 
 export interface ServerOptions {
 	/** The root for an attach: who attaches, and the tree they name (aname). Throw to refuse. */
@@ -34,7 +48,18 @@ export interface ServerOptions {
 	owner?: string;
 	/** The largest message this server takes. */
 	maxMsize?: number;
+	/**
+	 * How `uname` authenticates to the tree `aname`, or undefined when it cannot (Tauth then says
+	 * authentication is not required, and the client attaches as none). With `auth`, only an attach
+	 * with an auth fid that authenticated is the user it names.
+	 */
+	auth?(uname: string, aname: string): AuthConversation | undefined;
 }
+
+type Options = Required<Omit<ServerOptions, "auth">> & Pick<ServerOptions, "auth">;
+
+/** The user of an attach that did not authenticate, on a server that authenticates. */
+export const NONE = "none";
 
 interface FidState extends Fid {
 	node: Node;
@@ -43,6 +68,8 @@ interface FidState extends Fid {
 	opened: boolean;
 	/** A directory read: its entries, packed when it was opened, and where the next read must start. */
 	dirents?: Buffer[];
+	/** An auth fid: the tree it is for, and whether its answer was taken. */
+	auth?: { aname: string; ok: boolean };
 	dirAt?: { offset: number; index: number };
 }
 
@@ -81,7 +108,7 @@ class Conn {
 
 	constructor(
 		private sock: Socket,
-		private opts: Required<ServerOptions>,
+		private opts: Options,
 	) {
 		sock.on("data", (chunk: Buffer) => this.input(chunk));
 		sock.on("error", () => {});
@@ -154,7 +181,9 @@ class Conn {
 		if (!(node.mode & DMDIR)) refuse("not a directory");
 		if (name === "..") return path.length > 1 ? { node: path.at(-2)!, path: path.slice(0, -1) } : { node, path };
 		if (name === "." || name === "" || name.includes("/")) refuse("file does not exist");
-		const next = node.lookup ? node.lookup(name, from) : node.children?.(from).find((c) => c.name === name);
+		const next = node.lookup
+			? await node.lookup(name, from)
+			: (await node.children?.(from))?.find((c) => c.name === name);
 		if (!next) refuse("file does not exist");
 		return { node: next!, path: [...path, next!] };
 	}
@@ -172,13 +201,26 @@ class Conn {
 					version: f.version.startsWith(VERSION) ? VERSION : "unknown",
 				};
 			}
-			case "Tauth":
-				return refuse("authentication not required");
+			case "Tauth": {
+				const conv = this.opts.auth?.(f.uname, f.aname);
+				if (!conv) return refuse("authentication not required");
+				if (this.fids.has(f.afid)) refuse("fid in use");
+				const auth = { aname: f.aname, ok: false };
+				const node = authNode(conv, auth);
+				this.fids.set(f.afid, { id: f.afid, uname: f.uname, mode: ORDWR, node, path: [node], opened: true, auth });
+				return { type: "Rauth", tag, aqid: node.qid };
+			}
 			case "Tattach": {
 				if (this.fids.has(f.fid)) refuse("fid in use");
-				if (f.afid !== NOFID) refuse("authentication not required");
-				const root = await this.opts.attach(f.uname, f.aname);
-				this.fids.set(f.fid, { id: f.fid, uname: f.uname, mode: 0, node: root, path: [root], opened: false });
+				let uname = f.uname;
+				if (this.opts.auth) {
+					const a = f.afid === NOFID ? undefined : this.fids.get(f.afid);
+					if (f.afid !== NOFID && !a?.auth) refuse("not an auth fid");
+					const ok = a?.auth?.ok && a.uname === f.uname && a.auth.aname === f.aname;
+					if (!ok) uname = NONE;
+				} else if (f.afid !== NOFID) refuse("authentication not required");
+				const root = await this.opts.attach(uname, f.aname);
+				this.fids.set(f.fid, { id: f.fid, uname, mode: 0, node: root, path: [root], opened: false });
 				return { type: "Rattach", tag, qid: root.qid };
 			}
 			case "Twalk": {
@@ -211,7 +253,7 @@ class Conn {
 				if (f.mode & ORCLOSE) refuse("permission denied");
 				if (node.mode & DMDIR) {
 					if (writes) refuse("is a directory");
-					fid.dirents = (node.children?.(fid) ?? []).map((c) => packDir(statOf(c, this.opts.owner, fid)));
+					fid.dirents = ((await node.children?.(fid)) ?? []).map((c) => packDir(statOf(c, this.opts.owner, fid)));
 					fid.dirAt = { offset: 0, index: 0 };
 				} else {
 					if (rw === OEXEC) refuse("permission denied");
@@ -293,11 +335,29 @@ class Conn {
 	}
 }
 
+/** An auth fid's file: it reads the challenge, and takes one answer. */
+function authNode(conv: AuthConversation, state: { ok: boolean }): Node {
+	const said = Buffer.from(conv.challenge, "utf8");
+	return {
+		name: "auth",
+		qid: { type: QTAUTH, vers: 0, path: qidPath(`/auth/${randomUUID()}`) },
+		mode: 0o600,
+		length: () => said.length,
+		read: (_fid, offset, count) => said.subarray(offset, offset + count),
+		async write(_fid, _offset, data) {
+			if (state.ok) refuse("already authenticated");
+			await conv.answer(Buffer.from(data).toString("utf8"));
+			state.ok = true;
+			return data.length;
+		},
+	};
+}
+
 export class Server {
 	private listener: NetServer | undefined;
 	private socks = new Set<Socket>();
 	private unixPath: string | undefined;
-	private opts: Required<ServerOptions>;
+	private opts: Options;
 
 	constructor(opts: ServerOptions) {
 		this.opts = { owner: "none", maxMsize: 256 * 1024, ...opts };

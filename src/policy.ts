@@ -30,6 +30,11 @@ export interface SwarmPolicy {
 	finalMinutes: number;
 	/** When every member is parked and time is left, wake the coordinator with the keep-going section. */
 	keepGoing: boolean;
+	/**
+	 * When the model's API fails a turn and Pi's own retries give up, resume the turn in the same
+	 * session after each of these waits in turn, in seconds. Empty: never resume.
+	 */
+	resumeDelaysS: number[];
 }
 
 export type WakeOn = "mention" | "thread" | "channel";
@@ -57,6 +62,7 @@ export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
 	warnMinutes: 10,
 	finalMinutes: 3,
 	keepGoing: false,
+	resumeDelaysS: Object.freeze([30, 60, 120, 240]) as number[],
 });
 
 const WAKE_ON: readonly WakeOn[] = ["mention", "thread", "channel"];
@@ -114,6 +120,10 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "budgetUsd") {
 			if (typeof v === "number" && v > 0) out.budgetUsd = v;
 			else warn(`${source}: budgetUsd must be a positive number`);
+		} else if (key === "resumeDelaysS") {
+			if (Array.isArray(v) && v.every((s) => typeof s === "number" && Number.isFinite(s) && s >= 0))
+				out.resumeDelaysS = [...(v as number[])];
+			else warn(`${source}: resumeDelaysS must be a list of numbers ≥ 0 (seconds)`);
 		} else if (k !== "$schema") {
 			warn(`${source}: unknown key ${k}`);
 		}

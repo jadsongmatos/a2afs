@@ -72,6 +72,11 @@ export interface AgentCard {
 	defaultOutputModes: string[];
 	skills: AgentSkill[];
 	iconUrl?: string;
+	/**
+	 * Not A2A's: the agent's Nostr public key (identity.ts), 64 hex digits. Every post the agent
+	 * makes is signed with it.
+	 */
+	pubkey?: string;
 }
 
 export type Role = "ROLE_USER" | "ROLE_AGENT";

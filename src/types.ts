@@ -98,7 +98,11 @@ export interface MemberView {
 	flagged?: boolean;
 }
 
-export type PostKind = "brief" | "result" | "message" | "system" | "alert";
+/**
+ * What a post is. `reject` refuses the request it refs (A2A's rejected): it says what the request
+ * lacks and recommends the fix, and goes to whoever asked.
+ */
+export type PostKind = "brief" | "result" | "message" | "reject" | "system" | "alert";
 
 export interface BoardEntry {
 	seq: number;
@@ -111,6 +115,21 @@ export interface BoardEntry {
 	ref?: number;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
+	/**
+	 * The post as a signed Nostr event (identity.ts): its id, its author's key, when the author
+	 * signed it, its tags and its signature. The event's kind is the post's kind and its content
+	 * the post's text.
+	 */
+	nostr?: PostSignature;
+}
+
+/** What a post's Nostr event adds to the post. */
+export interface PostSignature {
+	id: string;
+	pubkey: string;
+	created_at: number;
+	tags: string[][];
+	sig: string;
 }
 
 /** The single model binding every member shares. */

@@ -1,18 +1,34 @@
 // The extension each swarm member's Pi child loads (`pi --mode rpc -e src/member.ts`).
-// It gives the member three board tools, each a few file operations on the run's file server
-// (board/files.ts, over 9P): post_message, read_board and swarm_wait (a terminating call that
-// parks the member).
+// It gives the member its board tools, each a few file operations on the run's file server
+// (board/files.ts, over 9P): post_message, read_board, swarm_wait (a terminating call that parks
+// the member) and whois, which says who a name on the board is, from the run and the member's
+// contacts (contacts.ts).
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { BoardFiles } from "./board/files.ts";
+import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
+import { type Contact, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
+import {
+	homeOf,
+	loadMemory,
+	loadSoul,
+	type Memory,
+	memorySection,
+	othersFiles,
+	remember,
+	type Soul,
+	soulSection,
+} from "./home.ts";
+import { signerOf } from "./identity.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
-import type { BoardEntry } from "./types.ts";
+import { agentDir, Registry } from "./registry.ts";
+import type { BoardEntry, MemberRole } from "./types.ts";
 
 export { landsAt, toolPath };
 
@@ -20,6 +36,12 @@ export const ENV = {
 	/** The dial string of the run's file server (unix!/path). */
 	addr: "SWARMFS_ADDR",
 	member: "SWARMFS_MEMBER",
+	/** The run's id, for the member's contacts (contacts.ts). */
+	run: "SWARMFS_RUN",
+	/** The member's role, for its default soul when it has no SOUL.md of its own. */
+	role: "SWARMFS_ROLE",
+	/** The member's own Pi session folder; its teammates' are next to it. */
+	session: "SWARMFS_SESSION",
 	/** JSON file of SWARM.md tool texts, written by the controller. */
 	tools: "SWARMFS_TOOLS",
 	/** The member's private scratch folder, the one place besides its workspace it may write. */
@@ -58,6 +80,16 @@ function readTools(): SwarmPrompts["tools"] {
 	}
 }
 
+/**
+ * The context files a member reads: AGENTS.md, in either case, and AGENTS.override.md, which stands
+ * in for the AGENTS.md of its folder. Pi would also take a CLAUDE.md where a folder has no AGENTS.md.
+ */
+export const AGENTS_FILES: ReadonlySet<string> = new Set(["AGENTS.md", "AGENTS.MD", "AGENTS.override.md"]);
+
+/** Only the AGENTS.md files among Pi's context files, in the order Pi found them. */
+export const onlyAgentsMd = <T extends { path: string }>(files: readonly T[]): T[] =>
+	files.filter((f) => AGENTS_FILES.has(basename(f.path)));
+
 export const formatEntry = (e: BoardEntry): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
 	const ref = e.ref ? ` (re #${e.ref})` : "";
@@ -87,25 +119,99 @@ const withNote = (t: string, note?: string) => (note ? `${t}\n\n${note}` : t);
  * changed between this check and the write is not caught. It is a guardrail against model
  * mistakes, not a sandbox.
  */
-export function outsideWorkspace(path: string, cwd: string, scratch?: string): string | undefined {
+export function outsideWorkspace(path: string, cwd: string, scratch?: string, home?: string): string | undefined {
 	const target = landsAt(toolPath(path, cwd));
-	const roots = [cwd, ...(scratch ? [scratch] : [])].map((r) => landsAt(r) ?? r);
+	const roots = [cwd, ...(scratch ? [scratch] : []), ...(home ? [home] : [])].map((r) => landsAt(r) ?? r);
 	if (target && roots.some((r) => inside(r, target))) {
 		const st = lstatSync(target, { throwIfNoEntry: false });
 		if (st?.isFile() && st.nlink > 1)
 			return `${path} has other hard links, so writing it would change files outside your workspace too. Write a new file instead.`;
 		return undefined;
 	}
-	const where = scratch ? `your workspace (${cwd}) or your scratch folder (${scratch})` : `your workspace (${cwd})`;
-	return `${path} is outside ${where}${target ? "" : ", or goes through a broken symbolic link"}. Write only there, and name files by their path relative to your workspace.`;
+	const where = [`your workspace (${cwd})`, ...(scratch ? [`your scratch folder (${scratch})`] : [])];
+	if (home) where.push(`your own folder (${home})`);
+	const list = where.length > 1 ? `${where.slice(0, -1).join(", ")} or ${where.at(-1)}` : where[0];
+	return `${path} is outside ${list}${target ? "" : ", or goes through a broken symbolic link"}. Write only there, and name files by their path relative to your workspace.`;
 }
+
+/** Pi's tools that take a file or folder in `path`. */
+const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
+
+/** The whois tool's texts, for members and the coordinator. */
+export const WHOIS = {
+	description:
+		"Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.",
+	snippet: "Look up who a name on the board is",
+	guidelines: [
+		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
+	],
+	name: "The name, such as worker-1 or @user",
+} as const;
+
+/** The host registry's cards for `name` (registry.ts), for a name that is not in the run. */
+export const hostCards = (name: string): string[] => registryCards(Registry.forAgentDir(agentDir()), name);
+
+/** The remember tool's description, for members and the coordinator. */
+export const REMEMBER = {
+	description:
+		"Keep a note in your memory.md, for your later runs: each run starts with your notes. Keep only what will help you later, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. Not this run's progress: post that on the board.",
+	snippet: "Keep a note in your memory.md for your later runs",
+	note: "One note, in a sentence or two",
+} as const;
 
 export default function memberExtension(pi: ExtensionAPI): void {
 	const addr = process.env[ENV.addr];
 	const member = process.env[ENV.member];
 	if (!addr || !member) return;
-	const board = new BoardFiles(addr, member);
+	// The member's key, read once by its own process: it authenticates the connection and signs each
+	// post. No tool reads it (home.ts othersFiles), so the model never sees it.
+	const board = new BoardFiles(addr, member, signerOf(member));
 	pi.on("session_shutdown", () => board.close());
+	// The member's own folder (home.ts): its SOUL.md, or its role's default, and its memory.md. Both
+	// are read once, when the member starts, so its system prompt stays the same all run: a note it
+	// keeps now is for its later runs. No other agent reads them, and this member reads no one else's.
+	const home = homeOf(member);
+	let soul: Soul | undefined;
+	let memory: Memory | undefined;
+	try {
+		soul = loadSoul(member, (process.env[ENV.role] || "worker") as MemberRole);
+		memory = loadMemory(member);
+	} catch {
+		// A role without a default soul, or a folder it cannot read: the member works without them.
+	}
+	const session = process.env[ENV.session];
+	const userSocket = userSocketOf(addr);
+	const others = othersFiles(member, {
+		...(session ? { sessions: { root: dirname(session), own: session } } : {}),
+		piSessions: true,
+		...(userSocket ? { userSocket } : {}),
+	});
+	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no
+	// CLAUDE.md. Its soul and memory come after them, each in a section of its own.
+	// The member's contacts (contacts.ts): when it starts work, its process adds the run's other
+	// authors, and keeps the list as it was before, so whois can say whom it has worked with.
+	const runId = process.env[ENV.run] || addr;
+	let met: Promise<Contact[]> | undefined;
+	const meet = (): Promise<Contact[]> => {
+		met ??= board
+			.people()
+			.then((people) => meetTeam(member, runId, people))
+			.catch(() => {
+				met = undefined;
+				return loadContacts(member);
+			});
+		return met;
+	};
+	pi.on("before_agent_start", (event) => {
+		void meet();
+		const options = event.systemPromptOptions;
+		options.contextFiles = onlyAgentsMd(options.contextFiles);
+		options.sections = {
+			...options.sections,
+			...(soul ? { soul: soulSection(soul) } : {}),
+			...(memory ? { memory: memorySection(memory) } : {}),
+		};
+	});
 	// Outside git, the verifier reports with each post its folder just before its last bash command
 	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in
 	// its folder, unchanged, the whole time that command ran, so a copy made by the command itself
@@ -126,14 +232,19 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				own: env[ENV.own] || undefined,
 				team: env[ENV.team] || undefined,
 				branches: env[ENV.branches]?.split(" ").filter(Boolean),
+				home,
+				others,
 			});
 			if (why) return { block: true, reason: why };
 			if (byFolder) snapshots.set(event.toolCallId, snapshot());
 			return undefined;
 		}
-		if (event.toolName !== "write" && event.toolName !== "edit") return;
 		const path = (event.input as { path?: unknown }).path;
-		const why = typeof path === "string" ? outsideWorkspace(path, process.cwd(), env[ENV.scratch]) : undefined;
+		if (typeof path !== "string" || !PATH_TOOLS.has(event.toolName)) return;
+		const theirs = others(toolPath(path, process.cwd()));
+		if (theirs) return { block: true, reason: `Refused: ${theirs}` };
+		if (event.toolName !== "write" && event.toolName !== "edit") return;
+		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home);
 		return why ? { block: true, reason: why } : undefined;
 	});
 	// The verifier, in any git workspace (a detached checkout of its own, a worktree on its own
@@ -183,9 +294,12 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			text: Type.String({ description: "The message. @mention members who should act on it." }),
 			to: Type.Optional(Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier" })),
 			kind: Type.Optional(
-				Type.Union([Type.Literal("message"), Type.Literal("result")], { description: "result for finished work" }),
+				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject")], {
+					description:
+						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix",
+				}),
 			),
-			ref: Type.Optional(Type.Number({ description: "Post number this replies to" })),
+			ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
 		}),
 		// One at a time with the member's other calls: a bash command in the same batch has ended
 		// (and `tested` says where) before the post is made.
@@ -200,6 +314,37 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				...(byFolder && ran ? { ran } : {}),
 			});
 			return { content: text(withNote(postedText(entry), note)), details: { seq: entry.seq } };
+		},
+	});
+
+	pi.registerTool({
+		name: "whois",
+		label: "Who is",
+		...texts("whois", { ...WHOIS, guidelines: [...WHOIS.guidelines] }),
+		parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
+		async execute(_id, params) {
+			const name = params.name.trim().replace(/^@/, "");
+			const before = await meet();
+			const here = await board.contact(name);
+			const pubkey = here ? (await board.people()).get(name) : undefined;
+			const answer = whoisText(
+				name,
+				here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
+				before,
+				here ? [] : hostCards(name),
+			);
+			return { content: text(answer), details: {} };
+		},
+	});
+
+	pi.registerTool({
+		name: "remember",
+		label: "Remember",
+		description: REMEMBER.description,
+		promptSnippet: REMEMBER.snippet,
+		parameters: Type.Object({ note: Type.String({ description: REMEMBER.note }) }),
+		async execute(_id, params) {
+			return { content: text(`Kept in your memory.md: ${remember(member, params.note)}`), details: {} };
 		},
 	});
 
