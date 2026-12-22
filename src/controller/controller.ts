@@ -1330,6 +1330,8 @@ export class SwarmController implements SwarmSource {
 			},
 		});
 		m.child = child;
+		// A new session, of a member that was stopped or died too: its tasks go on.
+		m.over = undefined;
 		child.start();
 		// A cheap command proves the child is up and its extension loaded.
 		await child.send({ type: "get_state" });
@@ -2480,7 +2482,6 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (!m) return `@${id} is not a member`;
 		m.stopping = true;
-		m.over = undefined;
 		// The fresh session has nothing to resume.
 		this.clearFailures(id);
 		await m.child?.stop(3000);
