@@ -41,6 +41,11 @@ export interface SwarmPolicy {
 	 * (httpIdleTimeoutMs), nor for a member that makes no progress, which is the monitor's.
 	 */
 	modelSilenceS: number;
+	/**
+	 * How many new agents the agents of one run may suggest to you. Each is made only if you say yes.
+	 * 0: none, and they do not get the tool. You can add one yourself whatever this says.
+	 */
+	suggestAgents: number;
 }
 
 export type WakeOn = "mention" | "thread" | "channel";
@@ -72,6 +77,7 @@ export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
 	// Some APIs send a tool call only once it is whole: at 45 tokens a second, a file of 30 KB in one
 	// call is about 4 minutes of silence from a model that works.
 	modelSilenceS: 240,
+	suggestAgents: 3,
 });
 
 const WAKE_ON: readonly WakeOn[] = ["mention", "thread", "channel"];
@@ -136,6 +142,9 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "modelSilenceS") {
 			if (typeof v === "number" && Number.isFinite(v) && v >= 0) out.modelSilenceS = v;
 			else warn(`${source}: modelSilenceS must be a number ≥ 0 (seconds; 0 turns it off)`);
+		} else if (key === "suggestAgents") {
+			if (Number.isInteger(v) && (v as number) >= 0) out.suggestAgents = v as number;
+			else warn(`${source}: suggestAgents must be an integer ≥ 0 (0 turns suggestions off)`);
 		} else if (k !== "$schema") {
 			warn(`${source}: unknown key ${k}`);
 		}

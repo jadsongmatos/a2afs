@@ -20,7 +20,12 @@ export interface BoardDraft {
 	signed?: Signed;
 	/** Wakes only those it is for: the board's wake rules (threads, channel) add no one. */
 	mentionsOnly?: boolean;
+	/** For the run's own posts: wakes exactly these, whoever its text mentions and whatever the wake rules. */
+	wake?: MemberId[];
 }
+
+/** The most posts one read returns, when the reader does not say. */
+export const PAGE = 50;
 
 /**
  * The keys a board signs and checks posts with (identity.ts): every author's public key, and the
@@ -77,6 +82,17 @@ export class LocalBoard implements BoardBackend {
 
 	get last(): number {
 		return this.entries.at(-1)?.seq ?? 0;
+	}
+
+	/**
+	 * Put a member that joins a run on the way on the roster, before the monitor: from the next post on,
+	 * posts can be to it. It reads the board from after post `after`.
+	 */
+	join(id: MemberId, after = 0): void {
+		if (this.roster.includes(id)) return;
+		const monitor = this.roster.indexOf("monitor");
+		this.roster.splice(monitor < 0 ? this.roster.length : monitor, 0, id);
+		this.cursors.set(id, after);
 	}
 
 	/** Mentioned roster members: explicit recipients plus @names in the text, minus the author. */
@@ -196,8 +212,8 @@ export class LocalBoard implements BoardBackend {
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
 		entry.to = this.recipients(entry);
-		const wake = draft.mentionsOnly ? entry.to : this.wakeesFor(entry);
-		if (wake.length !== entry.to.length) entry.wake = wake;
+		const wake = draft.wake ?? (draft.mentionsOnly ? entry.to : this.wakeesFor(entry));
+		if (draft.wake || wake.length !== entry.to.length) entry.wake = wake;
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
 		appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
 		this.entries.push(entry);
@@ -251,7 +267,7 @@ export class LocalBoard implements BoardBackend {
 		return this.postSync(author, draft);
 	}
 
-	readSync(since: number, reader?: MemberId, limit = 50): BoardPage {
+	readSync(since: number, reader?: MemberId, limit = PAGE): BoardPage {
 		const entries = this.entries.filter((e) => e.seq > since).slice(0, limit);
 		const last = entries.at(-1)?.seq ?? since;
 		if (reader) this.markRead(reader, last);
