@@ -671,6 +671,14 @@ describe("the hosts file", () => {
 		expect(publicKeyOf("user", fresh.env)).toBeUndefined();
 		expect(r.text()).toContain("This computer's key: ");
 		expect(r.text()).toContain(publicKeyOf("user", fresh.env)!);
+		// Pi as one program of its own, built with Bun, cannot make these connections: it says so at once.
+		expect(r.text()).not.toContain("To put right");
+		Object.defineProperty(process.versions, "bun", { value: "1.3.0", configurable: true });
+		try {
+			expect(r.text()).toMatch(/To put right:\n- this program's runtime has no .*: run Pi with Node/);
+		} finally {
+			Reflect.deleteProperty(process.versions, "bun");
+		}
 		// Once it is written, the next /swarm hosts begins, with what is wrong in it.
 		a.accept(`listen=tcp!0.0.0.0!5640\n\nsys=lab pubkey=${b.key}\n\nsys=me pubkey=${a.key}\n`);
 		await a.remote.start();

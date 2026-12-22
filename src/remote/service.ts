@@ -286,10 +286,11 @@ export class Remote {
 						: `It does not listen yet at ${listens}.`,
 				...now.hosts.map((h) => this.hostText(h, holder !== undefined)),
 			);
-			const wrong = [...now.problems, ...(this.trouble ? [this.trouble] : [])];
-			for (const p of this.peers.values()) wrong.push(...p.problems.map((x) => `${p.sys}: ${x}`));
-			if (wrong.length) out.push(["To put right:", ...wrong.map((w) => `- ${w}`)].join("\n"));
 		}
+		const trouble = this.trouble ?? linkProblem();
+		const wrong = [...(now?.problems ?? []), ...(trouble ? [trouble] : [])];
+		for (const p of this.peers.values()) wrong.push(...p.problems.map((x) => `${p.sys}: ${x}`));
+		if (wrong.length) out.push(["To put right:", ...wrong.map((w) => `- ${w}`)].join("\n"));
 		out.push(
 			`To accept a computer, write its entry in ${file}, with the key that its own /swarm hosts shows. Its user accepts this one with this entry, in their file:`,
 			// One attribute per line: a line that the screen breaks in two is another entry when it is pasted.
