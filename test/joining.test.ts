@@ -344,7 +344,16 @@ describe("an agent that joins a run", () => {
 		expect(known).toContain("@docs is new to you");
 		// Its branch is a teammate's for a guard that started before it.
 		expect(known).toContain(`Refused: git checkout swarm/${t.c.runId}/docs would move your checkout off your branch`);
-		await until(() => t.view("docs")!.wakes >= 2 && t.parked("docs"), "docs woken by @docs and the user's post");
+		// Both posts for it reach it, at its next turn or as it parks: the one that names it, and the user's.
+		const given = () => JSON.stringify(t.stub.requests.filter((r) => r.member === "docs").at(-1)!.messages);
+		const forDocs = t.posts(/^Welcome, @docs|^Please keep it short/);
+		expect(forDocs.map((e) => [e.from, e.to])).toEqual(
+			expect.arrayContaining([
+				["user", ["docs"]],
+				["worker-1", ["docs"]],
+			]),
+		);
+		await until(() => t.parked("docs") && forDocs.every((e) => given().includes(`#${e.seq}`)), "docs given its posts");
 		// Both sides keep each other as contacts.
 		const contacts = (id: string) => loadContacts(id, t.env).map((x) => x.name);
 		expect(contacts("docs").sort()).toEqual(["coordinator", "monitor", "system", "user", "verifier", "worker-1"]);
