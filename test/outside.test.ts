@@ -50,6 +50,34 @@ describe("a post to an agent of another run", () => {
 		expect(a.board.unreadFor("worker-1")).toEqual([back.seq]);
 	});
 
+	it("asks for work as a brief does, and what answers it goes to who asked, named or not", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1"]);
+		const b = await run(h, ["tester", "helper"], { rules: { wake: ["mention"], maxPosts: 2 } });
+		const brief = (text: string) => a.board.postSync("coordinator", { to: ["tester"], kind: "brief", text });
+		const asked = brief("Test the parser, as @helper would");
+		const got = await b.postBy("coordinator");
+		expect(got).toMatchObject({ kind: "brief", to: ["tester"] });
+		expect(b.board.unreadFor("helper")).toEqual([]);
+
+		// Its author cannot read this board, so what answers the brief is sent to them.
+		const { entry } = await b.member("tester").post({ kind: "result", ref: got.seq, text: "it passes" });
+		expect(entry.to).toEqual(["coordinator"]);
+		const back = await a.postBy("tester");
+		expect(back).toMatchObject({ kind: "result", to: ["coordinator"], ref: asked.seq });
+		// A notice about a post from outside is the run's own.
+		expect(a.board.postSync("system", { kind: "system", ref: back.seq, text: "noted" }).to).toEqual([]);
+
+		// The rules of the board there count a brief from outside, and not its own coordinator's.
+		brief("And its speed");
+		const third = brief("And its size");
+		const why = await until(() => a.outside.missedBy(third.seq, "tester"));
+		expect(why).toContain("you have used all 2 of your posts in this run");
+		const said = `#${third.seq} did not reach @tester: ${why}`;
+		expect(await a.postBy("system", said)).toMatchObject({ to: ["coordinator"], ref: third.seq });
+		expect(b.board.entries.filter((e) => e.from === "coordinator")).toHaveLength(2);
+	});
+
 	it("is sent by an @name in the text and by the agent's post file, as to a member", async () => {
 		const h = host();
 		const a = await run(h, ["worker-1", "worker-2"]);
@@ -173,7 +201,7 @@ describe("a post to an agent of another run", () => {
 
 describe("a letter handed to a board", () => {
 	/** A post signed by `signer`, as a letter for the tester of `b`. */
-	const letter = (h: Host, signer: Signer, text = "hi", over: { kind?: "message" | "brief"; at?: number } = {}) => ({
+	const letter = (h: Host, signer: Signer, text = "hi", over: { kind?: "message" | "alert"; at?: number } = {}) => ({
 		event: signer.sign(
 			postTemplate(
 				{ kind: over.kind ?? "message", text, to: [], created_at: over.at ?? Math.floor(Date.now() / 1000) },
@@ -230,7 +258,7 @@ describe("a letter handed to a board", () => {
 			replyTo: "unix!/tmp/x",
 			from: "worker-1",
 		});
-		expect(bad(letter(h, s, "x", { kind: "brief" }))).toThrow("a post of kind brief stays on its own board");
+		expect(bad(letter(h, s, "x", { kind: "alert" }))).toThrow("a post of kind alert stays on its own board");
 		expect(bad(letter(h, s, "x", { at: Math.floor(Date.now() / 1000) - 700 }))).toThrow(/more than 10 minutes/);
 		expect(bad(letter(h, s, "\u001b[2J"))).toThrow(/control characters/);
 		expect(bad(letter(h, s, "x".repeat(OUTSIDE_MAX + 1)))).toThrow(/over 32768 characters/);

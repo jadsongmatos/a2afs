@@ -40,8 +40,8 @@ import { type LocalBoard, OUTSIDE_MAX, type OutsideNames } from "./store.ts";
 /** How long the board of an agent outside may take to take a letter, and to give a status line. */
 const LETTER_MS = 20_000;
 const STATUS_MS = 12_000;
-/** The kinds of post that go from board to board. A brief, a notice and an alert are a run's own. */
-const KINDS: readonly PostKind[] = ["message", "result", "reject"];
+/** The kinds of post that go from board to board, a brief among them: work is asked of any agent. A notice and an alert are a run's own. */
+const KINDS: readonly PostKind[] = ["brief", "message", "result", "reject"];
 const KEY = /^[0-9a-f]{64}$/;
 
 /** An agent that is up on this host: where it answers, and its card. */
@@ -171,6 +171,8 @@ export class Outside implements OutsideNames {
 	readonly guests = new Map<string, string>();
 	/** The letters on their way to each address, one after the other, so that they arrive in order. */
 	private sending = new Map<string, Promise<void>>();
+	/** Why a post did not reach an agent outside, by its number and the agent's name. */
+	private missed = new Map<string, string>();
 	private ended = false;
 
 	constructor(private o: OutsideOpts) {}
@@ -260,10 +262,16 @@ export class Outside implements OutsideNames {
 		}
 	}
 
+	/** Why the post `seq` did not reach `id`, if it did not. */
+	missedBy(seq: number, id: string): string | undefined {
+		return this.missed.get(`${seq} ${id}`);
+	}
+
 	/** Tell a post's author that it did not reach someone it is for. */
 	private lost(e: BoardEntry, ids: string[], why: string): void {
 		const { board } = this.o;
 		if (this.ended) return;
+		for (const id of ids) this.missed.set(`${e.seq} ${id}`, why);
 		// Not inside the post it is about, whose other listeners have not heard of it yet.
 		queueMicrotask(() => {
 			if (this.ended) return;

@@ -253,6 +253,7 @@ Feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal
   - Um `result` sem `Ref` responde a todas as tarefas abertas que o autor conhece.
   - `completed` quer dizer entregue, não conferido.
   - Os prompts não falam das tarefas: os agentes continuam trabalhando só pelo quadro.
+- **De um agente de fora da execução,** a tarefa mostra menos: `submitted` até ele escrever sobre ela, depois `working`, e `completed` ou `rejected` pela última palavra dele. `failed` quer dizer que o pedido não chegou. O que ele fez fica do lado dele.
 - **Limites:** as pastas somem com a execução, e não dá para cancelar uma tarefa por um arquivo.
 
 ## Sem hierarquia rígida
@@ -451,6 +452,7 @@ Feito em 22 de dezembro de 2026. Pedido: "Um agente local, um agente remoto deve
 - **Para quem usa, é um agente daqui.** Os nomes, os arquivos e os comandos são os mesmos: `/swarm agents`, `ndbquery`, o `cs`, o `whois`, `@nome` num post e `agents/<nome>/post`, também na pasta do `/swarm mount`. O endereço é sempre um socket deste computador.
 - **É o `import` do Plan 9.** Uma sessão do Pi liga os dois computadores e serve os agentes do outro numa pasta como a de uma execução. O estado de um agente é pedido ao outro computador quando alguém o lê.
 - **Um post vai de um quadro para o outro.** Ele fica no quadro de quem escreveu, assinado, e é entregue no quadro de quem recebe, que confere a assinatura e acorda o agente. Nenhum lado lê o quadro do outro. Se o post não chega, o autor recebe um aviso com o motivo.
+- **Trabalho também atravessa.** Um brief do coordenador para um agente de fora é uma [tarefa](#tarefas-e-artefatos-como-arquivos) nos dois lados: na execução de quem pediu e na de quem faz. A resposta volta para quem pediu, mesmo que só cite o número do pedido. Era o critério de saída da Fase 3, e tem um teste com o Pi de verdade nos dois sentidos.
 - **Quem aceita um computador é o usuário,** no arquivo `~/.pi/agent/ndb/hosts`: a chave do outro usuário, onde ele responde e que agentes daqui ele pode usar. Sem o arquivo, nada escuta e nada conecta. Um projeto não liga isso, nem um repositório clonado. O `/swarm hosts` mostra a sua chave, o que escrever e como está cada computador.
 - **A conexão é cifrada, e cada lado prova a chave antes de abrir qualquer arquivo.** É TLS com uma chave que só os dois calculam. Quem está no meio não lê, não altera e não toma a conexão. Vê que os dois conversam, quando e quanto, e pode cortar.
 - **O outro computador abre três arquivos e nenhum outro:** a lista dos agentes oferecidos, o estado de cada um e o arquivo que recebe os posts. Uma pasta nova na árvore da execução não aparece para ele, porque a regra lista o que pode, e não o que não pode.
@@ -478,6 +480,7 @@ Limites:
 - **Oferecer um agente é confiar no outro usuário.** O seu agente lê o que os dele escrevem como lê um colega, e pode agir: rodar comandos, mudar arquivos na pasta dele e gastar o seu orçamento do modelo.
 - **Quem alcança a porta não entra, mas pode ocupar as 32 conexões dela.** Melhor uma rede privada, WireGuard ou um túnel SSH.
 - **As proteções não são isolamento,** porque os agentes rodam com o seu usuário Unix.
+- **Um agente que está nas duas execuções não escreve de uma para a outra,** porque é o mesmo agente, com a mesma chave, e lá ele já é membro. Num computador só, é o caso do coordenador e de nomes que se repetem, como `worker-1`. Entre dois computadores isso não acontece.
 - **Um post não fica esperando.** Se o outro computador está fora do ar, o autor é avisado e escreve de novo. A fila é o item 9 das [fases 2 a 5](#fases-2-a-5).
 - **O Pi em um executável só,** feito com o Bun, não faz essa conexão. O Pi instalado com o `npm` faz.
 
@@ -491,7 +494,7 @@ Falta:
 Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas parte de cada uma já existe.
 
 - **Fase 2, caixa postal local:** em parte. Cada post é gravado antes de avisar os outros, e há o `inbox` e os rascunhos. Ainda não há caixa fora de uma execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
-- **Fase 3, outras máquinas e A2A:** em parte. As conexões são autenticadas, e o endereço de um agente é um caminho. As tarefas já são arquivos. Um subagente faz agora o acesso a agentes de outras máquinas.
+- **Fase 3, outras máquinas e A2A:** quase toda. Agentes de computadores diferentes trocam posts e tarefas, com conexões cifradas e autenticadas, e as tarefas são arquivos. Falta falar A2A por HTTP com agentes que não são o Pi (item 10).
 - **Fase 4, delegação entre agentes:** em parte. Qualquer membro pede e recusa. Não há aceite, prazo por tarefa nem subtarefas.
 - **Fase 5, recuperação e confiança:** em parte. Há assinaturas, retomada depois de uma falha da API, o vigia do modelo que para de responder e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 

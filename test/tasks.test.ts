@@ -9,12 +9,12 @@ import type { Delivered, Delivery } from "../src/board/artifacts.ts";
 import { type BoardHandler, swarmFiles } from "../src/board/files.ts";
 import { type BoardDraft, LocalBoard } from "../src/board/store.ts";
 import type { Share, Standing } from "../src/board/tasks.ts";
-import { Signer } from "../src/identity.ts";
+import { postTemplate, Signer } from "../src/identity.ts";
 import { attrValue, attrValues, parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
 import { DMDIR, NOFID, ORDWR, OREAD, OWRITE } from "../src/ninep/fcall.ts";
 import { Server } from "../src/ninep/server.ts";
-import type { MemberView } from "../src/types.ts";
+import type { MemberView, PostKind } from "../src/types.ts";
 
 const ROSTER = ["coordinator", "worker-1", "worker-2", "verifier"];
 const START = Date.parse("2026-12-22T10:00:00Z");
@@ -60,7 +60,13 @@ async function servedTasks(opts: { keys?: boolean } = {}) {
 	let now = START;
 	const signers = new Map([...ROSTER, "user", "system"].map((id) => [id, Signer.generate()]));
 	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-tasks-")), ROSTER, () => now);
-	if (opts.keys !== false) board.keys = { pubkeyOf: (id) => signers.get(id)?.pubkey, signer: (id) => signers.get(id) };
+	// An agent outside the run, and the posts that did not reach it.
+	const tester = Signer.generate();
+	const missed = new Map<number, string>();
+	const keyOf = (id: string) => (id === "tester" ? tester.pubkey : undefined);
+	board.outside = { names: () => ["tester"], keyOf };
+	if (opts.keys !== false)
+		board.keys = { pubkeyOf: (id) => signers.get(id)?.pubkey ?? keyOf(id), signer: (id) => signers.get(id) };
 	const stand = new Map<string, Standing>(ROSTER.map((id) => [id, { told: 0, busy: false, activity: "parked" }]));
 	const gave: Delivery = { artifacts: [], left: [] };
 	const asked: Share[][] = [];
@@ -84,6 +90,7 @@ async function servedTasks(opts: { keys?: boolean } = {}) {
 			run: "csv-1a2b",
 			now: () => now,
 			standing: (id) => stand.get(id),
+			outside: { keyOf, missedBy: (seq) => missed.get(seq) },
 			delivered: async (shares) => {
 				asked.push(shares);
 				const mine = gave.artifacts.filter((a) =>
@@ -110,6 +117,18 @@ async function servedTasks(opts: { keys?: boolean } = {}) {
 		brief: (to: string[], text: string, ref?: number) => {
 			now += 1000;
 			return board.postSync("coordinator", { to, kind: "brief", text, ...(ref ? { ref } : {}) }).seq;
+		},
+		/** A post of the agent outside the run, as it is recorded when another board hands it over. */
+		fromTester(kind: PostKind, text: string, ref?: number) {
+			now += 1000;
+			const post = { kind, text, to: [], ...(ref ? { ref } : {}), created_at: now / 1000 };
+			const idOf = (seq: number) => board.entries.find((e) => e.seq === seq)?.nostr?.id;
+			return board.take("tester", tester.sign(postTemplate(post, () => undefined, idOf)), ["coordinator"]);
+		},
+		/** The brief `seq` did not reach it, and the run says so on the board. */
+		miss(seq: number, why: string) {
+			missed.set(seq, why);
+			board.postSync("system", { kind: "system", ref: seq, text: `#${seq} did not reach @tester: ${why}` });
 		},
 		/** A member stands differently now, and the controller says so. */
 		be(id: string, s: Partial<Standing>) {
@@ -185,6 +204,51 @@ describe("tasks", () => {
 		try {
 			s.brief(["worker-1"], "Write the parser, then tell @verifier");
 			expect(await s.read("tasks/1/status")).toMatch(/^task=1 agent=worker-1 from=/);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("has the work asked of an agent outside the run, which stands as that agent's posts say", async () => {
+		const s = await servedTasks();
+		try {
+			const n = s.brief(["tester"], "Test the parser on your computer, as @worker-1 left it");
+			expect(await s.read(`tasks/${n}/status`)).toMatch(/^task=1 agent=tester from=coordinator state=submitted /);
+			s.fromTester("message", "Which Python?", n);
+			expect(await s.state(n)).toBe("working");
+			s.post("coordinator", { to: ["tester"], text: "3.13", ref: 2 });
+			s.fromTester("result", "It passes on 3.13", n);
+			expect(await s.state(n)).toBe("completed");
+			expect(await s.read(`tasks/${n}/out`)).toBe("It passes on 3.13\n");
+			expect((await s.c.readdir(`tasks/${n}/history`)).map((d) => d.name)).toEqual(["1", "2", "3", "4"]);
+			// What it made is on its own side, and no member's work passes for it.
+			const task = JSON.parse(await s.read(`tasks/${n}/json`));
+			expect(task.metadata.left).toEqual([
+				{ what: "@tester's work", why: "it works outside this run, whose files do not have it" },
+			]);
+			expect(s.asked.at(-1)).toEqual([]);
+
+			// A brief that did not arrive has failed. A result with no Ref answers those that did.
+			const [lost, asked] = [s.brief(["tester"], "And its speed"), s.brief(["tester"], "And its size")];
+			s.miss(lost, "it is not up now");
+			expect(await s.state(lost)).toBe("failed");
+			expect(await s.why(lost)).toBe("the brief did not reach @tester: it is not up now");
+			s.fromTester("result", "4 KB");
+			expect(await Promise.all([n, lost, asked].map(s.state))).toEqual(["completed", "failed", "completed"]);
+
+			// One for a member too goes on until both have answered; a refusal is one's last word as well.
+			const both = s.brief(["worker-1", "tester"], "Agree on the test files");
+			s.fromTester("reject", "Which files?", both);
+			expect(await s.state(both)).toBe("working");
+			s.post("worker-1", { kind: "result", text: "Agreed", ref: both });
+			expect(await s.state(both)).toBe("rejected");
+			expect(await s.why(both)).toBe("@worker-1: completed, @tester: rejected");
+
+			// The end of the run ends what it still has.
+			const open = s.brief(["tester"], "One more");
+			await s.files.end(true);
+			expect(await s.why(open)).toBe("the run ended with no result from @tester");
+			expect(s.asked.flat().map((share) => share.id)).not.toContain("tester");
 		} finally {
 			await s.close();
 		}

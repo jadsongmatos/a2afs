@@ -1010,7 +1010,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				kind: Type.Optional(
 					Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {
 						description:
-							"brief for a corrected brief that answers a member's refusal (set ref to it); reject to refuse a member's badly specified request in ref",
+							"brief to ask the agent named in `to` for work: a corrected brief that answers its refusal (set ref to it), or one for an agent outside this run; reject to refuse a badly specified request in ref",
 					}),
 				),
 				ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),

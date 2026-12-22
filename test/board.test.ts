@@ -37,6 +37,16 @@ describe("parseMentions", () => {
 });
 
 describe("LocalBoard", () => {
+	it("holds an author to its number of posts, without the briefs made in a member's name", async () => {
+		const board = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["mention"], maxPosts: 1 });
+		for (const id of ["worker-1", "worker-2"])
+			board.postSync("coordinator", { to: [id], kind: "brief", text: "Build it" });
+		expect(board.postsLeft("coordinator")).toBe(1);
+		await board.post("coordinator", { text: "Both have work" });
+		expect(board.postsLeft("coordinator")).toBe(0);
+		expect(() => board.checkLimits("coordinator", "More")).toThrow("you have used all 1 of your posts");
+	});
+
 	it("appends numbered posts to board.jsonl and reloads them", () => {
 		const dir = tmp();
 		const board = new LocalBoard(dir, ROSTER, () => 1000);

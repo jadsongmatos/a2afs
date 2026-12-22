@@ -116,6 +116,11 @@ export class LocalBoard implements BoardBackend {
 		this.cursors.set(id, after);
 	}
 
+	/** Whether `author` is one of the two whose posts are the run's own notices. */
+	private isNotice(author: BoardEntry["from"]): boolean {
+		return author === "system" || author === "monitor";
+	}
+
 	/** Whether `id` is an agent outside the run that a post may be to. */
 	private isOutside(id: string): boolean {
 		return !this.roster.includes(id) && this.outside?.keyOf(id) !== undefined;
@@ -123,13 +128,13 @@ export class LocalBoard implements BoardBackend {
 
 	/**
 	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. The @names are
-	 * the members', the user's, and those of the agents outside the run. Two kinds of post stay in the
-	 * run whatever their text names: a brief, which is its member's, and the notices of the system and
-	 * the monitor.
+	 * the members', the user's, and those of the agents outside the run. In two kinds of post, one outside
+	 * is not taken from the text: a brief, which is for those its author named, and the notices of the
+	 * system and the monitor.
 	 */
 	recipients(entry: Pick<BoardEntry, "from" | "to" | "text" | "kind">): MemberId[] {
 		const own = [...this.roster, USER];
-		const stays = entry.kind === "brief" || entry.from === "system" || entry.from === "monitor";
+		const stays = entry.kind === "brief" || this.isNotice(entry.from);
 		const names = stays ? own : [...own, ...(this.outside?.names() ?? [])];
 		const ids = [...entry.to, ...parseMentions(entry.text, names)];
 		return [...new Set(ids)].filter((id) => id !== entry.from && (own.includes(id) || this.isOutside(id)));
@@ -172,6 +177,15 @@ export class LocalBoard implements BoardBackend {
 			);
 	}
 
+	/**
+	 * The posts of an author that the rules count. A member's briefs are not among them, since the
+	 * controller makes most of them, in the coordinator's name; those from outside the run are.
+	 */
+	private postsOf(author: MemberId): BoardEntry[] {
+		const member = this.roster.includes(author);
+		return this.entries.filter((e) => e.from === author && !(member && e.kind === "brief"));
+	}
+
 	/** The rules that waiting does not change: how long a post may be, and how many a member has. */
 	checkLimits(author: MemberId, text: string): void {
 		const { maxLen, maxPosts } = this.rules;
@@ -180,8 +194,7 @@ export class LocalBoard implements BoardBackend {
 			throw new Error(
 				`Post not sent: it is ${len} characters and the board allows ${maxLen}. Shorten it and post again.`,
 			);
-		const mine = this.entries.filter((e) => e.from === author && e.kind !== "brief");
-		if (maxPosts && mine.length >= maxPosts)
+		if (maxPosts && this.postsOf(author).length >= maxPosts)
 			throw new Error(
 				`Post not sent: you have used all ${maxPosts} of your posts in this run. Keep working without posting.`,
 			);
@@ -189,12 +202,12 @@ export class LocalBoard implements BoardBackend {
 
 	/**
 	 * Milliseconds until `author` may post again under board.minPostGapS, counted from its last post
-	 * that is not a brief; 0 when it may post now.
+	 * that the rules count (postsOf); 0 when it may post now.
 	 */
 	gapLeft(author: MemberId): number {
 		const { minPostGapS } = this.rules;
 		if (!minPostGapS) return 0;
-		const last = this.entries.findLast((e) => e.from === author && e.kind !== "brief");
+		const last = this.postsOf(author).at(-1);
 		return last ? Math.max(0, minPostGapS * 1000 - (this.clock() - last.ts)) : 0;
 	}
 
@@ -202,13 +215,14 @@ export class LocalBoard implements BoardBackend {
 	postsLeft(author: MemberId): number {
 		const { maxPosts } = this.rules;
 		if (!maxPosts) return Number.POSITIVE_INFINITY;
-		return Math.max(0, maxPosts - this.entries.filter((e) => e.from === author && e.kind !== "brief").length);
+		return Math.max(0, maxPosts - this.postsOf(author).length);
 	}
 
 	/**
 	 * Whom a draft is to: those its author named, whom its signature covers (`named`), and with them
-	 * the author of a request it refuses (`to`). Throws when it names someone who is not there, or
-	 * refuses no request, or is too long for someone outside the run.
+	 * the author of a request it refuses, and one outside the run whose post it answers, who cannot read
+	 * this board (`to`). Throws when it names someone who is not there, or refuses no request, or is too
+	 * long for someone outside the run.
 	 */
 	addressed(
 		author: BoardEntry["from"],
@@ -218,9 +232,9 @@ export class LocalBoard implements BoardBackend {
 		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const named = [...new Set(to)];
+		const asked = draft.ref ? this.entries.find((e) => e.seq === draft.ref) : undefined;
 		if (draft.kind === "reject") {
 			// A refusal names the request it refuses, and goes to whoever made it, whatever their role.
-			const asked = draft.ref ? this.entries.find((e) => e.seq === draft.ref) : undefined;
 			if (!asked)
 				throw new Error(
 					"Post not sent: a reject refuses one request. Set ref to the number of the post you refuse, and post again.",
@@ -232,7 +246,8 @@ export class LocalBoard implements BoardBackend {
 					`Post not sent: #${asked.seq} is a ${asked.kind} post, not a request. Refuse a brief or a teammate's request.`,
 				);
 			if (!to.includes(asked.from)) to.push(asked.from);
-		}
+		} else if (asked && !this.isNotice(author) && this.isOutside(asked.from) && !to.includes(asked.from))
+			to.push(asked.from);
 		this.checkOutside(to, draft.text ?? "");
 		return { to, named };
 	}

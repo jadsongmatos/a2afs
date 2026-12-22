@@ -159,10 +159,12 @@ Agents never check a signature themselves: the board checks each post before any
 
 The members of a run can write to agents that are not in it: those of another run on this computer, and those of [another computer](computers.md). To the run they are the same. The host's [registry](#the-registry) lists each of them with a name and an address on this computer, and the run's tree has them as it has its own members: `agents/<name>/card`, `status`, `post` and `ctl`, and `contacts/<name>`.
 
-- **A post is for one of them** when `To:` or an @ in its text names it, or when it is written to its `post` file. It goes on its author's own board, signed as every post is. Then the run hands it to the board where that agent answers, and it is woken there. Its answer comes back the same way, to the board that has the question.
+- **A post is for one of them** when `To:` or an @ in its text names it, when its `Ref` is a post of that agent's, or when it is written to its `post` file. It goes on its author's own board, signed as every post is. Then the run hands it to the board where that agent answers, and it is woken there. Its answer comes back the same way, to the board that has the question.
 - **Neither side reads the other's board.** Only the posts for someone there go over.
 - **A post that does not arrive says so.** The system posts to its author which post did not reach whom, and why.
-- **Some posts stay in the run:** a brief, and the notices of the system and the monitor, whatever names are in them. A post to an agent outside has at most 32768 characters.
+- **Work is asked of one as of a member.** A brief that names it in `To:` is a [task](#tasks) on both boards: on this one, and on the board where that agent answers. Each run serves its own view of it.
+- **The notices of the system and the monitor stay in the run,** whatever names are in them. A post to an agent outside has at most 32768 characters.
+- **An agent that is in both runs cannot write from one to the other.** It is the same agent, with the same key, and is a member there itself. On one computer that is so for the coordinator of every run, and for names that runs often use, such as `worker-1`.
 - **A name in a post means the member of that run, if it has one,** and otherwise the agent that the registry has first. A name in a post that came from outside means someone on its author's board, so it wakes no one here: the post wakes those it is to.
 
 ### Letters
@@ -304,7 +306,7 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 
 ### Whose a task is, and its posts
 
-- **A task is for the members its brief names in `To:`.** A member that only the text mentions is not asked for the work. When `To:` names no member, the task is for the first one mentioned. You are no member: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
+- **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
 - **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers every task its author has been told of and has not answered. When there is none, it is one more result of the last one.
 - **A `reject` refuses the task when its `Ref` is the brief.** The corrected brief is a new task, whose `ref` leads back to the old one.
 - **Any other post** belongs to its author's task, and to those of the members it is for: the one its `Ref` leads to or, without a `Ref`, their latest. The number of a post that belongs to two tasks opens its author's. The run's own notices belong to none.
@@ -337,7 +339,8 @@ The states are A2A's. No one sets them: a task's state follows from the board an
 
 - **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.
 - **At the end of the run,** the tasks that are still open end with it. In a run that was finished, a task whose member delivered something is `completed`, with a result or without one. Any other is `canceled`, and so are all of them when the run was stopped, ran out of time, or was finished early for a blocker.
-- **A task for several members** goes on while one of them does. Then it has the worst of their states: `input-required`, `failed`, `canceled`, `rejected`, and `completed` only when all of them completed it. `why` has each one's.
+- **An agent outside the run has fewer states here,** since its own run knows how it stands: `submitted` until it posts about the task, then `working`, and `completed` or `rejected` by its last word. `failed` says that the brief did not reach it, and why. In its own run the task has all the states.
+- **A task for several agents** goes on while one of them does. Then it has the worst of their states: `input-required`, `failed`, `canceled`, `rejected`, and `completed` only when all of them completed it. `why` has each one's.
 - **An ended task can go on**, which A2A does not have: a member replaced from `/swarm triage` takes its `canceled` or `failed` task up again, a post that mentions a member whose process ended gives it one more try, and a later result completes a `rejected` one. After the run nothing changes.
 - **`auth-required`,** A2A's other state for a task that waits for someone, is not used.
 
@@ -387,7 +390,7 @@ left="91b04cd Try a faster loop" why="in @worker-1's checkout, not on the team b
 
 - **Whose a commit is:** all members commit with your git identity, so the commit does not say. The log that git keeps of each member's checkout does: it has the commits made there.
 - **Which task it belongs to:** the one its member had when it wrote the commit, by the commit's author date. A folder has no such dates, so every task of its member shows the whole of it.
-- **What is left out is said, with why,** in the lines that start with `left=`. In git: files that the commit removes, symbolic links, submodules, commits that are not on the team branch, commits on it that are in no member's log, such as yours, and those of a member that works in your own checkout. Without git: caches, installed dependencies, symbolic links, and what is not a regular file or cannot be read. In both: files whose names are not UTF-8.
+- **What is left out is said, with why,** in the lines that start with `left=`. In git: files that the commit removes, symbolic links, submodules, commits that are not on the team branch, commits on it that are in no member's log, such as yours, and those of a member that works in your own checkout. Without git: caches, installed dependencies, symbolic links, and what is not a regular file or cannot be read. In both: files whose names are not UTF-8, and the work of an agent outside the run, which is in no file of this one.
 
 A file is read a piece at a time, whatever its size.
 

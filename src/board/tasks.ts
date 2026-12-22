@@ -17,7 +17,8 @@
 // A task is a view of the board, never a record of its own. A brief asks for work, so each brief is a
 // task, and its post number is the task's. The other posts belong to the tasks of who wrote them and
 // of whom they are for, so tasks/<seq> of any of them finds its author's task too. Only a member's
-// posts, and how the member stands, decide a task's state (stateOf).
+// posts, and how the member stands, decide a task's state (stateOf). A brief for an agent outside the
+// run (outside.ts) is a task here too, and one more on that agent's own board: here, its posts decide.
 //
 // Waits are a Hoare monitor's (Condition in ../ninep/tree.ts): the post, the board read or the
 // controller's event that changes a state hands the new one to the reads that wait for it, before
@@ -50,13 +51,23 @@ export interface Share {
 	until: number;
 }
 
+/** The agents outside the run (outside.ts), whom a brief may be for as well. */
+export interface OutsideAgents {
+	/** The public key of one, or undefined when there is no agent by that name. */
+	keyOf(id: string): string | undefined;
+	/** Why the post `seq` did not reach `id`, if it did not. */
+	missedBy(seq: number, id: string): string | undefined;
+}
+
 /** What the tasks need besides the board. */
 export interface TaskSource {
 	/** The run's id, A2A's context. */
 	run: string;
 	/** The clock the board's posts are dated with. */
 	now(): number;
+	/** How a member stands; undefined for one that is not in the run. */
 	standing(id: MemberId): Standing | undefined;
+	outside?: OutsideAgents | undefined;
 	/** What members delivered in their shares of a task (../controller/deliveries.ts). */
 	delivered(shares: Share[]): Promise<Delivery>;
 }
@@ -69,7 +80,12 @@ interface State {
 /** A member's part in a task. */
 interface Part {
 	id: MemberId;
-	/** It has been told of the brief. It stays so: a fresh session in its place reads the board again. */
+	/** It is an agent outside the run: how it stands is its own run's to know, and what it posts is all that this one has. */
+	outside: boolean;
+	/**
+	 * It has been told of the brief. It stays so: a fresh session in its place reads the board again.
+	 * One outside the run says so itself, with its first post about the task.
+	 */
 	told: boolean;
 	/** Its last word on the task: a result, or its refusal of the brief. */
 	word?: BoardEntry;
@@ -189,23 +205,36 @@ export function taskFiles(
 	let ending: Promise<void> | undefined;
 
 	/**
-	 * The members a brief is for: those its author named in To, whom its signature covers (its `p`
-	 * tags). The board adds to `to` whoever the text mentions, who is not asked for the work. Only
-	 * when To names no member is it for the first one mentioned. The user, whom a post may be for
-	 * too, is no member, and takes no task.
+	 * The agents a brief is for, members or not: those its author named in To, whom its signature covers
+	 * (its `p` tags). The board adds to `to` whoever the text mentions, who is not asked for the work.
+	 * Only when To names no agent is it for the first one mentioned. The user, whom a post may be for
+	 * too, is no agent, and takes no task.
 	 */
-	function askedOf(e: BoardEntry): MemberId[] {
-		const byKey = new Map(keys().map(([id, key]) => [key, id]));
-		const named = new Set((e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" ? byKey.get(key ?? "") : [])));
-		const members = e.to.filter((id) => src.standing(id));
-		const asked = members.filter((id) => named.has(id));
-		return asked.length ? asked : members.slice(0, 1);
+	function partsOf(e: BoardEntry): Part[] {
+		const own = new Map(keys());
+		const named = new Set((e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" ? key : [])));
+		const agents = e.to.flatMap((id) => {
+			const outside = !src.standing(id);
+			const key = outside ? src.outside?.keyOf(id) : own.get(id);
+			if (outside && !key) return [];
+			return { part: { id, outside, told: false, now: { state: "submitted" as const } }, asked: named.has(key) };
+		});
+		const asked = agents.filter((a) => a.asked);
+		return (asked.length ? asked : agents.slice(0, 1)).map((a) => a.part);
 	}
 
-	/** The tasks `id` knows it has, oldest first. The first is in its prompt; it is told of the others by a wake or a read. */
+	/**
+	 * The tasks `id` knows it has, oldest first. A member's first is in its prompt; it is told of the
+	 * others by a wake or a read. One outside the run knows of each brief that reached it.
+	 */
 	function known(id: string): TaskRecord[] {
 		const told = src.standing(id)?.told ?? 0;
-		return tasks.filter((t) => partOf(t, id)).filter((t, i) => i === 0 || partOf(t, id)!.told || t.n <= told);
+		return tasks
+			.filter((t) => partOf(t, id))
+			.filter((t, i) => {
+				const p = partOf(t, id)!;
+				return p.outside ? !src.outside?.missedBy(t.n, id) : i === 0 || p.told || t.n <= told;
+			});
 	}
 
 	/** The task of `id`'s that a post's Ref leads to, up the chain of Refs. */
@@ -250,14 +279,22 @@ export function taskFiles(
 		const about = (id: string) => referred(e, id) ?? known(id).at(-1) ?? [];
 		const mine = e.kind === "result" ? answered(e) : [about(e.from)].flat();
 		for (const t of new Set([...mine, ...e.to.flatMap(about)])) keep(t, e);
-		for (const t of mine)
-			if (e.kind === "result" || (e.kind === "reject" && e.ref === t.n)) partOf(t, e.from)!.word = e;
+		for (const t of mine) {
+			const p = partOf(t, e.from)!;
+			if (p.outside) p.told = true;
+			if (e.kind === "result" || (e.kind === "reject" && e.ref === t.n)) p.word = e;
+		}
 	}
 
-	/** Where a member's part in a task stands: the first of these that holds. */
-	function stateOf(p: Part, s: Standing | undefined): State {
+	/** Where an agent's part in a task stands: the first of these that holds. */
+	function stateOf(t: TaskRecord, p: Part, s: Standing | undefined): State {
 		if (p.word) return { state: p.word.kind === "reject" ? "rejected" : "completed" };
 		if (closing) return p.now;
+		if (p.outside) {
+			const missed = src.outside?.missedBy(t.n, p.id);
+			if (missed) return { state: "failed", why: `the brief did not reach @${p.id}: ${missed}` };
+			return { state: p.told ? "working" : "submitted" };
+		}
 		if (s?.over === "stopped") return { state: "canceled", why: `the user stopped @${p.id}` };
 		if (s?.over === "exited")
 			return { state: "failed", why: `@${p.id}'s ${s.activity}: a post that names it gives it one more try` };
@@ -291,9 +328,9 @@ export function taskFiles(
 		};
 		for (const t of tasks) {
 			for (const p of t.parts) {
-				const s = standing(p.id);
+				const s = p.outside ? undefined : standing(p.id);
 				p.told ||= s !== undefined && s.told >= t.n;
-				p.now = stateOf(p, s);
+				p.now = stateOf(t, p, s);
 			}
 			settle(t, at);
 			t.log.hand();
@@ -304,12 +341,12 @@ export function taskFiles(
 	function onPost(e: BoardEntry): void {
 		if (ended) return;
 		// A brief for no one asks no one: it is a post like the others.
-		const asked = e.kind === "brief" ? askedOf(e) : [];
-		if (asked.length) {
+		const parts = e.kind === "brief" ? partsOf(e) : [];
+		if (parts.length) {
 			const t: TaskRecord = {
 				n: e.seq,
 				brief: e,
-				parts: asked.map((id) => ({ id, told: false, now: { state: "submitted" } })),
+				parts,
 				posts: [],
 				state: "submitted",
 				since: e.ts,
@@ -332,7 +369,12 @@ export function taskFiles(
 		const i = mine.indexOf(t);
 		return { id, from: i > 0 ? t.brief.ts : 0, until: mine[i + 1]?.brief.ts ?? Number.POSITIVE_INFINITY };
 	}
-	const deliveryOf = (t: TaskRecord) => src.delivered(t.parts.map((p) => share(t, p.id)));
+	async function deliveryOf(t: TaskRecord): Promise<Delivery> {
+		const got = await src.delivered(t.parts.filter((p) => !p.outside).map((p) => share(t, p.id)));
+		const far = t.parts.filter((p) => p.outside);
+		const why = "it works outside this run, whose files do not have it";
+		return { ...got, left: [...far.map((p) => ({ what: `@${p.id}'s work`, why })), ...got.left] };
+	}
 
 	/**
 	 * The run is over, and with it every task still open. If the run was finished, which is accepted
@@ -345,6 +387,7 @@ export function taskFiles(
 		const done = new Set<Part>();
 		if (finished)
 			for (const { t, p } of open) {
+				if (p.outside) continue;
 				const got = await src.delivered([share(t, p.id)]).catch(() => undefined);
 				if (got?.artifacts.length) done.add(p);
 			}

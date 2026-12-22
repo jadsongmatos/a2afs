@@ -20,7 +20,7 @@ import type { Standing, TaskSource } from "../board/tasks.ts";
 import { memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
-import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../identity.ts";
+import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
@@ -1117,7 +1117,15 @@ export class SwarmController implements SwarmSource {
 		const workers = this.plan.members.filter((m) => m.role === "worker");
 		const shared = s.role === "worker" && workers.every((m) => m.workspace.kind === "shared");
 		const m = planMember({ ...s, ...(shared ? { workspace: "shared" } : {}) }, this.plan.members, { git: !this.noGit });
+		this.mayBeCalled(m.id);
 		return this.inRun({ ...m, brief: relativeBrief(m.brief, this.root) });
+	}
+
+	/** Throws when a name is another agent's on this board: one outside the run that is up, or has posted here. */
+	private mayBeCalled(id: MemberId): void {
+		const far = this.outside?.keyOf(id);
+		if (far && far !== publicKeyOf(id, this.env))
+			throw new Error(`@${id} is an agent outside this run already: post to it, or give the new one an id of its own`);
 	}
 
 	/**
@@ -1142,10 +1150,11 @@ export class SwarmController implements SwarmSource {
 		const at = members.findIndex((m) => m.role === "monitor");
 		members.splice(at < 0 ? members.length : at, 0, pm);
 		const plan = { ...this.plan, members };
-		/** Throws once the run ends, whatever step of this it finds. */
+		/** Throws once the run ends, or another agent has the name, whatever step of this it finds. */
 		const go = () => {
 			const why = signal.aborted ? (signal.reason as Error).message : this.cannotJoin();
 			if (why) throw new Error(why);
+			this.mayBeCalled(pm.id);
 		};
 		go();
 		// A new member starts from the work the team has landed, not from where the run began.
@@ -1380,6 +1389,7 @@ export class SwarmController implements SwarmSource {
 			run: this.runId,
 			now: () => this.clock(),
 			standing: (id) => this.standing(id),
+			outside: this.outside,
 			delivered: deliveries({
 				team: () =>
 					this.commit && !this.noGit ? { root: this.root, branch: this.branch, base: this.commit } : undefined,

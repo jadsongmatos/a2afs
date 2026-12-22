@@ -48,7 +48,14 @@ import { Registry } from "../src/registry.ts";
 import { dialTls } from "../src/remote/channel.ts";
 import { hostsPath, namesPath } from "../src/remote/hosts.ts";
 import { Remote } from "../src/remote/service.ts";
-import { type BoardEntry, type HostedModel, type SwarmPlan, type Usage, ZERO_USAGE } from "../src/types.ts";
+import {
+	type BoardEntry,
+	type HostedModel,
+	type PlanMember,
+	type SwarmPlan,
+	type Usage,
+	ZERO_USAGE,
+} from "../src/types.ts";
 import { FUSE } from "./helpers/fuse.ts";
 import { until as eventually, newHost, startRun } from "./helpers/run.ts";
 import { type Call, type Script, StubModel } from "./helpers/stub-model.ts";
@@ -266,12 +273,12 @@ function controller(
 
 /**
  * Another computer (src/remote), connected through 127.0.0.1, with a run of its own: its user offers
- * `tester` of its two agents, and the tests' user, who calls it lab, offers it worker-1 alone.
+ * `tester` of its agents, and the tests' user, who calls it lab, offers it worker-1 alone.
  */
-async function otherComputer() {
+async function otherComputer(others = ["other"]) {
 	const env = { ...process.env, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
 	const lab = newHost();
-	const run = await startRun(lab, ["tester", "other"]);
+	const run = await startRun(lab, ["tester", ...others]);
 	const [here, there] = [new Remote({ env }), new Remote({ env: lab.env })];
 	const file = hostsPath(env.PI_CODING_AGENT_DIR);
 	mkdirSync(dirname(file), { recursive: true });
@@ -854,6 +861,65 @@ describe("SwarmController with real Pi children", () => {
 			await c.stop();
 		}
 	}, 60_000);
+
+	it("gives work to an agent of another computer, and does work for one, each a task like any other", async () => {
+		const lab = await otherComputer(["coordinator"]);
+		const c = controller(repo(), { userPosts: "direct" }, [], undefined, undefined, {
+			onSuggestion: async () => undefined,
+		});
+		const theirs = () => c.board.entries.find((e) => e.kind === "brief" && e.from !== "coordinator");
+		// worker-1 answers the brief from the other computer by its number, and names no one.
+		hook = (r) => {
+			if (r.step === 0) return { tool: "read_board" };
+			if (r.member !== "worker-1" || r.turn === 0 || r.step > 1) return { tool: "swarm_wait" };
+			return { tool: "post_message", args: { text: "Python 3.13", kind: "result", ref: theirs()!.seq } };
+		};
+		let wire: Client | undefined;
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "everyone parked");
+			// The coordinator's brief is a task here, and one on the other computer's board is the same post.
+			const n = c.post({ to: ["tester"], kind: "brief", text: "Run the tests on your computer" }).seq;
+			expect(await shellRead(c, `tasks/${n}/status`)).toMatch(/ agent=tester from=coordinator state=submitted /);
+			const asked = await eventually(() => lab.run.board.entries.find((e) => e.kind === "brief"));
+			expect(asked).toMatchObject({ to: ["tester"], text: "Run the tests on your computer" });
+			expect(eventOf(asked)).toEqual(eventOf(c.board.entries.find((e) => e.seq === n)!));
+			const done = shellRead(c, `tasks/${n}/wait`);
+			await lab.run.member("tester").post({ kind: "result", ref: asked.seq, text: "12 passed" });
+			expect(await done).toBe("completed\n");
+			expect(await shellRead(c, `tasks/${n}/out`)).toBe("12 passed\n");
+			// Its name is its own here: a new agent of this run gets another.
+			const twin = { id: "tester", role: "worker" as const, brief: "Run them here", why: "" };
+			const taken = "@tester is an agent outside this run already";
+			await expect(c.suggestions.add(twin)).rejects.toThrow(taken);
+			// Also when that agent came up while the user was asked.
+			const { join: joins } = c as unknown as { join(m: PlanMember, s: AbortSignal): Promise<unknown> };
+			const late = joins.call(c, { ...twin, workspace: { kind: "readonly" } }, new AbortController().signal);
+			await expect(late).rejects.toThrow(taken);
+			expect(existsSync(join(home, ".pi", "agent", "agents", "tester"))).toBe(false);
+
+			// Theirs wakes worker-1, whose result goes back to who asked.
+			const brief = lab.run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Which Python?" });
+			await until(() => theirs() !== undefined, 20_000, "the brief from the other computer");
+			const m = theirs()!.seq;
+			expect(await shellRead(c, `tasks/${m}/in`)).toBe("Which Python?\n");
+			const back = await eventually(() => lab.run.board.entries.find((e) => e.from === "worker-1"));
+			expect(back).toMatchObject({ kind: "result", ref: brief.seq, to: ["coordinator"], text: "Python 3.13" });
+			expect(await shellRead(c, `tasks/${m}/status`)).toMatch(/ agent=worker-1 from=coordinator-lab state=completed /);
+			const states = "state submitted\nstate working\n";
+			expect((await shellRead(c, `tasks/${m}/events`)).replace(/^post .*\n/gm, "")).toBe(`${states}state completed\n`);
+
+			// The other computer has its own view of the work, and none of this one's files.
+			wire = await lab.wire();
+			for (const path of ["tasks", "tasks/ndb", `tasks/${n}/status`, `tasks/${m}/artifacts/ndb`])
+				await expect(wire.walk(path), path).rejects.toThrow("file does not exist");
+		} finally {
+			hook = undefined;
+			wire?.close();
+			await c.stop();
+			await lab.close();
+		}
+	}, 120_000);
 
 	it("writes to an agent of another computer as to a member, and lets that computer read no more of the run", async () => {
 		const lab = await otherComputer();
