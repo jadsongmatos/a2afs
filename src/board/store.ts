@@ -2,7 +2,16 @@
 // plan.json, members.json and results.json beside it. Members reach it through the run's files (files.ts).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanText, eventId, postTemplate, type Signer, SKEW_S, verifyEvent } from "../identity.ts";
+import {
+	cleanText,
+	eventId,
+	type NostrEvent,
+	postKindOf,
+	postTemplate,
+	type Signer,
+	SKEW_S,
+	verifyEvent,
+} from "../identity.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
@@ -37,6 +46,16 @@ export interface BoardKeys {
 	signer(author: string): Signer | undefined;
 }
 
+/** The most characters a post to an agent outside the run may have: it goes to another board as one message (outside.ts). */
+export const OUTSIDE_MAX = 32 * 1024;
+
+/** The agents outside the run that a post may be to (outside.ts), by the names they have on this host. */
+export interface OutsideNames {
+	names(): string[];
+	/** The public key of one, or undefined when there is no agent by that name. */
+	keyOf(id: string): string | undefined;
+}
+
 export interface BoardPage {
 	entries: BoardEntry[];
 	last: number;
@@ -63,6 +82,8 @@ export class LocalBoard implements BoardBackend {
 	readonly file: string;
 	/** The keys posts are signed and checked with; without them (as in some tests), posts are not signed. */
 	keys: BoardKeys | undefined;
+	/** The agents outside the run that posts may be to; without them, a post is only to the run's own. */
+	outside: OutsideNames | undefined;
 
 	constructor(
 		readonly dir: string,
@@ -95,11 +116,23 @@ export class LocalBoard implements BoardBackend {
 		this.cursors.set(id, after);
 	}
 
-	/** Whom a post is for: explicit recipients plus @names in the text, members and the user, minus the author. */
-	recipients(entry: Pick<BoardEntry, "from" | "to" | "text">): MemberId[] {
-		const known = [...this.roster, USER];
-		const ids = [...entry.to, ...parseMentions(entry.text, known)];
-		return [...new Set(ids)].filter((id) => id !== entry.from && known.includes(id));
+	/** Whether `id` is an agent outside the run that a post may be to. */
+	private isOutside(id: string): boolean {
+		return !this.roster.includes(id) && this.outside?.keyOf(id) !== undefined;
+	}
+
+	/**
+	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. The @names are
+	 * the members', the user's, and those of the agents outside the run. Two kinds of post stay in the
+	 * run whatever their text names: a brief, which is its member's, and the notices of the system and
+	 * the monitor.
+	 */
+	recipients(entry: Pick<BoardEntry, "from" | "to" | "text" | "kind">): MemberId[] {
+		const own = [...this.roster, USER];
+		const stays = entry.kind === "brief" || entry.from === "system" || entry.from === "monitor";
+		const names = stays ? own : [...own, ...(this.outside?.names() ?? [])];
+		const ids = [...entry.to, ...parseMentions(entry.text, names)];
+		return [...new Set(ids)].filter((id) => id !== entry.from && (own.includes(id) || this.isOutside(id)));
 	}
 
 	/** Members a post wakes: its recipients, plus its thread or every member under the wake rules. */
@@ -174,11 +207,15 @@ export class LocalBoard implements BoardBackend {
 
 	/**
 	 * Whom a draft is to: those its author named, whom its signature covers (`named`), and with them
-	 * the author of a request it refuses (`to`). Throws when it names no member, or refuses no request.
+	 * the author of a request it refuses (`to`). Throws when it names someone who is not there, or
+	 * refuses no request, or is too long for someone outside the run.
 	 */
-	addressed(author: BoardEntry["from"], draft: Omit<BoardDraft, "text">): { to: MemberId[]; named: MemberId[] } {
+	addressed(
+		author: BoardEntry["from"],
+		draft: Omit<BoardDraft, "text"> & { text?: string },
+	): { to: MemberId[]; named: MemberId[] } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
-		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t));
+		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const named = [...new Set(to)];
 		if (draft.kind === "reject") {
@@ -196,7 +233,17 @@ export class LocalBoard implements BoardBackend {
 				);
 			if (!to.includes(asked.from)) to.push(asked.from);
 		}
+		this.checkOutside(to, draft.text ?? "");
 		return { to, named };
+	}
+
+	/** Throws when a post is too long for one of those it is to: an agent outside the run gets it as one message. */
+	private checkOutside(to: MemberId[], text: string): void {
+		const far = text.length > OUTSIDE_MAX ? to.find((t) => this.isOutside(t)) : undefined;
+		if (far)
+			throw new Error(
+				`Post not sent: it is ${text.length} characters, and a post to an agent outside this run, such as @${far}, has at most ${OUTSIDE_MAX}. Shorten it and post again.`,
+			);
 	}
 
 	postSync(author: BoardEntry["from"], draft: BoardDraft): BoardEntry {
@@ -213,11 +260,49 @@ export class LocalBoard implements BoardBackend {
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
 		entry.to = this.recipients(entry);
-		const wake =
-			draft.wake ?? (draft.mentionsOnly ? entry.to.filter((id) => this.roster.includes(id)) : this.wakeesFor(entry));
-		// Recorded where it is not To itself: the wake rules add members, and no post wakes the user.
-		if (wake.length !== entry.to.length || wake.some((id) => !entry.to.includes(id))) entry.wake = wake;
+		this.checkOutside(entry.to, text);
+		this.setWake(entry, draft.wake ?? (draft.mentionsOnly ? this.members(entry.to) : this.wakeesFor(entry)));
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
+		return this.record(entry);
+	}
+
+	/**
+	 * Record a post that an agent outside the run signed: its event `e`, which outside.ts has checked,
+	 * under the name `from` that its key has on this host. It is `to` those its author's board says, and
+	 * wakes them alone, whatever this board's wake rules: an @name in its text is a name there, not here.
+	 */
+	take(from: string, e: NostrEvent, to: MemberId[]): BoardEntry {
+		const answered = e.tags.find((t) => t[0] === "e")?.[1];
+		const ref = answered && this.entries.find((x) => x.nostr?.id === answered)?.seq;
+		const { id, pubkey, created_at, tags, sig } = e;
+		const entry: BoardEntry = {
+			seq: this.last + 1,
+			ts: this.clock(),
+			from,
+			to,
+			kind: postKindOf(e.kind)!,
+			text: e.content,
+			...(ref ? { ref } : {}),
+		};
+		this.setWake(entry, this.members(to));
+		entry.nostr = { id, pubkey, created_at, tags, sig };
+		return this.record(entry);
+	}
+
+	private members(ids: readonly MemberId[]): MemberId[] {
+		return ids.filter((id) => this.roster.includes(id));
+	}
+
+	/**
+	 * Say in a post whom it wakes, where that is not To itself: the wake rules add members, and no post
+	 * wakes the user. One outside the run is left out of this: its own board wakes it.
+	 */
+	private setWake(entry: BoardEntry, wake: MemberId[]): void {
+		const to = entry.to.filter((id) => id === USER || this.roster.includes(id));
+		if (wake.length !== to.length || wake.some((id) => !to.includes(id))) entry.wake = wake;
+	}
+
+	private record(entry: BoardEntry): BoardEntry {
 		appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
 		this.entries.push(entry);
 		// Posting does not advance the author's read cursor: a mention that arrived after its last

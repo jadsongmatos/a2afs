@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { schnorr } from "@noble/curves/secp256k1.js";
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { homeOf, KEY_FILE, PUBKEY_FILE } from "./home.ts";
 import type { BoardEntry, PostKind } from "./types.ts";
 
@@ -101,6 +101,16 @@ export class Signer {
 		const e = { pubkey: this.pubkey, created_at: t.created_at, kind: t.kind, tags: t.tags, content: t.content };
 		const id = eventId(e);
 		return { id, ...e, sig: hex(schnorr.sign(bytes(id), this.#secret)) };
+	}
+
+	/**
+	 * What the holder of this key and the holder of `pubkey` can both compute, and no one else: the
+	 * x coordinate of their Diffie-Hellman point, as Nostr's NIP-44 takes it. Two computers derive the
+	 * key of their connection from it (remote/channel.ts).
+	 */
+	shared(pubkey: string): Uint8Array {
+		if (!HEX32.test(pubkey)) throw new Error("a public key is 64 lowercase hex digits");
+		return secp256k1.getSharedSecret(this.#secret, bytes(`02${pubkey}`)).subarray(1);
 	}
 
 	/** A signer with a fresh key, for tests and for a key being made. */

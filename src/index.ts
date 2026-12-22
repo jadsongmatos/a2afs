@@ -35,6 +35,7 @@ import {
 	remember,
 	type Soul,
 	soulSection,
+	usersFiles,
 } from "./home.ts";
 import { formatEntry, formatPage, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { foldersOf } from "./mount.ts";
@@ -50,6 +51,7 @@ import {
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { agentDir, Registry } from "./registry.ts";
+import { otherComputers } from "./remote/session.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
 import { type AgentAsk, type Decision, SUGGEST, SUGGEST_PARAMETERS, suggestedText } from "./suggestion.ts";
 import {
@@ -85,6 +87,7 @@ export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
 	{ name: "status", description: "Show members, tokens and cost" },
 	{ name: "agents", description: "List the agents this host knows: /swarm agents [<attr>=<value>]" },
+	{ name: "hosts", description: "Show this computer's key, and the other computers whose agents it may use" },
 	{ name: "mount", description: "Mount the swarm's files, to read and post from a shell: /swarm mount [~/swarm]" },
 	{ name: "unmount", description: "Take the mounted folder away" },
 	{ name: "triage", description: "Open stall triage (alt+t)" },
@@ -498,22 +501,23 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		pi.on("tool_call", (event, ctx) => {
 			if (turnEnd) return { block: true, reason: `${TURN_OVER} ${turnEnd}`, terminate: true };
 			const command = event.toolName === "bash" ? (event.input as { command?: unknown }).command : undefined;
-			// While a swarm runs, the coordinator does not read the members' own files (home.ts).
+			// While a swarm runs, the coordinator does not read the members' own files (home.ts). At any
+			// time, which other computers are accepted is the user's to say, and no agent's.
 			const swarm = running();
-			if (swarm) {
-				const others = othersFiles("coordinator", {
-					sessions: { root: join(ctx.cwd, swarm.snapshot().plan.boardPath, "sessions") },
-					...(swarm.userSocket ? { userSocket: swarm.userSocket } : {}),
-				});
-				const path = (event.input as { path?: unknown }).path;
-				const why =
-					typeof command === "string"
-						? othersRefusal(command, ctx.cwd, others)
-						: PATH_TOOLS.has(event.toolName) && typeof path === "string"
-							? others(toolPath(path, ctx.cwd))
-							: undefined;
-				if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
-			}
+			const others = swarm
+				? othersFiles("coordinator", {
+						sessions: { root: join(ctx.cwd, swarm.snapshot().plan.boardPath, "sessions") },
+						...(swarm.userSocket ? { userSocket: swarm.userSocket } : {}),
+					})
+				: usersFiles();
+			const path = (event.input as { path?: unknown }).path;
+			const why =
+				typeof command === "string"
+					? othersRefusal(command, ctx.cwd, others)
+					: PATH_TOOLS.has(event.toolName) && typeof path === "string"
+						? others(toolPath(path, ctx.cwd))
+						: undefined;
+			if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
 			if (typeof command !== "string" || !isSleep(command) || !swarm) return undefined;
 			const w = waited("Not run: sleeping does not bring members' posts sooner.");
 			return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
@@ -576,12 +580,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			uiCtx = ctx;
 			completionKeptOut = false;
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
+			void computers.start(ctx);
 		});
 		pi.on("session_shutdown", async () => {
 			trayTui = undefined;
 			uiCtx = undefined;
 			silence.settled(false);
 			if (running()) await live?.stop();
+			await computers.stop();
 		});
 
 		// The coordinator's own turns count toward the swarm's turn limit, and its cost toward the budget.
@@ -797,6 +803,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				content: `**@${entry.from} → you (@user) · #${entry.seq} · ${defaultClock(entry.ts)}** ${entry.text}`,
 				display: true,
 			});
+		// The agents of the other computers that the user accepts (remote/).
+		const computers = otherComputers(pi, onUserPost);
 		const onAlert = (stall: StallReport, entry: BoardEntry) => {
 			onUserPost(entry);
 			if (policy.stallTriage === "auto-open" && uiCtx?.hasUI) void openTriage(uiCtx);
@@ -1583,7 +1591,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · agents · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · agents · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1617,6 +1625,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return showStatus(ctx);
 					case "agents":
 						return listAgents(rest, ctx);
+					case "hosts":
+						return rest ? plan(args.trim(), ctx) : computers.show(ctx);
 					case "mount": {
 						// The folder as typed: its spaces are its own. Several words that are no path are a goal.
 						const where = args.trim().slice(sub.length).trim();

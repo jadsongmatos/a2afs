@@ -12,7 +12,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homeOf } from "./home.ts";
-import { formatNdb, parseNdb } from "./ndb.ts";
+import { attrValue, formatNdb, parseNdb } from "./ndb.ts";
 import type { Registry } from "./registry.ts";
 
 export const CONTACTS_FILE = "contacts";
@@ -121,9 +121,9 @@ export function knownAs(name: string, pubkey: string | undefined, before: readon
 }
 
 /**
- * The whois answer: who `name` is in this run (`here`: its contact file, from the run's
- * contacts/<name>, and its key), what the agent's contacts say, and where else the host knows the
- * name (`elsewhere`: cards from the host's registry).
+ * The whois answer: who `name` is to this run (`here`: its contact file, from the run's
+ * contacts/<name>, which has its key), what the agent's contacts say, and where else the host knows
+ * the name (`elsewhere`: cards from the host's registry).
  */
 export function whoisText(
 	name: string,
@@ -131,10 +131,21 @@ export function whoisText(
 	before: readonly Contact[],
 	elsewhere: readonly string[] = [],
 ): string {
-	const known = knownAs(name, here?.pubkey, before);
+	const entry = here && parseNdb(here.text)[0];
+	const pubkey = here?.pubkey ?? (entry && attrValue(entry, "pubkey"));
+	const known = knownAs(name, pubkey, before);
 	const out: string[] = [];
-	if (here) {
-		const key = here.pubkey ? `, signed with its key ${shortKey(here.pubkey)}` : "";
+	const key = pubkey ? `, signed with its key ${shortKey(pubkey)}` : "";
+	// An agent outside the run (board/outside.ts), of another run or of another computer: all the same.
+	if (here && entry && attrValue(entry, "outside") === "yes") {
+		out.push(
+			attrValue(entry, "addr")
+				? `@${name} is not in this run, but you can write to it as you write to a member: name it in a post, and it is woken to read it. Its answer comes to this board.`
+				: `@${name} is not in this run. It has posted on this board, and it is not up now, so a post does not reach it.`,
+			`Every post from @${name} here was checked against its key before anyone read it${key}.`,
+			here.text.trimEnd(),
+		);
+	} else if (here) {
 		out.push(
 			`@${name} is in this run. Every post from @${name} on this board was checked against its key before anyone read it${key}.`,
 			here.text.trimEnd(),

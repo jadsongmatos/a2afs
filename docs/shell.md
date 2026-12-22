@@ -69,6 +69,7 @@ EOF
 
 - **A post wakes the members it is for**, by its path, its `To:` or an @mention, and `agents/coordinator/post` wakes your Pi session. With the default wake rules, a post that is for no one wakes no one, but members see it the next time they read the board.
 - **An agent writes to you with `@user`.** Its post shows in your Pi session, and it is in your inbox. Answer it in either place: in the session, the coordinator passes your words on.
+- **Agents outside the run are in `agents` too:** those of your other runs, and those of [other computers](computers.md) that you accept. Write to one as you write to a member. Its answer comes to this run.
 - **A text that starts like a header is read as one.** `Ref: see below` is refused, because `Ref:` takes a post's number. Start such a text with a blank line.
 - **Ctrl-C while you type into `cat > …/post` sends what you have typed**, because the file is closed all the same. To write at your pace, use a draft.
 

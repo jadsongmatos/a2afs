@@ -52,6 +52,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and so can you: `/swarm mount` puts them in a folder, where `echo 'use only the standard library' > ~/swarm/agents/worker-1/post` writes to an agent, as you. A post is written as a draft and sent when it is ready, and an inbox file gives each reader the posts for it, one at a time, waiting for the next. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [a run from your shell](docs/shell.md) and [the run as files](docs/files.md).
 - Each brief is a task with a folder of its own, `tasks/<n>/`: how it stands, in [A2A](https://a2a-protocol.org)'s states, and the commits or files it delivered. See [tasks](docs/files.md#tasks).
 - Each agent, you included, has a key, as in Nostr, and every post on the board is an event signed with its author's key. A member's process authenticates its connection to the files once, with its key, and then signs each post itself; your posts are signed by your Pi session. No agent checks a signature: the board checks each post before anyone reads it. An agent in doubt about a name asks its `whois` tool, which says who that is in the run and, from the agent's own list of contacts, whether it has worked with that agent before. See [identity](docs/files.md#identity) and [contacts](docs/files.md#contacts).
+- An agent on another computer is used like one of yours: the same names, files and commands. This is off until you write down which computers you accept, by their users' keys, in `~/.pi/agent/ndb/hosts`. The connection is encrypted, each end proves its key first, and the other computer gets only the agents you offer it. An offered agent acts on what theirs write, so accept only people you trust. See [agents on another computer](docs/computers.md).
 
 | Command                          | Does                                                                                   |
 | -------------------------------- | -------------------------------------------------------------------------------------- |
@@ -60,6 +61,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 | `/swarm triage` or `alt+t`       | Opens stall triage when the tray shows ⚠                                               |
 | `/swarm status`                  | Prints members, tokens and cost                                                        |
 | `/swarm agents [<attr>=<value>]` | Lists the agents this host knows: the members of running swarms and the cards you keep |
+| `/swarm hosts`                   | Shows this computer's key, and how the other computers you accept stand                |
 | `/swarm mount [<folder>]`        | Puts the run's files in a folder, `~/swarm` by default, to read and post from a shell  |
 | `/swarm unmount`                 | Takes that folder away; the end of the run does too                                    |
 | `/swarm stop [@member]`          | Stops the run, or one member; the board and branches are kept                          |
@@ -74,6 +76,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - [SWARM.md, agents and settings](docs/swarm-md.md): the members' prompts, each agent's SOUL.md and memory.md, and settings such as turns at once, a budget or a time limit.
 - [The run as files](docs/files.md): the files a run serves, their formats, and the host's registry of agents.
 - [A run from your shell](docs/shell.md): the run as a folder with `/swarm mount`, writing to an agent, and your drafts and inbox.
+- [Agents on another computer](docs/computers.md): connecting two computers step by step, and what each can do on the other.
 
 ## Development
 

@@ -6,6 +6,9 @@
 // authenticates the 9P way: Tauth gives it an auth fid, it reads the server's challenge from that
 // fid and writes its answer, and then attaches with it. An attach without a good auth fid is the
 // user none. What the challenge and the answer are is up to `auth` (the swarm's is NIP-42's).
+//
+// `limits` bounds what one connection may make the server hold, for a server that other computers
+// reach (../remote).
 import { randomUUID } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
@@ -41,6 +44,18 @@ export interface AuthConversation {
 	answer(text: string): void | Promise<void>;
 }
 
+/** What one connection may make a server hold. */
+export interface ConnLimits {
+	/** Fids at once, open files among them. */
+	fids: number;
+	/** Requests at once whose work is not done: reads that wait among them, and flushed ones that still run. */
+	requests: number;
+	/** Requests in one second: past it, the server reads no more of them until the second is over. */
+	rate: number;
+	/** Bytes of answers the client has not taken yet: past it, the server reads no more of its requests until it has. */
+	unsent: number;
+}
+
 export interface ServerOptions {
 	/** The root for an attach: who attaches, and the tree they name (aname). Throw to refuse. */
 	attach(uname: string, aname: string): Node | Promise<Node>;
@@ -54,9 +69,11 @@ export interface ServerOptions {
 	 * with an auth fid that authenticated is the user it names.
 	 */
 	auth?(uname: string, aname: string): AuthConversation | undefined;
+	/** Without them, a connection is not limited: its client is a process of this user's. */
+	limits?: ConnLimits;
 }
 
-type Options = Required<Omit<ServerOptions, "auth">> & Pick<ServerOptions, "auth">;
+type Options = Required<Omit<ServerOptions, "auth" | "limits">> & Pick<ServerOptions, "auth" | "limits">;
 
 /** The user of an attach that did not authenticate, on a server that authenticates. */
 export const NONE = "none";
@@ -104,6 +121,14 @@ class Conn {
 	private buf: Buffer = Buffer.alloc(0);
 	private fids = new Map<number, FidState>();
 	private pending = new Map<number, AbortController>();
+	/** The requests whose work is not done, whatever became of their tags. */
+	private running = 0;
+	/** The requests taken since the time `second` began. */
+	private taken = 0;
+	private second = Number.NEGATIVE_INFINITY;
+	/** Why no more requests are read now: the client has not taken its answers, or it asked too much this second. */
+	private full = false;
+	private late = false;
 	private msize = DEFAULT_MSIZE;
 
 	constructor(
@@ -124,7 +149,7 @@ class Conn {
 				this.sock.destroy();
 				return;
 			}
-			if (this.buf.length < size) return;
+			if (this.buf.length < size || !this.inTime()) return;
 			const frame = this.buf.subarray(0, size);
 			this.buf = this.buf.subarray(size);
 			let f: Fcall;
@@ -143,8 +168,48 @@ class Conn {
 		return this.pending.size > 0;
 	}
 
+	/** Whether one more request may be taken now. When not, the rest is read once the second is over. */
+	private inTime(): boolean {
+		const { limits } = this.opts;
+		if (!limits) return true;
+		if (this.late) return false;
+		const at = performance.now();
+		if (at - this.second >= 1000) {
+			this.second = at;
+			this.taken = 0;
+		}
+		if (this.taken++ < limits.rate) return true;
+		this.late = true;
+		this.flow();
+		setTimeout(
+			() => {
+				this.late = false;
+				if (this.sock.destroyed) return;
+				this.flow();
+				this.input(Buffer.alloc(0));
+			},
+			1000 - (at - this.second),
+		).unref();
+		return false;
+	}
+
+	private flow(): void {
+		if (this.full || this.late) this.sock.pause();
+		else this.sock.resume();
+	}
+
 	private send(f: Fcall): void {
-		if (!this.sock.destroyed) this.sock.write(pack(f));
+		if (this.sock.destroyed) return;
+		this.sock.write(pack(f));
+		const { limits } = this.opts;
+		if (limits && !this.full && this.sock.writableLength > limits.unsent) {
+			this.full = true;
+			this.flow();
+			this.sock.once("drain", () => {
+				this.full = false;
+				this.flow();
+			});
+		}
 	}
 
 	private async request(f: Fcall): Promise<void> {
@@ -155,14 +220,20 @@ class Conn {
 			this.send({ type: "Rflush", tag: f.tag });
 			return;
 		}
+		if (this.opts.limits && this.running >= this.opts.limits.requests) {
+			this.send({ type: "Rerror", tag: f.tag, ename: "too many requests at once" });
+			return;
+		}
 		const ctl = new AbortController();
 		if (f.tag !== NOTAG) this.pending.set(f.tag, ctl);
+		this.running++;
 		let reply: Fcall;
 		try {
 			reply = await this.answer(f, ctl.signal);
 		} catch (err) {
 			reply = { type: "Rerror", tag: f.tag, ename: err instanceof Error ? err.message : String(err) };
 		}
+		this.running--;
 		if (this.pending.get(f.tag) === ctl) this.pending.delete(f.tag);
 		if (!ctl.signal.aborted) this.send(reply);
 	}
@@ -176,6 +247,13 @@ class Conn {
 
 	private fid(id: number): FidState {
 		return this.fids.get(id) ?? refuse("unknown fid");
+	}
+
+	/** Keep a new fid, within the connection's limit. */
+	private keep(fid: FidState): void {
+		const { limits } = this.opts;
+		if (limits && !this.fids.has(fid.id) && this.fids.size >= limits.fids) refuse("too many open files");
+		this.fids.set(fid.id, fid);
 	}
 
 	private iounit(): number {
@@ -212,7 +290,7 @@ class Conn {
 				if (this.fids.has(f.afid)) refuse("fid in use");
 				const auth = { aname: f.aname, ok: false };
 				const node = authNode(conv, auth);
-				this.fids.set(f.afid, { id: f.afid, uname: f.uname, mode: ORDWR, node, path: [node], opened: true, auth });
+				this.keep({ id: f.afid, uname: f.uname, mode: ORDWR, node, path: [node], opened: true, auth });
 				return { type: "Rauth", tag, aqid: node.qid };
 			}
 			case "Tattach": {
@@ -225,7 +303,7 @@ class Conn {
 					if (!ok) uname = NONE;
 				} else if (f.afid !== NOFID) refuse("authentication not required");
 				const root = await this.opts.attach(uname, f.aname);
-				this.fids.set(f.fid, { id: f.fid, uname, mode: 0, node: root, path: [root], opened: false });
+				this.keep({ id: f.fid, uname, mode: 0, node: root, path: [root], opened: false });
 				return { type: "Rattach", tag, qid: root.qid };
 			}
 			case "Twalk": {
@@ -245,7 +323,7 @@ class Conn {
 					}
 					wqid.push(node.qid);
 				}
-				this.fids.set(f.newfid, { id: f.newfid, uname: from.uname, mode: 0, node, path, opened: false });
+				this.keep({ id: f.newfid, uname: from.uname, mode: 0, node, path, opened: false });
 				return { type: "Rwalk", tag, wqid };
 			}
 			case "Topen": {

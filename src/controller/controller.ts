@@ -14,6 +14,7 @@ import {
 	swarmFiles,
 	USER_SOCKET,
 } from "../board/files.ts";
+import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
 import type { Standing, TaskSource } from "../board/tasks.ts";
 import { memberCard, writesSpecs } from "../card.ts";
@@ -118,7 +119,10 @@ export interface ControllerOptions {
 	onCoordinatorMention?: (entries: BoardEntry[], opts: { triggerTurn: boolean; resumed?: string }) => void;
 	/** A new stall alert was posted. */
 	onAlert?: (report: StallReport, entry: BoardEntry) => void;
-	/** A member posted to the user (@user). The coordinator's posts are in the user's session as they are. */
+	/**
+	 * A member, or an agent outside the run, posted to the user (@user). The coordinator's posts are in
+	 * the user's session as they are.
+	 */
 	onUserPost?: (entry: BoardEntry) => void;
 	/** The board or members changed. */
 	onNotice?: (text: string) => void;
@@ -499,6 +503,8 @@ export class SwarmController implements SwarmSource {
 	private registry: Registry | undefined;
 	/** The members of a plan whose card lists the skill of writing specs, once looked up (specWriters). */
 	private writers: { plan: SwarmPlan; ids: MemberId[] } | undefined;
+	/** The agents outside the run, and the posts between them and it (board/outside.ts). */
+	private outside: Outside | undefined;
 	/** Every author's public key (identity.ts), once the run has started: the roster's, the user's and the system's. */
 	private pubkeys = new Map<string, string>();
 	private members = new Map<MemberId, Member>();
@@ -630,7 +636,19 @@ export class SwarmController implements SwarmSource {
 				this.emit();
 			},
 		});
+		this.outside =
+			this.registry &&
+			new Outside({
+				board: this.board,
+				registry: this.registry,
+				addr: () => this.addr,
+				keyOf: (id) => this.pubkeys.get(id),
+				user: () => this.board.keys?.signer("user"),
+				mayPost: (author) => this.mayPost(author),
+			});
+		this.board.outside = this.outside;
 		this.files = swarmFiles({
+			...(this.outside ? { outside: this.outside, take: (letter) => this.outside!.take(letter) } : {}),
 			board: this.board,
 			handle: this.handle,
 			goal: this.plan.goal,
@@ -652,6 +670,7 @@ export class SwarmController implements SwarmSource {
 		});
 		this.board.subscribe((e) => this.onPost(e));
 		this.subscribe(() => this.files.changed());
+		this.board.subscribe((e) => this.outside?.onPost(e));
 	}
 
 	// ── SwarmSource ──────────────────────────────────────────────────────────
@@ -925,7 +944,10 @@ export class SwarmController implements SwarmSource {
 				.filter((id) => this.pubkeys.has(id))
 				.map((id) => [id, signerOf(id, env)]),
 		);
-		this.board.keys = { pubkeyOf: (id) => this.pubkeys.get(id), signer: (id) => signers.get(id) };
+		this.board.keys = {
+			pubkeyOf: (id) => this.pubkeys.get(id) ?? this.outside?.keyOf(id),
+			signer: (id) => signers.get(id),
+		};
 		// The coordinator is this process, so its contacts are kept here; a member's, by its own process.
 		try {
 			this.coordinatorContacts = meetTeam("coordinator", this.runId, this.pubkeys, env);
@@ -1398,6 +1420,7 @@ export class SwarmController implements SwarmSource {
 	private async closeFiles(finished = false): Promise<void> {
 		// The reads that wait for a post or a task end first, then the user's folder goes, then the servers.
 		await this.files.end(finished);
+		this.outside?.end();
 		await this.unmount();
 		await this.registry?.unregister(this.runId).catch(() => {});
 		if (this.userFiles) {
@@ -1649,15 +1672,17 @@ export class SwarmController implements SwarmSource {
 		}
 		// Read now, before anything else runs: the checkout the sign-off was made in.
 		else if (report && author) this.checkedAt.set(e.seq, { at: headSync(author.cwd), tested: true });
-		if (author) {
+		if (author || this.outside?.guests.has(e.from)) {
 			this.coordinatorStreak.posts = 0;
 			this.coordinatorStreak.refused = 0;
+			if (e.to.includes(USER)) this.opts.onUserPost?.(e);
+		}
+		if (author) {
 			author.lastProgressAt = e.ts;
 			author.modelWait.reset(e.ts);
 			author.lastPost = e.seq;
 			author.lastPostAt = e.ts;
 			if (this.stall?.member === e.from) this.clearStall();
-			if (e.to.includes(USER)) this.opts.onUserPost?.(e);
 		}
 		for (const id of e.wake ?? e.to) {
 			// A turn waiting to resume waits no longer for a post of the user's.

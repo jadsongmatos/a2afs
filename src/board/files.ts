@@ -9,7 +9,8 @@
 //	board/log          one line per post, "seq from kind to…"; a read at its end waits for the next
 //	                   post, and the log ends with the run
 //	board/events       each post as its signed Nostr event, one JSON object per line; reads wait
-//	                   at its end like the log's
+//	                   at its end like the log's. Another board of this user's hands over a post for an
+//	                   agent here by writing it there (outside.ts)
 //	board/post         write a post and close the file to send it, or read it to send it and have the
 //	                   answer: "Seq: n" and the controller's note, or "Refused: <why>"
 //	board/<seq>        a post, headers and body, its Nostr event's among them
@@ -28,6 +29,9 @@
 //	contacts/<name>    who a name on the board is: its card and its key
 //	tasks/<n>/         what a brief asked for, how it stands and what was delivered (tasks.ts)
 //
+// The agents outside the run that this host knows are in agents and in contacts too, after the run's
+// own, with the same files (outside.ts): those of its other runs, and those of other computers.
+//
 // The post files, new, draft, send and inbox work as a Hoare monitor (Condition in ../ninep/tree.ts):
 // a read that waits is answered with what it waited for, handed over by the post or timer that made it true,
 // before that post's own answer; board/log, older, works as a Mesa monitor, where a woken read
@@ -39,15 +43,26 @@
 // Next to the run's socket, <folder>/user serves the same files as the user, through a connection
 // the run authenticated with the user's key (USER_SOCKET): the user's shell posts there.
 import { dirname, join } from "node:path";
-import type { AgentCard } from "../a2a.ts";
-import { cardText, ndbText } from "../card.ts";
+import { type AgentCard, isAgentId } from "../a2a.ts";
+import { cardText, cardToNdb, ndbText } from "../card.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
 import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
-import { formatNdb, parseNdb } from "../ndb.ts";
+import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
 import { OREAD, OTRUNC, QTFILE } from "../ninep/fcall.ts";
 import { NONE } from "../ninep/server.ts";
-import { askFile, Change, Condition, dir, type Fid, logFile, type Node, qidPath, textFile } from "../ninep/tree.ts";
+import {
+	askedFile,
+	askFile,
+	Change,
+	Condition,
+	dir,
+	type Fid,
+	logFile,
+	type Node,
+	qidPath,
+	textFile,
+} from "../ninep/tree.ts";
 import type { BoardEntry, MemberId, MemberView } from "../types.ts";
 import type { BoardDraft, BoardPage, LocalBoard } from "./store.ts";
 import { type TaskSource, taskFiles } from "./tasks.ts";
@@ -99,6 +114,18 @@ export interface SwarmFilesSource {
 	tasks?: TaskSource;
 	/** The file that takes suggestions of new agents (../controller/suggestions.ts). */
 	suggest?: Node;
+	/** A member's status line, when it is not in its view here: another computer has it (remote/import.ts). */
+	status?(id: MemberId): Promise<string>;
+	/** The agents outside the run (outside.ts), which its tree has after its own. */
+	outside?: {
+		/** Those that are up. */
+		list(): { id: string; card: AgentCard }[];
+		status(id: string): Promise<string>;
+		/** Those that have posted here, up or not, and their keys. */
+		readonly guests: ReadonlyMap<string, string>;
+	};
+	/** Take a post that another board hands over, as the text of a letter (outside.ts); the answer to it. */
+	take?(letter: string): string | Promise<string>;
 }
 
 /** A member's status: one ndb line. */
@@ -119,6 +146,9 @@ export function statusLine(v: MemberView): string {
 
 const answer = (headers: [string, string][], note?: string) =>
 	`${headers.map(([k, v]) => `${k}: ${v}`).join("\n")}\n\n${note ?? ""}`;
+
+/** What the entry of an agent outside the run has in contacts/<name>, for whois. */
+export const OUTSIDE_MARK = { attr: "outside", val: "yes" };
 
 /** Who the board's authors with no card are, for contacts/<name>. */
 const ABOUT: Record<string, string> = {
@@ -482,7 +512,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 	changed(): void;
 	closing(): void;
 	end(finished?: boolean): Promise<void>;
-	/** What contacts/<id> says, or undefined when the run has no author `id`. */
+	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
 	contact(id: string): string | undefined;
 } {
 	const change = new Change();
@@ -507,7 +537,22 @@ export function swarmFiles(src: SwarmFilesSource): {
 		textFile(`/board/${e.seq}`, () => entryText(e), { mtime: () => Math.floor(e.ts / 1000) });
 	const tasks = src.tasks && taskFiles(src.board, src.tasks, () => src.keys?.() ?? [], postFile);
 	const logNode = logFile("/board/log", { bytes: () => log, change, ended: () => ended });
-	const eventsNode = logFile("/board/events", { bytes: () => events, change, ended: () => ended });
+	const eventsLog = logFile("/board/events", { bytes: () => events, change, ended: () => ended });
+	const { take } = src;
+	const eventsNode: Node = !take
+		? eventsLog
+		: {
+				...eventsLog,
+				mode: 0o644,
+				async write(fid, _offset, data) {
+					if (fid.uname !== "user") throw new Error("permission denied: only the user's own programs hand posts over");
+					fid.aux = Buffer.from(await take(Buffer.from(data).toString("utf8")));
+					return data.length;
+				},
+				// Once it has taken a letter, an open file reads the answer to it.
+				read: (fid, offset, count, signal) =>
+					fid.aux ? slice(fid.aux as Buffer, offset, count) : eventsLog.read!(fid, offset, count, signal),
+			};
 	const board: Node = {
 		...dir("/board", () => [logNode, eventsNode, post, ...src.board.entries.map(postFile)]),
 		lookup(name) {
@@ -570,10 +615,12 @@ export function swarmFiles(src: SwarmFilesSource): {
 			const card = src.card(id);
 			return [
 				...(card ? [textFile(`/agents/${id}/card`, () => cardText(id, card))] : []),
-				textFile(`/agents/${id}/status`, () => {
-					const now = src.views().find((x) => x.id === id);
-					return now ? statusLine(now) : "";
-				}),
+				src.status
+					? askedFile(`/agents/${id}/status`, () => src.status!(id))
+					: textFile(`/agents/${id}/status`, () => {
+							const now = src.views().find((x) => x.id === id);
+							return now ? statusLine(now) : "";
+						}),
 				office.postNode(`/agents/${id}/post`, id),
 				ctl,
 			];
@@ -581,8 +628,20 @@ export function swarmFiles(src: SwarmFilesSource): {
 	};
 	const agents = () => src.views().filter((v) => v.role !== "monitor");
 
+	// The agents outside the run have the same files. Only a member uses its ctl, and they are not.
+	const outside = () => src.outside?.list() ?? [];
+	const outsider = ({ id, card }: { id: string; card: AgentCard }): Node =>
+		dir(`/agents/${id}`, () => [
+			textFile(`/agents/${id}/card`, () => cardText(id, card)),
+			askedFile(`/agents/${id}/status`, () => src.outside!.status(id)),
+			office.postNode(`/agents/${id}/post`, id),
+			askFile(`/agents/${id}/ctl`, () => {
+				throw new Error(`permission denied: only @${id} uses its ctl`);
+			}),
+		]);
+
 	// contacts/<name>: who each author of the board is, for anyone in doubt about a name.
-	const keys = () => new Map(src.keys?.() ?? []);
+	const keys = () => new Map([...(src.keys?.() ?? []), ...(src.outside?.guests ?? [])]);
 	const people = () => {
 		const ids = [...agents().map((v) => v.id), ...keys().keys()];
 		return [...new Set(ids)].filter((id) => src.card(id) || keys().has(id));
@@ -592,7 +651,10 @@ export function swarmFiles(src: SwarmFilesSource): {
 		const v = src.views().find((x) => x.id === id);
 		const status = v ? statusLine(v) : "";
 		if (card) return cardText(id, card) + status;
-		const about = ABOUT[id] ?? "An author on this board.";
+		const guest = src.outside?.guests.has(id);
+		const about =
+			ABOUT[id] ??
+			(guest ? "An agent outside this run that has posted here. It is not up now." : "An author on this board.");
 		return (
 			formatNdb([
 				[
@@ -601,15 +663,21 @@ export function swarmFiles(src: SwarmFilesSource): {
 						{ attr: "pubkey", val: keys().get(id) ?? "" },
 					],
 					[{ attr: "description", val: about }],
+					...(guest ? [[OUTSIDE_MARK]] : []),
 				],
 			]) + status
 		);
 	};
 	const contactFile = (id: string) => textFile(`/contacts/${id}`, () => contactText(id));
-	const contacts: Node = {
-		...dir("/contacts", () => people().map(contactFile)),
-		lookup: (name) => (people().includes(name) ? contactFile(name) : undefined),
-	};
+	/** One outside the run: its card, with the mark that says so. Its file has its status too, if it answers. */
+	const outsideText = (a: { id: string; card: AgentCard }) => formatNdb([[...cardToNdb(a.id, a.card), [OUTSIDE_MARK]]]);
+	const outsideContact = (a: { id: string; card: AgentCard }) =>
+		askedFile(`/contacts/${a.id}`, async () => outsideText(a) + (await src.outside!.status(a.id).catch(() => "")));
+	const contacts: Node = dir("/contacts", () => {
+		const far = outside();
+		const own = people().filter((id) => !far.some((a) => a.id === id));
+		return [...own.map(contactFile), ...far.map(outsideContact)];
+	});
 
 	const root = dir("/", () => [
 		textFile("/ndb", () =>
@@ -618,8 +686,9 @@ export function swarmFiles(src: SwarmFilesSource): {
 					const card = src.card(v.id);
 					return card ? parseNdb(cardText(v.id, card)) : [];
 				}),
-				// The authors with no card here (the monitor, the user, the system): their key alone.
-				...(src.keys?.() ?? [])
+				// The authors with no card here (the monitor, the user, the system, and those outside the run that
+				// have posted): their key alone.
+				...[...keys()]
 					.filter(([id]) => !agents().some((v) => v.id === id && src.card(id)))
 					.map(([id, pubkey]) => [
 						[
@@ -632,7 +701,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		...(src.resolve ? [askFile("/cs", (_fid, request) => `${src.resolve!(request).join("\n")}\n`)] : []),
 		textFile("/goal", () => `${src.goal}\n`),
 		board,
-		dir("/agents", () => agents().map(agent)),
+		dir("/agents", () => [...agents().map(agent), ...outside().map(outsider)]),
 		...office.nodes,
 		...(src.suggest ? [src.suggest] : []),
 		contacts,
@@ -643,8 +712,10 @@ export function swarmFiles(src: SwarmFilesSource): {
 		attach(_uname, aname) {
 			if (!aname) return root;
 			const v = agents().find((x) => x.id === aname);
-			if (!v) throw new Error(`no agent ${aname} in this swarm`);
-			return agent(v);
+			if (v) return agent(v);
+			const far = outside().find((a) => a.id === aname);
+			if (far) return outsider(far);
+			throw new Error(`no agent ${aname} in this swarm`);
 		},
 		changed: () => tasks?.check(),
 		closing: () => tasks?.closing(),
@@ -654,7 +725,11 @@ export function swarmFiles(src: SwarmFilesSource): {
 			office.end();
 			await tasks?.end(finished);
 		},
-		contact: (id) => (people().includes(id) ? contactText(id) : undefined),
+		contact(id) {
+			const far = outside().find((a) => a.id === id);
+			if (far) return outsideText(far);
+			return people().includes(id) ? contactText(id) : undefined;
+		},
 	};
 }
 
@@ -762,10 +837,13 @@ export class BoardFiles {
 		return out;
 	}
 
-	/** A teammate's public key, from the run's ndb (read again for one it has not seen). */
+	/** An agent's public key: a teammate's from the run's ndb (read again for one it has not seen), else from its card. */
 	private async keyOf(c: Client, id: string): Promise<string | undefined> {
 		if (!this.keys?.has(id)) this.keys = await readKeys(c);
-		return this.keys.get(id);
+		const known = this.keys.get(id);
+		if (known || !isAgentId(id)) return known;
+		const card = await c.readText(`agents/${id}/card`).catch(() => "");
+		return attrValue(parseNdb(card)[0] ?? [], "pubkey");
 	}
 
 	/**

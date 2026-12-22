@@ -1,11 +1,12 @@
 // Keeps the README, the quickstart, the llama.cpp guide, their models.json and the test plan in step,
-// so the copy-paste setup cannot drift from the repo.
+// so the copy-paste setup cannot drift from the repo; and the hosts files of the page on two computers.
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { buildPlan, hostedModelFrom, type PlanInput } from "../src/plan.ts";
+import { parseHosts } from "../src/remote/hosts.ts";
 
 const root = join(import.meta.dirname, "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
@@ -62,6 +63,20 @@ const slug = (heading: string) =>
 		.replace(/[^\p{L}\p{N}\s-]/gu, "")
 		.replace(/\s/g, "-");
 const anchors = (md: string) => [...md.matchAll(/^#{1,6} (.+)$/gm)].map((m) => slug(m[1] ?? ""));
+
+describe("docs/computers.md", () => {
+	it("has hosts files that swarmfs takes as the page explains them", () => {
+		const blocks = [...read("docs/computers.md").matchAll(/^ {3}```text\n([\s\S]*?)^ {3}```/gm)].map((m) =>
+			m[1]!.replace(/^ {3}/gm, "").replace(/<\w+'s key>/, "ab".repeat(32)),
+		);
+		const [lab, home, ...more] = blocks.map((b) => parseHosts(b));
+		const at = "tcp!192.168.1.5!5640";
+		expect(lab).toMatchObject({ listen: at, hosts: [{ sys: "home", addrs: [], offer: ["*"] }], problems: [] });
+		expect(home).toMatchObject({ hosts: [{ sys: "lab", addrs: [at], offer: [] }], problems: [] });
+		expect(home?.listen).toBeUndefined();
+		expect(more).toEqual([]);
+	});
+});
 
 describe("llama.cpp docs", () => {
 	it("models.json passes Pi's own schema and defines every documented llamacpp model", async () => {

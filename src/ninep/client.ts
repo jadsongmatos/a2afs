@@ -31,6 +31,19 @@ interface Waiter {
 	rej: (e: Error) => void;
 }
 
+export interface AttachOptions {
+	uname: string;
+	aname?: string;
+	/** The largest message, 256 KiB unless given: the server may lower it. */
+	msize?: number;
+	/** Authenticate first: the answer to the server's challenge. */
+	auth?: (challenge: string) => string | Promise<string>;
+	/** Gives up connecting and attaching when it aborts. Once attached, the connection stays. */
+	signal?: AbortSignal;
+	/** The most bytes of a file that is read to its end, for a server that is not to be trusted with more. */
+	most?: number;
+}
+
 export class Client {
 	private buf: Buffer = Buffer.alloc(0);
 	private waiters = new Map<number, Waiter>();
@@ -44,7 +57,10 @@ export class Client {
 	/** The fid of the attached root. */
 	readonly root = 0;
 
-	private constructor(private sock: Socket) {
+	private constructor(
+		private sock: Socket,
+		private most = Number.POSITIVE_INFINITY,
+	) {
 		sock.on("data", (chunk: Buffer) => this.input(chunk));
 		sock.on("error", (err) => this.shut(err));
 		sock.on("close", () => this.shut(new Error("9P connection closed")));
@@ -55,22 +71,36 @@ export class Client {
 	 * With `auth`, authenticate first: read the server's challenge from an auth fid, and write
 	 * `auth`'s answer to it. A server that refuses to authenticate, or refuses the answer, fails the dial.
 	 */
-	static async dial(
-		dial: string,
-		opts: {
-			uname: string;
-			aname?: string;
-			msize?: number;
-			auth?: (challenge: string) => string | Promise<string>;
-		},
-	): Promise<Client> {
+	static async dial(dial: string, opts: AttachOptions): Promise<Client> {
 		const where = parseDial(dial);
+		const { signal } = opts;
 		const sock = await new Promise<Socket>((res, rej) => {
+			if (signal?.aborted) return rej(new Error("interrupted"));
 			const s = "path" in where ? createConnection(where.path) : createConnection(where.port, where.host);
-			s.once("connect", () => res(s));
-			s.once("error", rej);
+			const stop = () => s.destroy(new Error("interrupted"));
+			signal?.addEventListener("abort", stop, { once: true });
+			s.once("connect", () => {
+				signal?.removeEventListener("abort", stop);
+				res(s);
+			});
+			s.once("error", (err) => {
+				signal?.removeEventListener("abort", stop);
+				rej(err);
+			});
 		});
-		const c = new Client(sock);
+		return Client.over(sock, opts);
+	}
+
+	/** Attach over a connection already made, as dial does over the one it makes. */
+	static async over(sock: Socket, opts: AttachOptions): Promise<Client> {
+		const c = new Client(sock, opts.most);
+		const { signal } = opts;
+		const stop = () => {
+			sock.destroy();
+			c.shut(new Error("interrupted"));
+		};
+		if (signal?.aborted) stop();
+		signal?.addEventListener("abort", stop, { once: true });
 		try {
 			const v = await c.rpc({ type: "Tversion", msize: opts.msize ?? 256 * 1024, version: VERSION }, "Rversion", {
 				tag: NOTAG,
@@ -101,6 +131,8 @@ export class Client {
 		} catch (err) {
 			c.close();
 			throw err;
+		} finally {
+			signal?.removeEventListener("abort", stop);
 		}
 		return c;
 	}
@@ -113,6 +145,12 @@ export class Client {
 		this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
 		for (;;) {
 			const size = frameSize(this.buf);
+			// No answer may be over msize: a server that says it is would have us keep all it sends.
+			if (size !== undefined && (size < 7 || size > this.msize)) {
+				this.sock.destroy();
+				this.shut(new Error(`9P: a message of ${size} bytes, over the ${this.msize} agreed`));
+				return;
+			}
 			if (size === undefined || this.buf.length < size) return;
 			let f: Fcall;
 			try {
@@ -221,8 +259,9 @@ export class Client {
 		return r.data;
 	}
 
-	async write(fid: number, offset: number, data: Uint8Array): Promise<number> {
-		return (await this.rpc({ type: "Twrite", fid, offset: BigInt(offset), data }, "Rwrite")).count;
+	async write(fid: number, offset: number, data: Uint8Array, signal?: AbortSignal): Promise<number> {
+		const req = { type: "Twrite" as const, fid, offset: BigInt(offset), data };
+		return (await this.rpc(req, "Rwrite", signal ? { signal } : {})).count;
 	}
 
 	async clunk(fid: number): Promise<void> {
@@ -256,6 +295,7 @@ export class Client {
 			if (!b.length) return Buffer.concat(parts);
 			parts.push(b);
 			off += b.length;
+			if (off > this.most) throw new Error(`the file is over ${this.most} bytes`);
 		}
 	}
 
@@ -287,12 +327,12 @@ export class Client {
 	}
 
 	/** Write one request to `path` and read the whole answer on the same fid, as /net/cs is asked. */
-	async ask(path: string, request: string): Promise<string> {
+	async ask(path: string, request: string, signal?: AbortSignal): Promise<string> {
 		const b = Buffer.from(request, "utf8");
 		if (b.length > this.iounit) throw new Error(`${path}: request of ${b.length} bytes is over ${this.iounit}`);
 		return this.withOpen(path, ORDWR, async (fid) => {
-			await this.write(fid, 0, b);
-			return (await this.drain(fid)).toString("utf8");
+			await this.write(fid, 0, b, signal);
+			return (await this.drain(fid, signal)).toString("utf8");
 		});
 	}
 

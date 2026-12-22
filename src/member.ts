@@ -347,13 +347,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const name = params.name.trim().replace(/^@/, "");
 			const contacts = await meet();
 			const here = await board.contact(name);
-			const pubkey = here ? (await board.people()).get(name) : undefined;
-			const answer = whoisText(
-				name,
-				here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
-				contacts,
-				here ? [] : hostCards(name),
-			);
+			const answer = whoisText(name, here ? { text: here } : undefined, contacts, here ? [] : hostCards(name));
 			return { content: text(answer), details: {} };
 		},
 	});
