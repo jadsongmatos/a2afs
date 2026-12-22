@@ -62,6 +62,8 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 | `/swarm mount [<folder>]`        | Puts the run's files in a folder, `~/swarm` by default, to read and post from a shell  |
 | `/swarm unmount`                 | Takes that folder away; the end of the run does too                                    |
 | `/swarm stop [@member]`          | Stops the run, or one member; the board and branches are kept                          |
+| `/swarm add-agent …`             | Adds an agent to the run: `<id> <worker\|verifier> <brief>`. Asks you once more first  |
+| `/swarm suggestions [on\|off]`   | Shows the new agent a member suggests, for your yes or no; `off` takes no more         |
 | `alt+w`                          | Hides or shows the tray                                                                |
 
 ## Learn more

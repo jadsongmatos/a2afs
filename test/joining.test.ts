@@ -18,7 +18,7 @@ import { publicKeyOf } from "../src/identity.ts";
 import { Client } from "../src/ninep/client.ts";
 import { NONE } from "../src/ninep/server.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
-import type { AgentAsk, Decision } from "../src/suggestion.ts";
+import { type AgentAsk, type Decision, suggestionText } from "../src/suggestion.ts";
 import type { BoardEntry, SwarmPlan } from "../src/types.ts";
 import { FUSE } from "./helpers/fuse.ts";
 import { type Step, StubModel, type StubRequest, stubAgentEnv } from "./helpers/stub-model.ts";
@@ -654,7 +654,7 @@ describe("a run that an agent joined", () => {
 	}, 60_000);
 
 	it.runIf(FUSE)(
-		"shows the agent in the user's folder that was mounted before it came",
+		"takes the user's request from a folder that is mounted, and shows the agent there",
 		async () => {
 			const t = await run(() => undefined, { policy: { userPosts: "direct" } });
 			await t.c.start();
@@ -664,8 +664,14 @@ describe("a run that an agent joined", () => {
 			// This process serves the files, so only another one may use them, or start in that folder.
 			const sh = async (script: string) => (await promisify(execFile)("sh", ["-c", `cd '${at}' && ${script}`])).stdout;
 			expect(await sh("ls agents")).toBe("coordinator\nverifier\nworker-1\n");
-			void t.c.suggestions.add(DOCS);
+			// The user asks for one from there too. The question is the same, and the file waits for its answer.
+			await sh(`cat > suggest <<'END'\n${suggestionText(DOCS)}\nEND`);
+			await until(() => t.asked.length === 1, "the question");
+			expect(t.asked[0]!.ask).toMatchObject({ by: "user", member: { id: "docs", brief: DOCS.brief } });
+			expect(await t.traces("docs")).toEqual([]);
+			const answer = sh("cat suggest");
 			t.asked[0]!.say({ add: true });
+			expect(await answer).toMatch(/^Answer: yes\n\ndocs \(worker\) has joined the run: the user added it\. /);
 			await until(() => t.parked("docs"), "docs parked");
 			expect(await sh("ls agents")).toBe("coordinator\ndocs\nverifier\nworker-1\n");
 			expect(await sh("cat agents/docs/status")).toMatch(/^agent=docs role=worker state=waiting /);
