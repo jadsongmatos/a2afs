@@ -11,9 +11,11 @@ import {
 } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
+import { Suggestions } from "../src/controller/suggestions.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
 import { makeHome } from "../src/home.ts";
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
+import { planMember } from "../src/plan.ts";
 import { Registry } from "../src/registry.ts";
 import { FixtureSource } from "../src/source.ts";
 import { type BoardEntry, ZERO_USAGE } from "../src/types.ts";
@@ -57,6 +59,8 @@ function fakeFactory(
 		wake?: string;
 		/** Why the swarm's files cannot be mounted; unset, they can. */
 		noMount?: string;
+		/** The running swarm's new agents: the rules are the controller's, and joining is only logged. */
+		suggestions?: Suggestions;
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -65,10 +69,35 @@ function fakeFactory(
 		// The run ending without the coordinator (its time limit or budget).
 		seen.endOnItsOwn = () => f.stop();
 		const posts: BoardEntry[] = [];
+		const listeners = new Set<() => void>();
+		const system = (text: string) => {
+			const e = { seq: posts.length + 1, ts: 0, from: "system", to: [], kind: "system", text } as BoardEntry;
+			posts.push(e);
+			log.push(text);
+			return e;
+		};
+		seen.suggestions = new Suggestions({
+			most: opts.policy.suggestAgents,
+			closed: () => undefined,
+			member: (s) => planMember(s, opts.plan.members, { git: true }),
+			known: () => false,
+			minutesLeft: () => undefined,
+			...(opts.onSuggestion ? { ask: opts.onSuggestion } : {}),
+			join: async (m) => system(`join ${m.id}: ${m.brief}`),
+			post: system,
+			notice: (t) => opts.onNotice?.(t),
+			changed: () => {
+				for (const l of listeners) l();
+			},
+		});
 		const swarm: LiveSwarm = {
 			runId: `${opts.plan.id}-run`,
 			snapshot: () => f.snapshot()!,
-			subscribe: (l) => f.subscribe(l),
+			subscribe: (l) => {
+				listeners.add(l);
+				return f.subscribe(l);
+			},
+			suggestions: seen.suggestions,
 			start: async () => {
 				log.push(`start ${opts.plan.id}`);
 				f.setScene("running", { plan: opts.plan });
@@ -226,10 +255,11 @@ function fakePi() {
 	const status = new Map<string, string | undefined>();
 	const notes: string[] = [];
 	const selects: string[][] = [];
+	const titles: string[] = [];
 	const confirms: string[] = [];
 	let confirmAnswer = true;
 	const completions: ((current: AutocompleteProvider) => AutocompleteProvider)[] = [];
-	let selectAnswer = (choices: string[]) => choices[0];
+	let selectAnswer: (choices: string[]) => string | undefined | Promise<string | undefined> = (choices) => choices[0];
 	// A git repository with a commit, as /swarm needs (see the tests for the cases without one).
 	const cwd = mkdtempSync(join(tmpdir(), "swarm-ext-"));
 	execFileSync("git", ["init", "-q"], { cwd });
@@ -256,10 +286,13 @@ function fakePi() {
 			setWidget: (k: string, v: unknown) => widgets.set(k, v),
 			setStatus: (k: string, v: string | undefined) => status.set(k, v),
 			notify: (m: string) => notes.push(m),
-			select: async (_title: string, choices: string[]) => {
+			select: async (title: string, choices: string[]) => {
+				titles.push(title);
 				selects.push(choices);
 				return selectAnswer(choices);
 			},
+			input: async (_title: string) => undefined as string | undefined,
+			getEditorText: () => "",
 			confirm: async (title: string, text: string) => {
 				confirms.push(`${title} ${text}`);
 				return confirmAnswer;
@@ -305,8 +338,9 @@ function fakePi() {
 		status,
 		notes,
 		selects,
-		answer: (f: (c: string[]) => string | undefined) => {
-			selectAnswer = f as typeof selectAnswer;
+		titles,
+		answer: (f: typeof selectAnswer) => {
+			selectAnswer = f;
 		},
 		confirms,
 		confirm: (yes: boolean) => {
@@ -332,6 +366,7 @@ describe("extension wiring", () => {
 			"post_message",
 			"read_board",
 			"remember",
+			"suggest_agent",
 			"swarm_finish",
 			"swarm_plan",
 			"whois",
@@ -362,7 +397,7 @@ describe("extension wiring", () => {
 			return { editor, submitted, type };
 		};
 
-		it.each(["board", "status", "agents", "triage", "stop", "demo"])(
+		it.each(["board", "status", "agents", "triage", "stop", "suggestions", "demo"])(
 			"a fully typed /swarm %s runs on the first Enter",
 			async (sub) => {
 				const { submitted, type } = editorFor();
@@ -1286,6 +1321,164 @@ describe("swarm workspaces with and without git", () => {
 			expect(f.selects[0]?.includes("Use one shared checkout instead of worktrees")).toBe(!make);
 		});
 	}
+});
+
+describe("a new agent for a run that is going", () => {
+	const DOCS = { id: "docs", role: "worker" as const, why: "nobody owns the README", brief: "Write README.md" };
+	const LATER = (choices: string[]) => choices.find((c) => c.startsWith("Decide later"));
+	const ADD = (choices: string[]) => choices.find((c) => c.startsWith("Add @"));
+	/** The footer's reminder of the one that waits. */
+	const reminder = (f: ReturnType<typeof fakePi>) => f.status.get("swarm-suggested");
+
+	/** A running swarm, and `/swarm` typed with some text. */
+	const running = async (settings?: object) => {
+		const f = fakePi();
+		if (settings) {
+			mkdirSync(join(f.ctx.cwd, ".pi"));
+			writeFileSync(join(f.ctx.cwd, ".pi", "swarm.json"), JSON.stringify(settings));
+			f.handlers.get("session_start")!({}, f.ctx);
+		}
+		await f.swarmPlan();
+		for (const seen of [f.log, f.notes, f.titles, f.selects]) seen.length = 0;
+		const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
+		return { f, swarm, suggestions: f.seen.suggestions! };
+	};
+
+	it("is asked about at once, waits in the footer when put off, and joins on the user's yes", async () => {
+		const { f, swarm, suggestions } = await running();
+		f.answer(LATER);
+		suggestions.suggest("worker-1", DOCS);
+		await vi.waitFor(() => expect(f.titles).toHaveLength(1));
+		expect(f.titles[0]).toMatch(/^@worker-1 suggests a new agent for this run, @docs \(worker\)\. Add it\?\n/);
+		expect(f.titles[0]!.endsWith("Its brief:\nWrite README.md")).toBe(true);
+		expect(f.selects[0]![0]).toMatch(/^Decide later/);
+		await vi.waitFor(() => expect(reminder(f)).toBe("new agent @docs? /swarm suggestions"));
+		expect(f.log.join("\n")).not.toContain("join docs");
+
+		f.answer(ADD);
+		await swarm("suggestions");
+		expect(f.titles[1]).toBe(f.titles[0]);
+		expect(f.log).toContain("join docs: Write README.md");
+		expect(f.notes).toEqual(["docs (worker) has joined the run."]);
+		expect(reminder(f)).toBeUndefined();
+	});
+
+	it("does not take the keys of the board, of a post the user writes there, or of the editor", async () => {
+		const { f, swarm, suggestions } = await running();
+		f.answer(LATER);
+		let closeBoard: (r: unknown) => void = () => {};
+		let post: (t: undefined) => void = () => {};
+		f.ctx.ui.custom = () =>
+			new Promise((r) => {
+				closeBoard = r;
+			});
+		f.ctx.ui.input = () =>
+			new Promise((r) => {
+				post = r;
+			});
+		const board = swarm("board");
+		suggestions.suggest("worker-1", DOCS);
+		const quiet = () => new Promise((r) => setTimeout(r, 20));
+		await quiet();
+		closeBoard({ type: "post" });
+		await quiet();
+		expect(f.titles).toEqual([]);
+		post(undefined);
+		await board;
+		await vi.waitFor(() => expect(f.titles).toHaveLength(1));
+
+		const typing = await running();
+		typing.f.answer(LATER);
+		typing.f.ctx.ui.getEditorText = () => "just add the tests";
+		typing.suggestions.suggest("worker-1", DOCS);
+		await vi.waitFor(() => expect(typing.f.notes).toHaveLength(1));
+		expect(typing.f.notes[0]).toBe(
+			"@worker-1 suggests a new agent for this run, @docs (worker). /swarm suggestions shows it, for you to decide.",
+		);
+		expect(typing.f.titles).toEqual([]);
+		// The user's own command is sent, so nothing is typed any more.
+		typing.f.ctx.ui.getEditorText = () => "";
+		await typing.swarm("suggestions");
+		expect(typing.f.titles).toHaveLength(1);
+	});
+
+	it("/swarm add-agent asks with the yes first, and says what is missing or cannot be", async () => {
+		const { f, swarm, suggestions } = await running();
+		for (const short of ["add-agent", "add-agent docs", "add-agent docs worker"]) {
+			await swarm(short);
+			expect(f.notes.at(-1)).toContain("Usage: /swarm add-agent <id> <worker|verifier> <brief>");
+		}
+		expect(f.titles).toEqual([]);
+		// Enter alone is the yes here: the user came to say it.
+		await swarm("add-agent @docs worker Write README.md:\n  how to run it");
+		expect(f.titles.at(-1)).toMatch(/^Add @docs \(worker\) to this run\?\n/);
+		expect(f.log).toContain("join docs: Write README.md:\n  how to run it");
+		// It also works while an agent's suggestion waits, which it leaves alone. Without a yes, it is gone.
+		f.answer(LATER);
+		suggestions.suggest("worker-1", { ...DOCS, id: "guide" });
+		await vi.waitFor(() => expect(reminder(f)).toBe("new agent @guide? /swarm suggestions"));
+		f.answer((c) => c.at(-1));
+		await swarm("add-agent tests worker Write the tests");
+		expect(f.selects.at(-1)!.at(-1)).toBe("Cancel");
+		expect(f.log.join("\n")).not.toContain("join tests");
+		expect(suggestions.waiting?.member.id).toBe("guide");
+		await swarm("add-agent worker-1 worker Write more");
+		expect(f.notes.at(-1)).toBe("Could not add @worker-1: @worker-1 is taken: give the member an id of its own");
+
+		const idle = fakePi();
+		for (const sub of ["add-agent docs worker Write README.md", "suggestions", "suggestions off"]) {
+			await idle.commands.get("swarm")!.handler(sub, idle.ctx);
+			expect(idle.notes.at(-1)).toContain("No swarm is running, so there is none to add an agent to.");
+		}
+	});
+
+	it("/swarm suggestions off says no to the one that waits and to the next, until on", async () => {
+		const { f, swarm, suggestions } = await running();
+		await swarm("suggestions");
+		expect(f.notes.at(-1)).toContain("may suggest 3 more");
+		f.answer(LATER);
+		suggestions.suggest("worker-1", DOCS);
+		await vi.waitFor(() => expect(f.titles).toHaveLength(1));
+		await swarm("suggestions off");
+		expect(f.log.at(-1)).toMatch(/^The user said no to a new agent, docs \(#1\): they take no more suggestions/);
+		expect(f.notes.at(-1)).toContain("may not suggest new ones. /swarm suggestions on lets them");
+		expect(reminder(f)).toBeUndefined();
+		expect(() => suggestions.suggest("worker-1", { ...DOCS, id: "x", brief: "Else" })).toThrow("takes no suggestions");
+		await swarm("suggestions on");
+		expect(f.notes.at(-1)).toContain("may suggest 3 more");
+		// More words are a goal, as before.
+		await swarm("suggestions for a better README");
+		expect(f.notes.at(-1)).toContain("A swarm is already running");
+	});
+
+	it("is suggested by the coordinator with a tool, and the same refusal twice ends its turn", async () => {
+		const { f } = await running();
+		f.answer(LATER);
+		expect(f.active()).toContain("suggest_agent");
+		const said = await f.tool("suggest_agent", DOCS);
+		expect(said.content[0]!.text).toContain("The user has your suggestion of docs, and decides.");
+		await vi.waitFor(() => expect(f.titles[0]).toMatch(/^@coordinator suggests a new agent/));
+		const another = () => f.tool("suggest_agent", { ...DOCS, id: "tests", brief: "Write the tests" });
+		const read = () => f.handlers.get("tool_call")!({ toolName: "read", input: {} }, f.ctx);
+		const why = "Refused: the user has one to decide already, docs, from you.";
+		await expect(another()).rejects.toThrow(why);
+		expect(read()).toBeUndefined();
+		const ended = await another();
+		expect(ended).toMatchObject({ isError: true, terminate: true });
+		expect(ended.content[0]!.text).toMatch(/^Refused: .* Your turn ends here\.$/s);
+		expect(read()).toMatchObject({ block: true, terminate: true, reason: expect.stringContaining(why) });
+		// Its next turn starts afresh.
+		f.handlers.get("agent_start")!({}, f.ctx);
+		expect(read()).toBeUndefined();
+		await expect(another()).rejects.toThrow(why);
+
+		const none = await running({ suggestAgents: 0 });
+		expect(none.f.active()).not.toContain("suggest_agent");
+		await none.swarm("suggestions on");
+		expect(none.f.notes.at(-1)).toContain("the setting suggestAgents is 0");
+		await none.swarm("add-agent docs worker Write README.md");
+		expect(none.f.log).toContain("join docs: Write README.md");
+	});
 });
 
 describe("/swarm mount", () => {
