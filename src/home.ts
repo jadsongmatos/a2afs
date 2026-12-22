@@ -7,10 +7,10 @@
 //
 // Only the agent reads and changes them, and no tool reads its key, the agent's own included. Its
 // own process loads them when it starts; the controller only makes the folder and the key, once the
-// user has started a plan that names the agent; and the guards refuse other agents' tool calls that
-// name them. The user and the system have a folder with a key too (agents/user, agents/system),
-// and the monitor (agents/monitor). The agents run as the same user, so this is a guardrail
-// against model mistakes, not a sandbox.
+// user has started a plan that names the agent, or said yes to it for a run that is going; and the
+// guards refuse other agents' tool calls that name them. The user and the system have a folder with
+// a key too (agents/user, agents/system), and the monitor (agents/monitor). The agents run as the
+// same user, so this is a guardrail against model mistakes, not a sandbox.
 import {
 	appendFileSync,
 	existsSync,

@@ -1100,19 +1100,18 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * Start one member while the run is going: its own folder and key, its place to work and its
+	 * Start a new member while the run is going: its own folder and key, its place to work and its
 	 * process, as at the start of the run. It goes on the team once all of that is up, in one step, so
-	 * no one meets an agent that is not there; when that fails, or `signal` stops it, nothing of it is
-	 * left. A member the run has already, whose process is gone, keeps its record and its place.
+	 * no one meets an agent that is not there; when that fails, its process ends or `signal` stops it,
+	 * nothing of it is left. From then on it is a member like any other.
 	 */
-	private async startMember(pm: PlanMember, signal: AbortSignal): Promise<Member> {
+	private async startMember(pm: PlanMember, signal: AbortSignal): Promise<void> {
 		const { env } = this;
-		const had = this.members.get(pm.id);
 		const known = hasHome(pm.id, env);
-		const at = this.plan.members.findIndex((m) => m.role === "monitor");
-		const members = this.plan.members.filter((m) => m.id !== pm.id);
-		if (!had) members.splice(at < 0 ? members.length : at, 0, pm);
-		const plan = had ? this.plan : { ...this.plan, members };
+		const members = [...this.plan.members];
+		const at = members.findIndex((m) => m.role === "monitor");
+		members.splice(at < 0 ? members.length : at, 0, pm);
+		const plan = { ...this.plan, members };
 		/** Throws once the run ends, whatever step of this it finds. */
 		const go = () => {
 			const why = signal.aborted ? (signal.reason as Error).message : this.cannotJoin();
@@ -1121,21 +1120,21 @@ export class SwarmController implements SwarmSource {
 		go();
 		// A new member starts from the work the team has landed, not from where the run began.
 		const base = (await this.teamHead()) ?? this.commit;
-		let m = had;
+		let m: Member | undefined;
 		const stop = () => void m?.child?.stop(2000);
 		signal.addEventListener("abort", stop, { once: true });
 		let pubkey: string;
 		try {
 			makeHome(pm.id, env);
 			pubkey = makeKey(pm.id, env);
-			m ??= await this.prepare(pm, base);
+			m = await this.prepare(pm, base);
 			go();
 			await this.spawnChild(m, this.addr, false, plan);
 			go();
 			this.writePlan(plan);
 		} catch (err) {
-			if (!had) await this.unmake(pm, m, base);
-			if (!had && !known) unmakeHome(pm.id, env);
+			await this.unmake(pm, m, base);
+			if (!known) unmakeHome(pm.id, env);
 			throw signal.aborted ? signal.reason : err;
 		} finally {
 			signal.removeEventListener("abort", stop);
@@ -1153,17 +1152,17 @@ export class SwarmController implements SwarmSource {
 		this.writeMembers();
 		this.emit();
 		await this.register();
-		return m;
 	}
 
 	/** Take away what was made for an agent that did not come to join. It never had a turn, so none of it is its work. */
 	private async unmake(pm: PlanMember, m: Member | undefined, base: string | undefined): Promise<void> {
 		await m?.child?.stop(2000);
 		const tidy = (...args: string[]) => git(this.root, ...args).catch(() => {});
-		if (m?.worktree) await tidy("worktree", "remove", "--force", m.worktree.path);
+		const tree = join(this.runDir, "worktrees", pm.id);
+		if (existsSync(tree)) await tidy("worktree", "remove", "--force", tree);
 		// The branch, which git deletes only while nothing new is on it.
 		if (pm.workspace.branch && base) await tidy("update-ref", "-d", `refs/heads/${pm.workspace.branch}`, base);
-		for (const part of ["folders", "scratch", "sessions"])
+		for (const part of ["worktrees", "folders", "scratch", "sessions"])
 			rmSync(join(this.runDir, part, pm.id), { recursive: true, force: true });
 	}
 
