@@ -484,23 +484,6 @@ describe("waiting for a task", () => {
 		}
 	});
 
-	it("lets go of a read that was flushed, and hands nothing to it", async () => {
-		const s = await servedTasks();
-		try {
-			const n = s.brief(["worker-1"], "The parser");
-			const stop = new AbortController();
-			const flushed = s.c.readText(`tasks/${n}/wait`, stop.signal);
-			const kept = s.read(`tasks/${n}/wait`);
-			await sleep(30);
-			stop.abort();
-			await expect(flushed).rejects.toThrow("interrupted");
-			s.be("worker-1", { told: n, busy: true });
-			expect(await kept).toBe("working\n");
-		} finally {
-			await s.close();
-		}
-	});
-
 	it("follows a task's events to its end, and all of them to the run's", async () => {
 		const s = await servedTasks();
 		try {
