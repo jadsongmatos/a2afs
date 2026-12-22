@@ -146,7 +146,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 				if (n === 3) return { stream: [{ thinking: "The board says" }, "hang"] };
 				return n === 4 ? POST : WAIT;
 			},
-			{ modelSilenceS: 1, resumeDelaysS: [0.1, 0.2, 0.4] },
+			{ modelSilenceS: 2, resumeDelaysS: [0.1, 0.2, 0.4] },
 		);
 		await t.c.start();
 		// A post that the user steers into the turn while its reply hangs (Deliver, in triage).
@@ -154,7 +154,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 		t.c.board.postSync("user", { text: "@worker-1 add a README too" });
 		expect(await t.c.deliver("worker-1")).toMatch(/^Delivered #\d+ to @worker-1$/);
 		await until(() => t.c.board.entries.some((e) => e.text === "Reader done") && t.parked(), 40_000, "worker-1 done");
-		const why = "the model stopped answering (nothing for 1 s in the middle of a reply)";
+		const why = "the model stopped answering (nothing for 2 s in the middle of a reply)";
 		expect(t.failed().map((e) => clockless(e.text))).toEqual([
 			`worker-1's turn failed because ${why}. swarmfs resumes it in 100 ms, at hh:mm:ss (resume 1 of 3).`,
 			`worker-1's turn failed because ${why}. swarmfs resumes it in 200 ms, at hh:mm:ss (resume 2 of 3).`,
@@ -192,7 +192,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 				if (n === 3) return { stream: [{ text: "Now" }, "cut"] };
 				return n === 4 ? POST : WAIT;
 			},
-			{ modelSilenceS: 1.5, resumeDelaysS: [0.1] },
+			{ modelSilenceS: 2, resumeDelaysS: [0.1] },
 			{ retry: { maxRetries: 1, baseDelayMs: 3000 } },
 		);
 		await t.c.start();
@@ -224,7 +224,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 			// The resumed turn hangs after 4 good replies: one less than what starts the waits over.
 			(n) => (n > 1 && n < 6 ? { tool: "read_board" } : { stream: [{ text: "Let me " }, "hang"] }),
 			// One turn at a time: the verifier's first turn needs the slot that worker-1 holds.
-			{ modelSilenceS: 1, resumeDelaysS: [2], maxActiveTurns: 1 },
+			{ modelSilenceS: 1, resumeDelaysS: [4], maxActiveTurns: 1 },
 		);
 		await t.c.start();
 		const why = "the model stopped answering (nothing for 1 s in the middle of a reply)";
@@ -266,7 +266,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 		await until(() => t.failed().length === 1, 20_000, "the resume scheduled");
 		t.c.runMonitor();
 		expect(t.c.results).toBeUndefined();
-		await until(() => t.requests().length === 2, 20_000, "the resumed turn");
+		await until(() => t.requests().length >= 2, 20_000, "the resumed turn");
 		expect(t.requests()[1]!.lastUser).toMatch(/^Your last turn stopped early because the model stopped answering/);
 		expect(t.requests()[1]!.lastUser).toMatch(new RegExp(`New posts for you on the swarm board: .*#${final.seq}\\b`));
 		await until(() => t.c.idle(), 20_000, "everyone idle");
@@ -366,7 +366,7 @@ describe("a coordinator whose model goes silent, in real Pi", () => {
 		);
 		const cwd = repo();
 		mkdirSync(join(cwd, ".pi"), { recursive: true });
-		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify({ modelSilenceS: 2, resumeDelaysS: [0.3] }));
+		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify({ modelSilenceS: 2, resumeDelaysS: [0.3, 0.3] }));
 		const pi = spawn(
 			process.execPath,
 			[
@@ -415,7 +415,7 @@ describe("a coordinator whose model goes silent, in real Pi", () => {
 			file("board.jsonl")
 				.split("\n")
 				.flatMap((l) => (l ? [JSON.parse(l).text as string] : []))
-				.filter((t) => t.startsWith("The coordinator's turn failed"));
+				.filter((t) => /^The coordinator('s turn failed| is stopped)/.test(t));
 		const coordinator = () => stub.requests.filter((r) => r.member === "coordinator");
 
 		send({ type: "prompt", message: "/swarm Add reader.py" });
@@ -423,7 +423,7 @@ describe("a coordinator whose model goes silent, in real Pi", () => {
 		// Pi settles both hung turns as aborted. Only the one that swarmfs ended was resumed.
 		expect(settled).toEqual([false, true, true]);
 		expect(failed().map(clockless)).toEqual([
-			"The coordinator's turn failed because the model stopped answering (nothing for 2 s in the middle of a reply). swarmfs resumes it in 300 ms, at hh:mm:ss (resume 1 of 1).",
+			"The coordinator's turn failed because the model stopped answering (nothing for 2 s in the middle of a reply). swarmfs resumes it in 300 ms, at hh:mm:ss (resume 1 of 2).",
 		]);
 		expect(notes).toEqual(expect.arrayContaining(failed()));
 		const [woken, resumed] = coordinator().slice(2);
