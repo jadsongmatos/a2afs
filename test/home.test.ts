@@ -1,5 +1,14 @@
 // Each agent's own folder: its SOUL.md and memory.md, which only it reads and changes.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -168,6 +177,27 @@ describe("other agents' files", () => {
 			`${socket} is the user's socket for the shell: what comes through it is posted as @user, so only the user uses it.`,
 		);
 		expect(others(join(root, "swarmfs-1", "swarm"))).toBeUndefined();
+	});
+
+	it("are the folder the user mounted the run's files in too, for as long as it is mounted", () => {
+		const { root, env } = host();
+		makeHome("ana", env);
+		const run = join(root, "swarmfs-1");
+		const folder = join(root, "my files");
+		for (const d of [run, folder]) mkdirSync(d);
+		symlinkSync(folder, join(root, "link"));
+		const others = othersFiles("ana", { env, userSocket: join(run, "user") });
+		expect(others(join(folder, "inbox"))).toBeUndefined();
+
+		// mountRun (src/mount.ts) lists it beside the socket.
+		writeFileSync(join(run, "mounts"), `${folder}\n`);
+		const why = "is in the folder where the user reads and posts, as @user, to this swarm: only the user uses it.";
+		expect(others(join(folder, "inbox"))).toContain(`${join(folder, "inbox")} ${why}`);
+		expect(others(folder)).toContain(why);
+		expect(others(join(root, "link", "agents", "bruno", "post"))).toContain(why);
+		expect(others(join(root, "my files 2"))).toBeUndefined();
+		rmSync(join(run, "mounts"));
+		expect(others(join(folder, "inbox"))).toBeUndefined();
 	});
 
 	it("are found through a symbolic link too", () => {

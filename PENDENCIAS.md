@@ -73,7 +73,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 391 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
+- 432 testes passam. Continua pulado só o mesmo de antes, que se desativa quando roda como root. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -85,6 +85,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
   - Os passos 4 e 5 da proposta `DESCOBERTA.md` valem para isso: `$a2a` e DNS. A proposta está na branch `claude/sharp-ptolemy-a266do`.
 - **O `9pfuse` foi testado:** ler pelo ponto de montagem funciona.
   - Um `cat` que espera o próximo post no `board/log` não para com Ctrl-C: ele só sai quando o próximo post chega ou a execução termina. Para acompanhar o quadro, use `9p read board/log`.
+  - O `/swarm mount` monta a pasta sozinho: ver [O comando `/swarm mount`](#o-comando-swarm-mount).
   - Pelo ponto de montagem, só chega o tipo do erro, não o motivo. O motivo se lê no próprio arquivo: no `post` de um agente ([O arquivo `post` de cada agente](#o-arquivo-post-de-cada-agente)) e no `send` de um rascunho ([Postar com um monitor de Hoare](#postar-com-um-monitor-de-hoare)).
 
 ### Postar pelos arquivos: como o Plan 9 faz
@@ -214,6 +215,35 @@ Escolhas que fiz (dá para mudar):
 - Um post tem no máximo 1 MiB.
 - Numa pasta montada, interromper um `cat > post` com Ctrl-C envia o que já foi escrito, porque o kernel fecha o arquivo. Para escrever com calma, use um rascunho.
 
+### O comando `/swarm mount`
+
+Feito em 22 de dezembro de 2026 (`src/mount.ts`). Na sessão do Pi, com um enxame rodando, `/swarm mount` põe os arquivos da execução em `~/swarm`, e `/swarm unmount` os tira. Antes, a cada execução era preciso achar o endereço e chamar o `9pfuse` à mão.
+
+- **Desmonta sozinho** quando a execução acaba, e também se o Pi for morto.
+- **Posta como você, com a sua confirmação.** Se o `userPosts` não é `direct`, o comando pergunta uma vez se esta execução pode receber os seus posts direto. Vale só para ela.
+- **A pasta é só sua.** As proteções dos membros e do coordenador recusam comandos que citem um arquivo dela.
+- **O perigo que ele evita:** quem serve os arquivos é o próprio Pi. Se o Pi lê um deles com uma chamada síncrona, espera por si mesmo para sempre, e o Pi completa nomes de arquivos com chamadas assim. Há duas proteções:
+  - O Pi não completa nomes dentro da pasta.
+  - Um vigia (um `bash` à parte) nota em cerca de 3 s que o Pi parou, mata o `9pfuse`, e o Pi volta e conta o que houve.
+
+Conferido no Pi de verdade, na tela do terminal:
+
+- O `echo` no `post` acordou o agente.
+- Com Tab e com `@` dentro da pasta, o Pi não parou. Por um link simbólico, que o texto digitado não revela, parou por 3 s e voltou.
+- O `/swarm unmount` soltou um `cat inbox` que esperava, e o fim da execução esvaziou a pasta.
+
+Testes: 9 no `test/mount.test.ts`, 6 deles com FUSE de verdade; 6 do comando, no `test/extension.test.ts`; um das proteções, no `test/home.test.ts`; e um com o controlador e o Pi, no `test/controller.test.ts`. A CI não tem o plan9port nem o FUSE, então lá os que montam são pulados.
+
+Escolhas que fiz (dá para mudar):
+
+- A pasta padrão é `~/swarm`. Ela não pode ficar dentro do projeto, porque uma busca ou um `git add` leria os arquivos.
+- O comando não monta sozinho a cada execução. Uma configuração para isso é possível.
+
+Limites:
+
+- Numa pasta montada, Ctrl-C não para um `cat inbox` que espera, porque o `9pfuse` não repassa a interrupção. O próximo post para, o `/swarm unmount` também.
+- No macOS nada foi testado. O código usa o `umount` e espera o macFUSE.
+
 ## Sem hierarquia rígida
 
 Um agente especialista pode recusar uma tarefa mal especificada. Ninguém manda em ninguém sobre o que o trabalho precisa: o coordenador planeja e distribui o trabalho, mas um brief é um pedido, não uma ordem.
@@ -273,11 +303,12 @@ Limites:
 
 ## Quedas da API do modelo
 
-Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade contra um modelo falso local. As opções A, B e D estão feitas. A C continua em aberto.
+Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade contra um modelo falso local. As quatro opções estão feitas.
 
 - **O Pi já tenta de novo sozinho:** 3 vezes, com esperas de 2, 4 e 8 s, cerca de 14 s no total. Vale para 429, erros 5xx, conexão cortada ou recusada e fim inesperado do stream.
   - Nessas novas tentativas, o Pi não respeita o `Retry-After`.
   - Um stream parado só dá erro depois de 300 s (`httpIdleTimeoutMs`).
+  - Uma resposta que ainda não começou também: um pedido parado na fila da API é cortado aos 300 s e volta para o fim da fila.
 - **Antes da opção B, o swarmfs não retomava nada depois disso:**
   - Um membro cujo turno falhou ficava `waiting`, com `error: …`. Só voltava se tivesse menção não lida ou se o monitor o acordasse.
   - O coordenador perdia os posts que chegaram no turno que falhou, porque eles já contavam como lidos.
@@ -307,7 +338,11 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
     - Um post do usuário que menciona o agente, ou uma cutucada pelo quadro, retoma na hora. Posts dos outros vão junto com a retomada.
     - Um turno de um membro que teve pelo menos 5 respostas antes de falhar recomeça as esperas, porque a API funcionou no meio. Um turno que falha sempre no mesmo passo tem menos que isso, então as retomadas dele acabam.
     - O turno de planejamento não é retomado, porque ainda não há enxame. Agora o aviso diz que a API falhou, em vez de dizer que o modelo não propôs um plano.
-- **Em aberto (opção C):** um stream que trava sem erro ainda segura o turno por até 300 s, o `httpIdleTimeoutMs` do Pi.
+- **Opção C**, em 22 de dezembro de 2026, feita por um subagente e revisada na sessão principal: um vigia encerra o turno quando o modelo fica 240 s sem mandar nada no meio de uma resposta (`modelSilenceS`; 0 desliga). O turno segue pelo caminho da opção B, com as mesmas esperas e avisos. Vale para os membros e o coordenador. O código está em `src/controller/silence.ts`.
+  - A espera pelo começo de uma resposta continua com o Pi (`httpIdleTimeoutMs`, 300 s). Quem usa um provedor com fila deve aumentar esse valor, porque pedir de novo perde o lugar na fila. O `docs/swarm-md.md` mostra como.
+  - Não contam: uma ferramenta demorada, as novas tentativas do Pi, a compactação e uma resposta lenta que anda.
+  - Limites: a rodada final (3 min) é mais curta que os 240 s. Se a API manda linhas vazias enquanto a resposta não começa, nem o Pi nem o vigia encerram o turno: só o alerta do monitor aparece.
+  - Escolha que pode mudar: 120 s em vez de 240. Algumas APIs só mandam uma chamada de ferramenta quando ela está completa, e escrever um arquivo de 30 KB leva uns 4 min em silêncio.
 
 ## Identidade no estilo Nostr
 
@@ -326,7 +361,7 @@ Feita em 19 de dezembro de 2026. Pedido: cada post assinado, e cada agente, huma
   - Quem não se autentica entra como `none`, que só lê. É o caso do `9p` e do `9pfuse` do plan9port no socket da execução.
 - **O humano posta pelo shell sem assinar nada:** o socket `user`, ao lado do socket da execução, como o `srv -a` do plan9port.
   - Quando a execução começa, ela autentica uma conexão como `user`, com a chave do usuário, e serve essa árvore no socket `user`.
-  - O shell escreve texto puro, e o Pi do usuário assina com a chave dele. Só vale com `userPosts` em `direct`.
+  - O shell escreve texto puro, e o Pi do usuário assina com a chave dele. Só vale com `userPosts` em `direct`, ou com o sim do usuário à pergunta do `/swarm mount`.
 - **As proteções** recusam ferramentas e comandos de membro ou do coordenador que citem a própria chave, a pasta de outro agente ou o socket `user`, inclusive na forma `unix!<caminho>`.
 - **Conferido com o `nostr-tools` 2.26.1,** a biblioteca de referência, fora do repositório: ele verifica os eventos do swarmfs, o swarmfs verifica os dele, e as respostas NIP-42 batem.
 

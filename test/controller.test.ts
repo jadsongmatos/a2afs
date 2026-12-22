@@ -33,6 +33,7 @@ import { Client } from "../src/ninep/client.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { type BoardEntry, type HostedModel, type SwarmPlan, type Usage, ZERO_USAGE } from "../src/types.ts";
+import { FUSE } from "./helpers/fuse.ts";
 import { type Call, type Script, StubModel } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
@@ -382,6 +383,49 @@ describe("SwarmController with real Pi children", () => {
 		await expect(Client.dial(addr, { uname: "observer" })).rejects.toThrow();
 		expect(readFileSync(join(home, ".pi", "agent", "ndb", "presence"), "utf8")).not.toContain(`run=${c.runId}`);
 	}, 120_000);
+
+	it.skipIf(!FUSE)(
+		"mounts its files as a folder where the user's shell posts, until the run ends",
+		async () => {
+			const cwd = repo();
+			const c = controller(cwd);
+			await c.start();
+			const folder = join(mkdtempSync(join(tmpdir(), "swarm-user-")), "swarm");
+			const sh = promisify(execFile);
+			const shell = (command: string) =>
+				sh("bash", ["-c", command, "sh", folder], { timeout: 20_000 }).then(
+					(r) => r.stdout,
+					(err) => `${err.stderr}`,
+				);
+			const post = '"$1/agents/worker-1/post"';
+			try {
+				await expect(c.mount(join(cwd, "files"))).rejects.toThrow("is in the project");
+				await c.mount(folder);
+				expect(c.mounted).toBe(folder);
+				await expect(c.mount(`${folder}-2`)).rejects.toThrow(`they are at ${folder} already`);
+				expect(await shell('cat "$1/goal"')).toContain(c.plan.goal);
+
+				// The policy sends the user's words through the coordinator, until the user says otherwise.
+				expect(await shell(`echo 'use only the standard library' > ${post}`)).toContain("Permission denied");
+				expect(await shell(`cat ${post}`)).toMatch(/^Refused: permission denied: this run takes your posts through/);
+				c.takeUserPosts();
+				expect(await shell(`echo 'use only the standard library' > ${post} && cat ${post}`)).toMatch(/^Seq: \d+\n/);
+				expect(c.board.entries.findLast((e) => e.from === "user")).toMatchObject({
+					to: ["worker-1"],
+					text: "use only the standard library",
+				});
+			} finally {
+				// What waits for a post in the folder ends with the run, and the folder is empty again.
+				const inbox = shell('while [ -s "$1/goal" ] && cat "$1/inbox"; do :; done; echo ended');
+				await new Promise((r) => setTimeout(r, 500));
+				await c.stop();
+				expect(await inbox).toContain("ended");
+			}
+			expect(c.mounted).toBeUndefined();
+			expect(readdirSync(folder)).toEqual([]);
+		},
+		120_000,
+	);
 
 	it("signs every post, authenticates each connection once, and takes the user's shell posts as the user's", async () => {
 		const cwd = repo();

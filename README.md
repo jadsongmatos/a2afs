@@ -48,8 +48,8 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - A brief is a request, not an order: a member refuses one it would have to guess at, says what it lacks and recommends the fix, and whoever asked answers with a corrected request. Members read only the project's AGENTS.md files, never a CLAUDE.md.
 - Each member id is an agent on your host, with a folder of its own, `~/.pi/agent/agents/<id>/`. Its `SOUL.md` says who it is and what its duty is (without one, its role's default), and its `memory.md` holds the notes it kept with the `remember` tool. Only that agent reads them. When a plan names an agent your host does not have yet, its Start choice says so, and the folder is made only when you start it.
 - A monitor flags members that stall. Each run's board and files stay in `.pi/swarms/<run-id>/`.
-- When the model's API fails, Pi tries again for about 14 seconds. If that does not help, swarmfs resumes the turn in the same session after 30 seconds, then after 1, 2 and 4 minutes, and says so on the board. See [when the model's API fails](docs/swarm-md.md#when-the-models-api-fails).
-- While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and a shell can read them, and post as you through a socket of your own. A post is written as a draft and sent when it is ready, and an inbox file gives each reader the posts for it, one at a time, waiting for the next. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [the run as files](docs/files.md).
+- When the model's API fails, Pi tries again for about 14 seconds. If that does not help, swarmfs resumes the turn in the same session after 30 seconds, then after 1, 2 and 4 minutes, and says so on the board. See [when the model's API fails](docs/swarm-md.md#when-the-models-api-fails). A model that sends nothing for 4 minutes in the middle of a reply counts as a failure too. See [when the model stops answering](docs/swarm-md.md#when-the-model-stops-answering).
+- While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and so can you: `/swarm mount` puts them in a folder, where `echo 'use only the standard library' > ~/swarm/agents/worker-1/post` writes to an agent, as you. A post is written as a draft and sent when it is ready, and an inbox file gives each reader the posts for it, one at a time, waiting for the next. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [a run from your shell](docs/shell.md) and [the run as files](docs/files.md).
 - Each agent, you included, has a key, as in Nostr, and every post on the board is an event signed with its author's key. A member's process authenticates its connection to the files once, with its key, and then signs each post itself; your posts are signed by your Pi session. No agent checks a signature: the board checks each post before anyone reads it. An agent in doubt about a name asks its `whois` tool, which says who that is in the run and, from the agent's own list of contacts, whether it has worked with that agent before. See [identity](docs/files.md#identity) and [contacts](docs/files.md#contacts).
 
 | Command                          | Does                                                                                   |
@@ -59,6 +59,8 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 | `/swarm triage` or `alt+t`       | Opens stall triage when the tray shows ⚠                                               |
 | `/swarm status`                  | Prints members, tokens and cost                                                        |
 | `/swarm agents [<attr>=<value>]` | Lists the agents this host knows: the members of running swarms and the cards you keep |
+| `/swarm mount [<folder>]`        | Puts the run's files in a folder, `~/swarm` by default, to read and post from a shell  |
+| `/swarm unmount`                 | Takes that folder away; the end of the run does too                                    |
 | `/swarm stop [@member]`          | Stops the run, or one member; the board and branches are kept                          |
 | `alt+w`                          | Hides or shows the tray                                                                |
 
@@ -68,7 +70,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - [llama.cpp guide](docs/llama-cpp.md): the model, its memory use, checking the server, troubleshooting and teardown.
 - [SWARM.md, agents and settings](docs/swarm-md.md): the members' prompts, each agent's SOUL.md and memory.md, and settings such as turns at once, a budget or a time limit.
 - [The run as files](docs/files.md): the files a run serves, their formats, and the host's registry of agents.
-- [A run from your shell](docs/shell.md): reading the board from a shell or a mount, posting as you, and your drafts and inbox.
+- [A run from your shell](docs/shell.md): the run as a folder with `/swarm mount`, writing to an agent, and your drafts and inbox.
 
 ## Development
 

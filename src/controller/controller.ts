@@ -21,9 +21,11 @@ import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts
 import { makeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../identity.ts";
 import { formatEntry } from "../member.ts";
+import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
 import { mirror } from "../ninep/mirror.ts";
 import { type AuthConversation, NONE, Server } from "../ninep/server.ts";
+import { shellPath } from "../paths.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
@@ -65,6 +67,7 @@ import {
 import { checkMonitor, DEFAULT_RULES, type MonitorRules } from "./monitor.ts";
 import { clockTime, lastingError, shortError, waitText } from "./resume.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
+import { failureWords, SilenceWatch } from "./silence.ts";
 
 export interface ControllerOptions {
 	cwd: string;
@@ -155,7 +158,8 @@ interface Failures {
 }
 
 /** A pending resume, for a member's row: when it comes, and which one it is. */
-const resumeActivity = (r: Resume) => `API error · resumes at ${clockTime(r.at)} (${r.attempt} of ${r.of})`;
+const resumeActivity = (r: Resume) =>
+	`${failureWords(r.error).row} · resumes at ${clockTime(r.at)} (${r.attempt} of ${r.of})`;
 
 /** A member in a system post: without the @, so that the post wakes no one. */
 const who = (id: MemberId) => (id === "coordinator" ? "The coordinator" : id);
@@ -191,6 +195,8 @@ interface Member {
 	over?: Standing["over"];
 	/** Model replies without an error in the current turn. */
 	replies: number;
+	/** Ends a turn whose model goes silent in the middle of a reply. */
+	silence: SilenceWatch;
 	lastError?: string;
 	/** Board posts made and read_board calls, to spot silent members. */
 	posts: number;
@@ -457,6 +463,12 @@ export class SwarmController implements SwarmSource {
 	/** The user's socket for the shell, `<private folder>/user`, once it is up (serveUser). */
 	userSocket: string | undefined;
 	private userFiles: { server: Server; client: Client } | undefined;
+	/** The user's folder of the run's files (mount.ts), once /swarm mount has been asked for. */
+	private folder: Promise<Mount> | undefined;
+	/** Where that folder is, while the files are there. */
+	mounted: string | undefined;
+	/** The user chose, for this run, to post without the coordinator (takeUserPosts). */
+	private userPostsTaken = false;
 	/** The coordinator's contacts (contacts.ts) as they were before this run. */
 	private coordinatorContacts: Contact[] = [];
 	private registry: Registry | undefined;
@@ -676,7 +688,7 @@ export class SwarmController implements SwarmSource {
 		if (this.coordinatorBusy) return "working";
 		const f = this.failures.get("coordinator");
 		if (f?.resume) return resumeActivity(f.resume);
-		if (f?.halted) return `API error, not resumed: ${f.error}`;
+		if (f?.halted) return failureWords(f.error).halted;
 		return "parked until you or an @mention";
 	}
 
@@ -954,6 +966,7 @@ export class SwarmController implements SwarmSource {
 					recent: [],
 					cursorAtTurn: 0,
 					replies: 0,
+					silence: this.silenceWatch(pm.id),
 					posts: 0,
 					reads: 0,
 				};
@@ -1126,6 +1139,51 @@ export class SwarmController implements SwarmSource {
 		this.userSocket = path;
 	}
 
+	/**
+	 * Mount the run's files, as the user, in `folder`, until unmount() or the end of the run. Throws,
+	 * with the reason, when it cannot.
+	 */
+	async mount(folder: string): Promise<void> {
+		if (this.folder)
+			throw new Error(this.mounted ? `they are at ${shellPath(this.mounted)} already` : "one mount is under way");
+		if (!this.userSocket) throw new Error("this run does not serve them to the user");
+		this.folder = mountRun({
+			socket: this.userSocket,
+			folder,
+			project: this.root,
+			onLost: (why) => {
+				this.folder = undefined;
+				this.mounted = undefined;
+				this.opts.onNotice?.(`The swarm's files are no longer at ${shellPath(folder)}: ${why}`);
+			},
+		});
+		try {
+			await this.folder;
+			this.mounted = folder;
+		} catch (err) {
+			this.folder = undefined;
+			throw err;
+		}
+	}
+
+	/** Take the user's folder of the run's files away, if there is one. */
+	async unmount(): Promise<void> {
+		const mount = await this.folder?.catch(() => undefined);
+		await mount?.unmount();
+		this.folder = undefined;
+		this.mounted = undefined;
+	}
+
+	/** Whether the user posts in this run without the coordinator. */
+	get takesUserPosts(): boolean {
+		return this.userPostsTaken || this.opts.policy.userPosts === "direct";
+	}
+
+	/** From now on, this run takes the user's own posts, whatever its policy says. */
+	takeUserPosts(): void {
+		this.userPostsTaken = true;
+	}
+
 	/** What the tasks' files need (board/tasks.ts): how members stand, and what they delivered. */
 	private taskSource(): TaskSource {
 		return {
@@ -1168,7 +1226,9 @@ export class SwarmController implements SwarmSource {
 	 * registry, stop serving the files, remove the socket's folder.
 	 */
 	private async closeFiles(finished = false): Promise<void> {
+		// The reads that wait for a post or a task end first, then the user's folder goes, then the servers.
 		await this.files.end(finished);
+		await this.unmount();
 		await this.registry?.unregister(this.runId).catch(() => {});
 		// Reads that waited are given the run's end before their connections go.
 		if (this.userFiles) {
@@ -1246,6 +1306,7 @@ export class SwarmController implements SwarmSource {
 				m.turnActive = false;
 				// No session is left to resume.
 				this.clearFailures(m.plan.id);
+				m.silence.settled(false);
 				m.state = wasStopping ? "stopped" : "killed";
 				if (!wasStopping) m.over = "exited";
 				m.activity = wasStopping
@@ -1276,7 +1337,7 @@ export class SwarmController implements SwarmSource {
 				"permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.",
 			);
 		if (author === "user") {
-			if (this.opts.policy.userPosts !== "direct")
+			if (!this.takesUserPosts)
 				throw new Error(
 					"permission denied: this run takes your posts through the coordinator. Set userPosts to direct to post as you.",
 				);
@@ -1997,6 +2058,7 @@ export class SwarmController implements SwarmSource {
 
 	private onEvent(m: Member, e: RpcEvent): void {
 		this.opts.onMemberEvent?.(m.plan.id, e);
+		m.silence.see(e);
 		switch (e.type) {
 			case "agent_start":
 				m.state = "working";
@@ -2029,7 +2091,7 @@ export class SwarmController implements SwarmSource {
 				// The turn's last reply decides: an error Pi's own retry got past is no error.
 				if (msg?.role === "assistant") {
 					m.lastError = msg.stopReason === "error" ? (msg.errorMessage ?? "model error") : undefined;
-					if (!m.lastError) m.replies++;
+					if (!m.lastError && msg.stopReason !== "aborted") m.replies++;
 				}
 				if (msg?.role === "assistant" && Array.isArray(msg.content)) {
 					const text = msg.content
@@ -2041,9 +2103,13 @@ export class SwarmController implements SwarmSource {
 				}
 				break;
 			}
-			case "agent_settled":
-				void this.onSettled(m, Boolean(e.aborted));
+			case "agent_settled": {
+				// A turn that the silence watch ended settles as aborted, but it failed, as on an API error.
+				const silent = m.silence.settled(Boolean(e.aborted));
+				if (silent) m.lastError = silent;
+				void this.onSettled(m, Boolean(e.aborted) && !silent);
 				break;
+			}
 		}
 		this.emit();
 	}
@@ -2099,6 +2165,19 @@ export class SwarmController implements SwarmSource {
 	}
 
 	// ── Resuming turns the model's API cut short ─────────────────────────────
+
+	/** A watch that ends `id`'s turn when its model goes silent in the middle of a reply. */
+	private silenceWatch(id: MemberId): SilenceWatch {
+		return new SilenceWatch(
+			() => this.opts.policy.modelSilenceS ?? DEFAULT_POLICY.modelSilenceS,
+			() => {
+				const m = this.members.get(id);
+				if (!m?.child || !m.turnActive || m.stopping) return false;
+				void m.child.abort().catch(() => {});
+				return true;
+			},
+		);
+	}
 
 	/** The waits before each resume, in ms (policy resumeDelaysS). */
 	private resumeDelays(): number[] {
@@ -2162,7 +2241,7 @@ export class SwarmController implements SwarmSource {
 		f.resume = r;
 		const m = this.members.get(id);
 		if (m) m.activity = resumeActivity(r);
-		const text = `${who(id)}'s turn failed on a model API error (${f.error}). swarmfs resumes it in ${waitText(waitMs)}, at ${clockTime(r.at)} (resume ${r.attempt} of ${of}).`;
+		const text = `${who(id)}'s turn failed ${failureWords(f.error).failed}. swarmfs resumes it in ${waitText(waitMs)}, at ${clockTime(r.at)} (resume ${r.attempt} of ${of}).`;
 		this.board.postSync("system", { kind: "system", to: [], mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
 		this.emit();
@@ -2180,7 +2259,7 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(id);
 		if (m) {
 			m.state = "stopped";
-			m.activity = `API error, not resumed: ${f.error}`;
+			m.activity = failureWords(f.error).halted;
 		}
 		if (!first) {
 			this.emit();
@@ -2190,7 +2269,7 @@ export class SwarmController implements SwarmSource {
 			id === "coordinator"
 				? "A post that mentions the coordinator, or your next message in this session, gives it one more try."
 				: `A post that mentions ${id} gives it one more try, in the same session.`;
-		const text = `${who(id)} is stopped: its turn failed on a model API error (${f.error}), and swarmfs does not resume it: ${why}. ${next}`;
+		const text = `${who(id)} is stopped: its turn failed ${failureWords(f.error).failed}, and swarmfs does not resume it: ${why}. ${next}`;
 		const to = id === "coordinator" ? [] : ["coordinator"];
 		this.board.postSync("system", { kind: "system", to, mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
@@ -2232,7 +2311,7 @@ export class SwarmController implements SwarmSource {
 		if (!f || !r) return undefined;
 		clearTimeout(r.timer);
 		f.resume = undefined;
-		return `Your last turn stopped early because the model's API failed (${r.error}). This resumes it: carry on from where you stopped.`;
+		return failureWords(r.error).note;
 	}
 
 	/** Forget `id`'s failed turns and cancel its resume: a turn ended well, or its session is gone. */
@@ -2446,7 +2525,7 @@ export class SwarmController implements SwarmSource {
 			const r = m.turnActive || m.queued ? undefined : this.failures.get(m.plan.id)?.resume;
 			if (r)
 				unmet.push({
-					text: `@${m.plan.id} is still working (the model's API cut its turn short, ${r.error}; it resumes at ${clockTime(r.at)}).`,
+					text: `@${m.plan.id} is still working (${failureWords(r.error).working}; it resumes at ${clockTime(r.at)}).`,
 					who: [],
 				});
 		}
