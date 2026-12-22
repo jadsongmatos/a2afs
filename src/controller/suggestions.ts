@@ -29,10 +29,10 @@ export interface SuggestionsHost {
 	/** Asks the user; undefined when they put it off. Not there without a screen to ask on. */
 	readonly ask?: (ask: AgentAsk, signal: AbortSignal) => Promise<Decision | undefined>;
 	/**
-	 * Makes the agent, starts it and puts it on the team, unless `signal` stops it first. Returns the
-	 * post that says so; when it throws, nothing of that is left.
+	 * Makes the agent, starts it, puts it on the team and gives it its brief, unless `signal` stops it
+	 * first. Returns the brief's post; when it throws, nothing of the agent is left.
 	 */
-	join(member: PlanMember, ask: AgentAsk, signal: AbortSignal): Promise<BoardEntry>;
+	join(member: PlanMember, signal: AbortSignal): Promise<BoardEntry>;
 	/** A post by the system, which wakes only `wake`. */
 	post(text: string, wake: MemberId[], ref?: number): BoardEntry;
 	/** Something the user must know. */
@@ -50,8 +50,8 @@ interface Outcome {
 /** A suggestion, or a request of the user's own (no `by`), without an answer yet. */
 interface Open extends Outcome {
 	readonly by?: MemberId | "user";
+	readonly asked: Suggestion;
 	readonly member: PlanMember;
-	readonly why: string;
 	/** The post that says it was suggested. */
 	seq?: number;
 	/** Takes the question off the screen, and stops an agent that is starting, when the run ends. */
@@ -107,9 +107,9 @@ export class Suggestions {
 		return o && this.askOf(o);
 	}
 
-	/** Whether the user has something to decide, their own request included. */
-	get undecided(): boolean {
-		return [...this.open].some((o) => !o.joining);
+	/** Whether an agent may still come: the user has one to decide, their own request included, or one is starting. */
+	get pending(): boolean {
+		return this.open.size > 0;
 	}
 
 	/** The agents that are starting, because the user said yes. */
@@ -131,7 +131,7 @@ export class Suggestions {
 		return {
 			...(o.by ? { by: o.by } : {}),
 			member: o.member,
-			why: o.why,
+			why: o.asked.why,
 			known: this.host.known(o.member.id),
 			...(o.seq ? { seq: o.seq } : {}),
 			...(left === undefined ? {} : { minutesLeft: left }),
@@ -166,7 +166,7 @@ export class Suggestions {
 				`the agents of this run have made the ${host.most} suggestion${host.most === 1 ? "" : "s"} they may. Go on with the team as it is`,
 			);
 		this.made++;
-		const o = this.take(member, asked.why, by);
+		const o = this.take(asked, member, by);
 		o.seq = host.post(
 			`${named(by).replace(/^the /, "The ")} suggests a new agent for this run, ${member.id} (${member.role}): ${quoted(asked.why)}. The user decides.`,
 			[],
@@ -183,7 +183,7 @@ export class Suggestions {
 		const closed = this.over ?? this.host.closed();
 		if (closed) throw new Error(`no agent can join any more: ${closed}`);
 		if (!this.host.ask) throw new Error("there is no screen to ask you on");
-		await this.show(this.take(this.member(s), s.why));
+		await this.show(this.take(s, this.member(s)));
 	}
 
 	/** The member it would be, if no one asks for the same agent already. */
@@ -193,11 +193,11 @@ export class Suggestions {
 		return m;
 	}
 
-	private take(member: PlanMember, why: string, by?: MemberId | "user"): Open {
+	private take(asked: Suggestion, member: PlanMember, by?: MemberId | "user"): Open {
 		const o: Open = {
 			...(by ? { by } : {}),
+			asked,
 			member,
-			why,
 			stop: new AbortController(),
 			shown: false,
 			answered: new Condition(),
@@ -234,7 +234,7 @@ export class Suggestions {
 		const all = [...this.open];
 		for (const o of all) {
 			o.stop.abort(new Error(why));
-			if (!o.joining) this.close(o, `${o.member.id}${at(o)} is not added: ${why}.`, false);
+			if (!o.joining) this.answer(o, "no", `${o.member.id}${at(o)} is not added: ${why}.`);
 		}
 		await Promise.allSettled(all.map((o) => o.joining));
 	}
@@ -262,34 +262,43 @@ export class Suggestions {
 	}
 
 	private async accept(o: Open, brief: string | undefined): Promise<void> {
-		const member = brief ? { ...o.member, brief } : o.member;
-		o.joining = this.host.join(member, this.askOf(o), o.stop.signal);
+		const { id, role } = o.member;
+		// One at a time, so that each agent starts knowing the one before it.
+		const others = [...this.open].map((x) => x.joining);
+		o.joining = Promise.allSettled(others).then(() =>
+			this.host.join(brief ? this.host.member({ ...o.asked, brief }) : o.member, o.stop.signal),
+		);
 		this.host.changed();
+		let has: BoardEntry;
 		try {
-			this.settle(o, "yes", (await o.joining).text);
+			has = await o.joining;
 		} catch (err) {
-			const why = `The user said yes to ${member.id}${at(o)}, but it could not join the run: ${(err as Error).message}`;
-			this.close(o, why, true);
-			this.host.notice(why);
+			const why = `could not join the run: ${(err as Error).message}`;
+			this.answer(o, "no", `The user said yes to ${id}${at(o)}, but it ${why}`);
+			this.host.notice(`${id} ${why}`);
+			return;
 		}
+		const whose =
+			o.by && o.by !== "user" ? `the user said yes to ${named(o.by)}'s suggestion${at(o)}` : "the user added it";
+		const edited = brief && brief.trim() !== o.member.brief ? ", which the user edited" : "";
+		this.answer(o, "yes", `${id} (${role}) has joined the run: ${whose}. Its brief is #${has.seq}${edited}.`);
+		this.host.notice(`${id} (${role}) has joined the run.`);
 	}
 
 	private refuse(o: Open, reason: string | undefined): void {
 		const why = reason && quoted(reason.trim());
 		this.refused.set(work(o.member), { ...(o.seq ? { seq: o.seq } : {}), ...(why ? { reason: why } : {}) });
 		const text = `The user said no to a new agent, ${o.member.id}${at(o)}${why ? `: ${why}` : ""}`;
-		this.close(o, `${text}. Go on with the team as it is.`, true);
+		this.answer(o, "no", `${text}. Go on with the team as it is.`);
 	}
 
-	/** Answer no, on the board too: the post wakes the agent that suggested, if `wake`, and no one once the run is ending. */
-	private close(o: Open, text: string, wake: boolean): void {
-		const to = wake && !this.over && o.by && o.by !== "user" ? [o.by] : [];
-		if (o.by) this.host.post(text, to, o.seq);
-		this.settle(o, "no", text);
-	}
-
-	private settle(o: Open, answer: "yes" | "no", text: string): void {
+	/**
+	 * What became of it, for the reads that wait and for the board. The post wakes only the agent that
+	 * suggested, and no one once the run is ending.
+	 */
+	private answer(o: Open, answer: "yes" | "no", text: string): void {
 		this.open.delete(o);
+		if (o.by || answer === "yes") this.host.post(text, !this.over && o.by && o.by !== "user" ? [o.by] : [], o.seq);
 		o.answer = `Answer: ${answer}\n\n${text}\n`;
 		o.answered.signalAll(o.answer);
 	}

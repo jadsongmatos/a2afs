@@ -134,18 +134,23 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * checkout instead. Returns the plan and the ids of the members whose briefs changed.
  */
 export function relativeBriefs(plan: SwarmPlan, root: string): { plan: SwarmPlan; changed: string[] } {
-	const base = root.replace(/\/+$/, "");
-	if (!base) return { plan, changed: [] };
-	const under = new RegExp(`${escapeRe(base)}/+`, "g");
-	const bare = new RegExp(`${escapeRe(base)}(?![\\w./-])`, "g");
 	const changed: string[] = [];
 	const members = plan.members.map((m) => {
-		const brief = m.brief.replace(under, "").replace(bare, "the repository root");
+		const brief = relativeBrief(m.brief, root);
 		if (brief === m.brief) return m;
 		changed.push(m.id);
 		return { ...m, brief };
 	});
 	return { plan: changed.length ? { ...plan, members } : plan, changed };
+}
+
+/** One brief, with its paths under `root` relative, as relativeBriefs makes them. */
+export function relativeBrief(brief: string, root: string): string {
+	const base = root.replace(/\/+$/, "");
+	if (!base) return brief;
+	return brief
+		.replace(new RegExp(`${escapeRe(base)}/+`, "g"), "")
+		.replace(new RegExp(`${escapeRe(base)}(?![\\w./-])`, "g"), "the repository root");
 }
 
 /** A compact swarm_plan call for the planning prompt, so a small model sees the arguments' shape. */

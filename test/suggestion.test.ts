@@ -123,7 +123,7 @@ function fakeRun(over: Partial<SuggestionsHost> = {}) {
 		async join(member) {
 			joined.push(member);
 			team.push(member);
-			return host.post(`${member.id} joined`, []);
+			return host.post(`brief: ${member.brief}`, [member.id]);
 		},
 		post(text, wake, ref) {
 			posts.push({ text, wake, ...(ref ? { ref } : {}) });
@@ -160,12 +160,60 @@ describe("suggestions of new agents", () => {
 			minutesLeft: 25,
 		});
 		await settle();
-		expect([run.joined, run.s.undecided, run.s.joining, run.said(o)]).toEqual([[], true, [], undefined]);
-		run.asked[0]!.say({ add: true, brief: "Write README.md, in Portuguese." });
+		expect([run.joined, run.s.pending, run.s.joining, run.said(o)]).toEqual([[], true, [], undefined]);
+		run.asked[0]!.say({ add: true });
+		await settle();
+		expect(run.joined).toEqual([run.asked[0]!.ask.member]);
+		// The answer wakes who suggested, and says where the brief is.
+		const joined =
+			"docs (worker) has joined the run: the user said yes to worker-1's suggestion (#1). Its brief is #2.";
+		expect(run.posts.slice(1)).toEqual([
+			{ text: "brief: Write README.md.", wake: ["docs"] },
+			{ text: joined, wake: ["worker-1"], ref: 1 },
+		]);
+		expect(run.said(o)).toBe(`Answer: yes\n\n${joined}\n`);
+		expect(run.notices).toEqual(["docs (worker) has joined the run."]);
+		expect([run.s.pending, run.s.waiting]).toEqual([false, undefined]);
+	});
+
+	it("gives the agent the brief as the user left it, once that is checked too", async () => {
+		const run = fakeRun();
+		run.s.suggest("worker-1", DOCS);
+		run.asked[0]!.say({ add: true, brief: "Write README.md, in Portuguese.\n" });
 		await settle();
 		expect(run.joined).toMatchObject([{ id: "docs", brief: "Write README.md, in Portuguese." }]);
-		expect(run.said(o)).toBe("Answer: yes\n\ndocs joined\n");
-		expect([run.s.undecided, run.s.waiting]).toEqual([false, undefined]);
+		expect(run.posts.at(-1)!.text).toMatch(/ Its brief is #2, which the user edited\.$/);
+		run.s.suggest("worker-1", { ...DOCS, id: "x", brief: "b" });
+		run.asked[1]!.say({ add: true, brief: " \n" });
+		await settle();
+		expect(run.joined).toHaveLength(1);
+		expect(run.posts.at(-1)!.text).toMatch(/^The user said yes to x \(#4\), but it could not join the run: @x needs a/);
+	});
+
+	it("starts one agent at a time, so that each knows the one before it", async () => {
+		const log: string[] = [];
+		const done: (() => void)[] = [];
+		const run = fakeRun({
+			join: (m) => {
+				log.push(`starting ${m.id}`);
+				return new Promise((ok) => {
+					done.push(() => ok({ seq: 9 } as BoardEntry));
+				});
+			},
+		});
+		run.s.suggest("worker-1", DOCS);
+		run.asked[0]!.say({ add: true });
+		await settle();
+		void run.s.add({ ...DOCS, id: "tests" });
+		run.asked[1]!.say({ add: true });
+		await settle();
+		expect([log, run.s.joining]).toEqual([["starting docs"], ["docs", "tests"]]);
+		done[0]!();
+		await settle();
+		expect([log, run.s.joining]).toEqual([["starting docs", "starting tests"], ["tests"]]);
+		done[1]!();
+		await settle();
+		expect(run.posts.at(-1)!.text).toBe("tests (worker) has joined the run: the user added it. Its brief is #9.");
 	});
 
 	it("tells the suggester no, with the user's reason, and does not ask the same again", async () => {
@@ -218,7 +266,7 @@ describe("suggestions of new agents", () => {
 		expect(run.asked).toHaveLength(1);
 		run.asked[0]!.say(undefined);
 		await settle();
-		expect([run.s.waiting?.member.id, run.s.undecided, run.posts.length]).toEqual(["docs", true, 1]);
+		expect([run.s.waiting?.member.id, run.s.pending, run.posts.length]).toEqual(["docs", true, 1]);
 		const review = run.s.review();
 		run.asked[1]!.say({ add: true });
 		expect(await review).toBe(true);
@@ -250,7 +298,7 @@ describe("suggestions of new agents", () => {
 	it("says no by itself without a screen to ask on, and why", () => {
 		const run = fakeRun({ ask: undefined });
 		expect(() => run.s.suggest("worker-1", DOCS)).toThrow("the answer is no: only the user can add an agent");
-		expect([run.posts, run.s.undecided]).toEqual([[], false]);
+		expect([run.posts, run.s.pending]).toEqual([[], false]);
 	});
 
 	it("takes the user's own request the same way, outside the agents' limits", async () => {
@@ -259,14 +307,18 @@ describe("suggestions of new agents", () => {
 		expect(run.asked[0]!.ask).toMatchObject({ member: { id: "docs" }, why: "" });
 		expect(run.asked[0]!.ask.by).toBeUndefined();
 		// It is no agent's suggestion: nothing to read about it, and nothing /swarm suggestions shows.
-		expect([run.posts, run.s.waiting, run.s.undecided]).toEqual([[], undefined, true]);
+		expect([run.posts, run.s.waiting, run.s.pending]).toEqual([[], undefined, true]);
 		run.asked[0]!.say({ add: true });
 		await adding;
 		expect(run.joined).toHaveLength(1);
+		expect(run.posts.at(-1)).toEqual({
+			text: "docs (worker) has joined the run: the user added it. Its brief is #1.",
+			wake: [],
+		});
 		const cancelled = run.s.add({ ...DOCS, id: "other" });
 		run.asked[1]!.say(undefined);
 		await cancelled;
-		expect([run.joined.length, run.s.undecided, run.posts.length]).toEqual([1, false, 1]);
+		expect([run.joined.length, run.s.pending, run.posts.length]).toEqual([1, false, 2]);
 		await expect(run.s.add(DOCS)).rejects.toThrow("@docs is taken");
 	});
 
@@ -285,7 +337,8 @@ describe("suggestions of new agents", () => {
 		await settle();
 		const why = "The user said yes to docs (#1), but it could not join the run: no space left";
 		expect(run.said(o)).toBe(`Answer: no\n\n${why}\n`);
-		expect([run.posts[1], run.notices]).toEqual([{ text: why, wake: ["worker-1"], ref: 1 }, [why]]);
+		expect(run.posts[1]).toEqual({ text: why, wake: ["worker-1"], ref: 1 });
+		expect(run.notices).toEqual(["docs could not join the run: no space left"]);
 		run.s.suggest("worker-1", DOCS);
 		expect(run.asked).toHaveLength(2);
 	});
@@ -293,7 +346,7 @@ describe("suggestions of new agents", () => {
 	it("ends with the run: the question goes, an agent that is starting stops, and no one joins after", async () => {
 		const log: string[] = [];
 		const run = fakeRun({
-			join: (m, _ask, signal) =>
+			join: (m, signal) =>
 				new Promise((_res, rej) => {
 					signal.addEventListener("abort", () => {
 						log.push(`stopping ${m.id}`);
@@ -307,7 +360,7 @@ describe("suggestions of new agents", () => {
 		run.s.suggest("worker-1", DOCS);
 		run.asked[0]!.say({ add: true });
 		await settle();
-		expect([run.s.joining, run.s.undecided]).toEqual([["docs"], false]);
+		expect(run.s.joining).toEqual(["docs"]);
 		const second = run.s.suggest("worker-1", { ...DOCS, id: "tests", brief: "b" });
 		await run.s.end("the run is over").then(() => log.push("ended"));
 		expect(log).toEqual(["stopping docs", "docs is gone", "ended"]);
@@ -316,7 +369,7 @@ describe("suggestions of new agents", () => {
 		await settle();
 		// No one is woken in a run that is ending.
 		expect(run.posts.map((p) => p.wake)).toEqual([[], [], [], []]);
-		expect([run.s.joining, run.s.undecided]).toEqual([[], false]);
+		expect([run.s.joining, run.s.pending]).toEqual([[], false]);
 		expect(() => run.s.suggest("worker-1", { ...DOCS, brief: "c" })).toThrow("no agent can join any more");
 		await expect(run.s.add({ ...DOCS, id: "y" })).rejects.toThrow("no agent can join any more: the run is over");
 	});
@@ -394,7 +447,9 @@ describe("the run's file suggest", () => {
 				const answer = c.read(fid, from === "start" ? 0 : n);
 				await until("the question", () => run.asked.length === i + 1);
 				run.asked[i]!.say({ add: true });
-				expect(Buffer.from(await answer).toString()).toBe(`Answer: yes\n\ndocs-${i} joined\n`);
+				expect(Buffer.from(await answer).toString()).toMatch(
+					new RegExp(`^Answer: yes\\n\\ndocs-${i} \\(worker\\) has joined the run: `),
+				);
 				await c.clunk(fid);
 			}
 			expect(run.joined.map((m) => m.id)).toEqual(["docs-0", "docs-1"]);
@@ -429,7 +484,7 @@ describe("the run's file suggest", () => {
 			await expect(waiting).rejects.toThrow();
 			run.asked[0]!.say({ add: true });
 			await until("the agent", () => run.joined.length === 1);
-			expect(await c.readText("suggest")).toBe("Answer: yes\n\ndocs joined\n");
+			expect(await c.readText("suggest")).toMatch(/^Answer: yes\n\ndocs \(worker\) has joined the run: /);
 		} finally {
 			await run.close();
 		}

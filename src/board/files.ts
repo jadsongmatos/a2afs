@@ -23,6 +23,8 @@
 //	                   "Refused: <why>"; while board.minPostGapS keeps you from posting, the read
 //	                   waits, and the timer that frees your turn posts the draft and answers it
 //	inbox              read: the next post for you, one per open; with none, the read waits
+//	suggest            write: suggest a new agent for the run, whom only the user can add; a read then
+//	                   waits for their answer (../controller/suggestions.ts)
 //	contacts/<name>    who a name on the board is: its card and its key
 //
 // The post files, new, draft, send and inbox work as a Hoare monitor (Condition in ../ninep/tree.ts):
@@ -91,6 +93,8 @@ export interface SwarmFilesSource {
 	 * may post, the board's limits, and, once its headers are there, whom they name.
 	 */
 	check?(author: string, draft: BoardDraft): void;
+	/** The file that takes suggestions of new agents (../controller/suggestions.ts). */
+	suggest?: Node;
 }
 
 /** A member's status: one ndb line. */
@@ -616,6 +620,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		board,
 		dir("/agents", () => agents().map(agent)),
 		...office.nodes,
+		...(src.suggest ? [src.suggest] : []),
 		contacts,
 	]);
 
@@ -775,6 +780,12 @@ export class BoardFiles {
 		const c = await this.client();
 		this.keys = await readKeys(c);
 		return this.keys;
+	}
+
+	/** Suggest a new agent for the run (../suggestion.ts): once it is with the user, their answer comes as a post. */
+	async suggest(text: string): Promise<void> {
+		const c = await this.client();
+		await c.writeFile("suggest", text);
 	}
 
 	async read(after?: number, limit?: number): Promise<{ page: BoardPage; note?: string }> {
