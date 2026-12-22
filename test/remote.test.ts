@@ -1,23 +1,25 @@
 // The agents of another computer (src/remote), used as this host's own: two hosts in one process, each
 // with an agent folder of its own, connected through 127.0.0.1. test/remote-link.test.ts has the
 // connection itself, and test/remote-names.test.ts the hosts file and the names.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, connect as netConnect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { authFor } from "../src/board/files.ts";
-import { agentsUp, handOver, letterText } from "../src/board/outside.ts";
+import { agentsUp, letterText } from "../src/board/outside.ts";
 import { whoisText } from "../src/contacts.ts";
 import { eventOf, makeKey, postTemplate, publicKeyOf, Signer, signerOf, verifyEvent } from "../src/identity.ts";
 import { attrValue, attrValues, Ndb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
-import { OREAD } from "../src/ninep/fcall.ts";
-import { NONE } from "../src/ninep/server.ts";
+import { OREAD, OWRITE } from "../src/ninep/fcall.ts";
+import { NONE, Server } from "../src/ninep/server.ts";
+import { dir, type Node, textFile } from "../src/ninep/tree.ts";
 import { loadPolicy } from "../src/policy.ts";
-import { dialTls } from "../src/remote/channel.ts";
+import { dialTls, listenTls } from "../src/remote/channel.ts";
 import { AGENTS_MAX, LIST_MAX } from "../src/remote/offer.ts";
 import { cardFrom, LETTERS_A_MINUTE } from "../src/remote/peer.ts";
+import type { Lookup } from "../src/remote/resolve.ts";
 import { Remote } from "../src/remote/service.ts";
 import type { BoardEntry } from "../src/types.ts";
 import { newHost, type Run, startRun, until } from "./helpers/run.ts";
@@ -38,14 +40,16 @@ function computer() {
 	cleanups.push(() => h.remove());
 	const notices: string[] = [];
 	const told: BoardEntry[] = [];
-	const session = () => {
+	const session = (
+		lookup: Lookup = async (name) => {
+			throw new Error(`no test asks the DNS, such as for ${name}`);
+		},
+	) => {
 		const r = new Remote({
 			env: h.env,
 			notify: (text) => notices.push(text),
 			userPost: (e) => told.push(e),
-			lookup: async (name) => {
-				throw new Error(`no test asks the DNS, such as for ${name}`);
-			},
+			lookup,
 			times: FAST,
 		});
 		cleanups.push(() => r.stop());
@@ -256,6 +260,52 @@ describe("the agents of an accepted computer", () => {
 		// Anyone else only reads there.
 		const other = await a.dialAt("tester");
 		await expect(other.writeFile("agents/tester/post", "x")).rejects.toThrow(/permission denied/);
+	});
+});
+
+describe("two computers with an agent of one name", () => {
+	it("keep them apart: this host's own has the name, and the other its computer's name after it", async () => {
+		const [a, b] = [computer(), computer()];
+		const there = await b.run(["worker-1", "tester"]);
+		// This host has a worker-1 of its own, up or not.
+		makeKey("worker-1", a.env);
+		await connected(a, b);
+		expect(a.names().sort()).toEqual(["tester", "worker-1-lab"]);
+		const here = await a.run(["worker-1", "worker-2"]);
+		const c = await here.dial();
+		const key = { own: publicKeyOf("worker-1", a.env)!, far: publicKeyOf("worker-1", b.env)! };
+		expect(await c.ask("cs", "a2a!worker-1")).toBe(`${here.addr} worker-1\n`);
+		expect(await c.ask("cs", "a2a!worker-1-lab")).toBe(`${a.at("worker-1-lab")} worker-1-lab\n`);
+		expect(await c.readText("contacts/worker-1")).toContain(`pubkey=${key.own}`);
+		expect(await c.readText("contacts/worker-1-lab")).toContain(`pubkey=${key.far}`);
+		expect(await c.readText("agents/worker-1-lab/status")).toMatch(/^agent=worker-1-lab role=worker /);
+		// Each gets its own posts, and is itself on the board that it answers on.
+		const me = here.member("worker-2");
+		await me.post({ to: ["worker-1"], text: "for the one here" });
+		await me.post({ text: "@worker-1-lab, this is for you" });
+		const got = await there.postBy("worker-2");
+		expect(got).toMatchObject({ to: ["worker-1"], text: "@worker-1-lab, this is for you" });
+		await there.member("worker-1").post({ to: ["worker-2"], ref: got.seq, text: "thanks" });
+		expect(await here.postBy("worker-1-lab")).toMatchObject({ to: ["worker-2"], text: "thanks" });
+		expect(there.board.entries.map((e) => e.text)).not.toContain("for the one here");
+
+		// The two worker-1s write to each other: on each board, the one from elsewhere is the other name.
+		await here.member("worker-1").post({ to: ["worker-1-lab"], text: "hello, namesake" });
+		expect(await there.postBy("worker-1-home")).toMatchObject({ to: ["worker-1"], text: "hello, namesake" });
+	});
+
+	it("give the name to this host's own when it makes an agent called that later", async () => {
+		const [a, b] = [computer(), computer()];
+		const there = await b.run(["tester"]);
+		await connected(a, b);
+		expect(a.names()).toEqual(["tester"]);
+		const here = await a.run(["worker-1", "tester"]);
+		await until(() => a.names().includes("tester-lab"));
+		expect(a.names().sort()).toEqual(["tester", "tester-lab", "worker-1"]);
+		const c = await here.dial();
+		expect(await c.ask("cs", "a2a!tester")).toBe(`${here.addr} tester\n`);
+		await here.member("worker-1").post({ to: ["tester-lab"], text: "it is you I mean" });
+		await there.postBy("worker-1");
 	});
 });
 
@@ -475,8 +525,272 @@ describe("whom a computer lets in", () => {
 	});
 });
 
+describe("a post cut on its way", () => {
+	it("is not sent half written, and says so when it did not arrive", async () => {
+		const [a, b] = [computer(), computer()];
+		const there = await b.run(["tester"]);
+		b.accept(`listen=tcp!127.0.0.1!0\n\nsys=home pubkey=${a.key}\n\toffer=*\n`);
+		await b.remote.start();
+		const line = await relay(b.remote.listening!);
+		a.accept(`sys=lab pubkey=${b.key} addr=${line.dial}\n`);
+		await a.remote.start();
+		await until(() => a.names().includes("tester"));
+		// The writer is gone before it closes the file: nothing of it was a post.
+		const own = await a.dialAt("tester", "user");
+		const fid = await own.walk("agents/tester/post");
+		await own.open(fid, OWRITE);
+		await own.write(fid, 0, Buffer.from("delete everything "));
+		own.close();
+		await nextTurns();
+		expect(there.board.entries).toEqual([]);
+		// The connection is cut while the post is on its way.
+		const here = await a.run(["worker-1"]);
+		line.hold(true);
+		const { entry } = await here.member("worker-1").post({ to: ["tester"], text: "did you get it?" });
+		const notice = await here.postBy("system");
+		expect(notice).toMatchObject({ to: ["worker-1"], ref: entry.seq });
+		expect(notice.text).toMatch(/^#1 did not reach @tester: lab (does not answer: |did not answer in )/);
+		expect(there.board.entries).toEqual([]);
+	});
+});
+
+describe("the connections", () => {
+	it("are one Pi session's, and another's when that one ends", async () => {
+		const [a, b] = [computer(), computer()];
+		await b.run(["tester"]);
+		await connected(a, b);
+		const second = a.session();
+		await second.start();
+		await nextTurns();
+		expect(second.text()).toMatch(/Another Pi session \(process \d+\) keeps the connections/);
+		expect(second.text()).toContain("lab (key");
+		expect(second.text()).toContain("its agents here are @tester");
+		const addr = a.at("tester");
+		await a.remote.stop();
+		await until(() => a.names().includes("tester") && a.at("tester") !== addr);
+		expect(second.text()).toContain("connected, and its agents here are @tester");
+	});
+
+	it("can all be dialed by one end, and by both at once", async () => {
+		// `a` has no address, as a laptop at home. It offers an agent, and `b` finds and uses it.
+		const [a, b] = [computer(), computer()];
+		b.accept(`listen=tcp!127.0.0.1!0\n\nsys=home pubkey=${a.key}\n`);
+		await b.remote.start();
+		a.accept(`sys=lab pubkey=${b.key} addr=${b.remote.listening}\n\toffer=worker-1\n`);
+		await a.remote.start();
+		const here = await a.run(["worker-1"], { status: () => "at home" });
+		const there = await b.run(["tester"]);
+		await until(() => b.names().includes("worker-1"));
+		expect(await (await there.dial()).readText("agents/worker-1/status")).toContain('activity="at home"');
+		await there.member("tester").post({ to: ["worker-1"], text: "hi" });
+		await here.postBy("tester");
+		// Both have an address now, and each dials the other: it stays one computer, with one address.
+		const [c, d] = [computer(), computer()];
+		for (const x of [c, d]) x.accept("listen=tcp!127.0.0.1!0\n");
+		for (const x of [c, d]) await x.remote.start();
+		await Promise.all([c.run(["left"]), d.run(["right"])]);
+		c.accept(`listen=tcp!127.0.0.1!0\n\nsys=dd pubkey=${d.key} addr=${d.remote.listening}\n\toffer=*\n`);
+		d.accept(`listen=tcp!127.0.0.1!0\n\nsys=cc pubkey=${c.key} addr=${c.remote.listening}\n\toffer=*\n`);
+		await until(() => c.names().includes("right") && d.names().includes("left"));
+		await nextTurns();
+		expect([c.names().sort(), d.names().sort()]).toEqual([
+			["left", "right"],
+			["left", "right"],
+		]);
+		expect([...c.notices, ...d.notices].filter((n) => n.includes("does not answer"))).toEqual([]);
+	});
+
+	it("find a computer by a name, in ndb first and then in the DNS, and still know it by its key", async () => {
+		const [a, b, other] = [computer(), computer(), computer()];
+		await b.run(["tester"]);
+		b.accept(`listen=tcp!127.0.0.1!0\n\nsys=home pubkey=${a.key}\n\toffer=*\n`);
+		other.accept(`listen=tcp!127.0.0.1!0\n\nsys=home pubkey=${a.key}\n\toffer=*\n`);
+		await Promise.all([b.remote.start(), other.remote.start()]);
+		const port = (c: Computer) => c.remote.listening!.split("!")[2];
+		const asked: string[] = [];
+		const dns = a.session(async (name) => {
+			asked.push(name);
+			return ["127.0.0.1"];
+		});
+		// The DNS sends it to a computer that is not the one: no name makes it that one.
+		a.accept(`sys=lab pubkey=${b.key} addr=tcp!lab.example!${port(other)}\n`);
+		await dns.start();
+		await until(
+			() => dns.text().includes("it does not have the key you accepted for it"),
+			"the wrong computer refused",
+		);
+		expect(asked[0]).toBe("lab.example");
+		a.accept(`sys=lab pubkey=${b.key} addr=tcp!lab.example!${port(b)}\n`);
+		await until(() => a.names().includes("tester"));
+		// What ndb says is not asked of the DNS.
+		await dns.stop();
+		asked.length = 0;
+		a.accept(`sys=lab pubkey=${b.key} addr=tcp!lab.example!${port(b)}\n\ndom=lab.example ip=127.0.0.1\n`);
+		await dns.start();
+		await until(() => a.names().includes("tester"));
+		expect(asked).toEqual([]);
+	});
+});
+
+describe("the hosts file", () => {
+	it("is explained, with this computer's key, before there is one, and nothing happens until there is", async () => {
+		const [a, b] = [computer(), computer()];
+		await a.remote.start();
+		await nextTurns();
+		const text = a.remote.text();
+		expect(text).toContain(`This computer's key: ${a.key}`);
+		expect(text).toContain("No other computer is accepted, and nothing listens: there is no ");
+		expect(text).toContain(`sys=<a name for this computer> pubkey=${a.key}\n\toffer=*`);
+		expect([existsSync(a.remote.path), a.registry.holder("remote"), a.notices]).toEqual([false, undefined, []]);
+		// The key is made when the user asks for it, not before.
+		const fresh = newHost();
+		cleanups.push(() => fresh.remove());
+		const r = new Remote({ env: fresh.env });
+		await r.start();
+		expect(publicKeyOf("user", fresh.env)).toBeUndefined();
+		expect(r.text()).toContain("This computer's key: ");
+		expect(r.text()).toContain(publicKeyOf("user", fresh.env)!);
+		// Once it is written, the next /swarm hosts begins, with what is wrong in it.
+		a.accept(`listen=tcp!0.0.0.0!5640\n\nsys=lab pubkey=${b.key}\n\nsys=me pubkey=${a.key}\n`);
+		await a.remote.start();
+		expect(a.remote.text()).toContain("To put right:\n- listen=tcp!0.0.0.0!5640 must be tcp!<ip>!<port>");
+		expect(a.remote.text()).toContain("- sys=me has this computer's own key");
+		expect(a.remote.text()).toContain("lab (key");
+		expect(a.remote.text()).toContain("does not answer: it has not connected to this computer yet");
+		expect(a.notices).toHaveLength(2);
+	});
+});
+
 describe("what comes from another computer", () => {
-	it("cannot say more in this host's registry than what one agent is", () => {
+	/** A computer that `a` accepts, whose program is not swarmfs: it gives this list, in these pieces, and this status. */
+	const hostile = async (a: Computer, list: () => Uint8Array | Promise<Uint8Array>, status = "") => {
+		const signer = Signer.generate();
+		let gave = 0;
+		let dialed = 0;
+		const file = (path: string, read: () => Uint8Array | Promise<Uint8Array>): Node => ({
+			...textFile(path, () => ""),
+			read: async () => {
+				const part = await read();
+				gave += part.length;
+				return part;
+			},
+		});
+		const server = new Server({
+			maxMsize: 1024 * 1024,
+			attach: () =>
+				dir("/", () => [
+					file("/ndb", list),
+					dir("/agents", () => [dir("/agents/bad", () => [textFile("/agents/bad/status", () => status)])]),
+				]),
+		});
+		const l = await listenTls("tcp!127.0.0.1!0", {
+			signer,
+			accepted: () => true,
+			connected(sock, _key, way) {
+				if (way !== "ask") return;
+				dialed++;
+				server.serve(sock);
+			},
+			connections: 8,
+			handshakeMs: 2000,
+		});
+		cleanups.push(() => l.close());
+		a.accept(`sys=lab pubkey=${signer.pubkey} addr=${l.dial}\n`);
+		await a.remote.start();
+		return { gave: () => gave, dialed: () => dialed };
+	};
+	/** A list given once; the reads after it wait for a next one that never comes. */
+	const once = (text: string) => {
+		let given = false;
+		return () => {
+			if (given) return new Promise<Uint8Array>(() => {});
+			given = true;
+			return Buffer.from(text);
+		};
+	};
+
+	it("is bounded while it is read: a list without an end, and one with too many agents", async () => {
+		const a = computer();
+		const endless = await hostile(a, () => Buffer.alloc(64 * 1024, "x"));
+		await until(() => a.remote.text().includes("does not answer: it gives no list of its agents"));
+		await a.remote.stop();
+		// Each connection reads one part more than a list may have, and no further.
+		expect(endless.dialed()).toBeGreaterThan(0);
+		expect(endless.gave()).toBeLessThanOrEqual(endless.dialed() * (LIST_MAX + 2 * 64 * 1024));
+		const many = Array.from({ length: AGENTS_MAX + 50 }, (_, i) => `agent=w-${i} pubkey=${Signer.generate().pubkey}\n`);
+		const c = computer();
+		await hostile(c, once(`${many.join("\n")}\nend=${many.length}\n\n`));
+		await until(() => c.names().length > 0);
+		expect(c.names()).toHaveLength(AGENTS_MAX);
+	});
+
+	it("cannot say more in this host's registry than what each agent is", async () => {
+		const a = computer();
+		const key = Signer.generate().pubkey;
+		makeKey("worker-1", a.env);
+		const list = [
+			`agent=bad name="x' agent=evil" pubkey=${key} run=r pid=1 sys=home remote=yes outside=no a2a=bad`,
+			"\tdescription=\u001b[2Jhello",
+			"\taddr=unix!/tmp/evil tenant=root",
+			'\tskill=s run=r addr=unix!/tmp/evil description="does it"',
+			"",
+			"remote=yes pid=1",
+			"",
+			"sys=home ip=127.0.0.1 a2a=bad",
+			"",
+			`agent=mine pubkey=${publicKeyOf("worker-1", a.env)}`,
+			"",
+			"agent=../../etc pubkey=1",
+			"",
+			"end=9",
+			"",
+			"",
+		].join("\n");
+		await hostile(a, once(list), "agent=user role=user activity=x\nagent=evil state=up\n");
+		await until(() => a.names().length > 0);
+		expect(a.names()).toEqual(["bad"]);
+		const [entry] = a.registry.entries();
+		const one = (attr: string) => attrValues(entry!, attr);
+		expect([one("run"), one("a2a"), one("outside"), one("remote")]).toEqual([[], [], [], []]);
+		expect([one("sys"), one("pid")]).toEqual([["lab"], [String(process.pid)]]);
+		expect(one("addr")).toEqual([a.at("bad")]);
+		expect(one("addr")[0]).not.toContain("evil");
+		expect(one("description")).toEqual(["[2Jhello", "does it"]);
+		// The registry has this agent, and the claim of the process that has the connections, and no more.
+		expect(new Ndb(a.registry.root).entries().map((e) => e[0]![0]!.attr)).toEqual(["database", "remote", "agent"]);
+		expect(a.remote.text()).toContain("lab: its mine is left out: its key is that of this computer's own worker-1");
+		// The status says whose it is here, on one line.
+		const c = await a.dialAt("bad");
+		expect(await c.readText("agents/bad/status")).toBe("agent=bad role=user activity=x\n");
+	});
+
+	it("cannot be the agent of a third one", async () => {
+		const [a, b] = [computer(), computer()];
+		await b.run(["tester"]);
+		await connected(a, b);
+		const key = publicKeyOf("tester", b.env)!;
+		const signer = Signer.generate();
+		const list = textFile("/ndb", () => `agent=tester pubkey=${key}\n\nend=1\n\n`);
+		const server = new Server({ attach: () => dir("/", () => [list]) });
+		const l = await listenTls("tcp!127.0.0.1!0", {
+			signer,
+			accepted: () => true,
+			connected: (sock, _key, way) => (way === "ask" ? server.serve(sock) : undefined),
+			connections: 8,
+			handshakeMs: 2000,
+		});
+		cleanups.push(() => l.close());
+		a.accept(
+			`sys=lab pubkey=${b.key} addr=${b.remote.listening}\n\nsys=thief pubkey=${signer.pubkey} addr=${l.dial}\n`,
+		);
+		await until(() =>
+			a.remote.text().includes(`thief: its tester is left out: its key is that of tester, an agent of lab`),
+		);
+		expect(a.names()).toEqual(["tester"]);
+		expect(attrValue(a.registry.entries()[0]!, "sys")).toBe("lab");
+	});
+
+	it("is cut to what a card needs", () => {
 		const evil = [
 			[
 				{ attr: "agent", val: "worker-1" },
@@ -507,5 +821,12 @@ describe("what comes from another computer", () => {
 		expect(card.description).toMatch(/^\[2Jhello skill=x y+$/);
 		expect(card.description).toHaveLength(500);
 		expect(card.skills).toMatchObject([{ id: "s", name: "s" }]);
+		// Many long skills are more than a card is for: what it is stays, and they go.
+		const skill = (i: number) => [
+			{ attr: "skill", val: `s${i}` },
+			...Array.from({ length: 30 }, () => ({ attr: "example", val: "e".repeat(400) })),
+		];
+		const big = cardFrom([...evil.slice(0, 1), ...Array.from({ length: 30 }, (_, i) => skill(i))]);
+		expect([big.name, big.skills]).toEqual([card.name, []]);
 	});
 });
