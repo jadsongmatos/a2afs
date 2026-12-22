@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { checkMonitor, DEFAULT_RULES, type MemberActivity, type MonitorInput } from "../src/controller/monitor.ts";
+import {
+	checkMonitor,
+	DEFAULT_RULES,
+	type MemberActivity,
+	ModelWait,
+	type MonitorInput,
+} from "../src/controller/monitor.ts";
 import type { BoardEntry } from "../src/types.ts";
 
 const MIN = 60_000;
@@ -94,8 +100,72 @@ describe("checkMonitor", () => {
 		expect(checkMonitor({ ...idle, resuming: ["coordinator"] })).toEqual({ rewake: [] });
 	});
 
+	it("leaves alone a member whose turn waits in the queue of turns, and the run with it", () => {
+		// Two others are at work, as many as maxActiveTurns: worker-1's turn starts when one of them ends.
+		const posts = [post(1, "coordinator", ["worker-1"], NOW - 30 * MIN)];
+		const queued = [member("worker-1", { unread: [1], queued: true }), member("verifier")];
+		expect(checkMonitor(input(queued, posts))).toEqual({ rewake: [] });
+		const quiet = [post(1, "worker-1", [], NOW - 6 * MIN)];
+		expect(
+			checkMonitor(input([member("worker-1", { queued: true }), member("verifier")], quiet)).stall,
+		).toBeUndefined();
+	});
+
+	it("puts a slow answer of the model down to its API, and the rest of the silence to the member", () => {
+		const posts = [post(1, "verifier", ["worker-1"], NOW - 20 * MIN, "please fix")];
+		const at = (modelWaitMs: number, unread: number[] = []) =>
+			checkMonitor(
+				input(
+					[
+						member("worker-1", { state: "working", lastProgressAt: NOW - 15 * MIN, modelWaitMs, unread }),
+						member("verifier"),
+					],
+					posts,
+				),
+			).stall;
+		expect(at(11 * MIN)).toBeUndefined();
+		expect(at(9 * MIN)?.rules).toEqual(["no post > 5m"]);
+		expect(at(9 * MIN)?.summary).toBe(
+			"@verifier is waiting on @worker-1, which hasn't posted for 15m (9m of it waiting for its model to answer).",
+		);
+		expect(at(9 * MIN, [1])?.summary).toMatch(/ \(9m of it waiting for its model to answer\) and hasn't read #1\.$/);
+		expect(at(0)?.summary).toMatch(/hasn't posted for 15m\.$/);
+	});
+
 	it("gives the same key for the same blocker so it alerts once", () => {
 		const m = member("worker-2", { state: "working", failedCalls: ["bash", "bash", "bash"] });
 		expect(checkMonitor(input([m])).key).toBe(checkMonitor(input([m])).key);
+	});
+});
+
+describe("ModelWait", () => {
+	it("adds up the waits for each answer to begin, from the last progress on", () => {
+		const w = new ModelWait(10 * MIN);
+		expect(w.total(5 * MIN)).toBe(0);
+		w.asked(0);
+		expect(w.total(2 * MIN)).toBe(2 * MIN);
+		// Pi asks again after a failed request: the wait goes on.
+		w.asked(3 * MIN);
+		w.answered(4 * MIN);
+		// The answer's other pieces, and the tools it called, are not a wait.
+		w.answered(6 * MIN);
+		expect(w.total(9 * MIN)).toBe(4 * MIN);
+		w.asked(9 * MIN);
+		expect(w.total(10 * MIN)).toBe(5 * MIN);
+		// A post, or a new turn, counts from there.
+		w.reset(10 * MIN);
+		expect(w.total(12 * MIN)).toBe(2 * MIN);
+		w.answered(12 * MIN);
+		w.reset(12 * MIN);
+		expect(w.total(20 * MIN)).toBe(0);
+	});
+
+	it("stops counting one wait at its limit: an API that never answers is a stall", () => {
+		const w = new ModelWait(10 * MIN);
+		w.asked(0);
+		expect(w.total(40 * MIN)).toBe(10 * MIN);
+		w.answered(40 * MIN);
+		w.asked(40 * MIN);
+		expect(w.total(45 * MIN)).toBe(15 * MIN);
 	});
 });

@@ -63,7 +63,7 @@ import {
 	snapshotCommit,
 	type Worktree,
 } from "./git.ts";
-import { checkMonitor, DEFAULT_RULES, type MonitorRules } from "./monitor.ts";
+import { checkMonitor, DEFAULT_RULES, ModelWait, type MonitorRules } from "./monitor.ts";
 import { clockTime, lastingError, shortError, waitText } from "./resume.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
 import { failureWords, SilenceWatch } from "./silence.ts";
@@ -158,9 +158,12 @@ interface Failures {
 	resume?: Resume;
 }
 
-/** A pending resume, for a member's row: when it comes, and which one it is. */
+/** When a queued turn starts, for a member's row: maxActiveTurns are at work. */
+const FREE_TURN = "when another turn ends";
+
+/** A pending resume, for a member's row: when it comes, its turn queued once it is due, and which one it is. */
 const resumeActivity = (r: Resume) =>
-	`${failureWords(r.error).row} · resumes at ${clockTime(r.at)} (${r.attempt} of ${r.of})`;
+	`${failureWords(r.error).row} · resumes ${r.timer ? `at ${clockTime(r.at)}` : FREE_TURN} (${r.attempt} of ${r.of})`;
 
 /** A member in a system post: without the @, so that the post wakes no one. */
 const who = (id: MemberId) => (id === "coordinator" ? "The coordinator" : id);
@@ -185,6 +188,8 @@ interface Member {
 	toolErrors: number;
 	failedCalls: string[];
 	lastProgressAt: number;
+	/** What of the time since then its model took to begin its answers. */
+	modelWait: ModelWait;
 	lastPost?: number;
 	lastPostAt?: number;
 	recent: string[];
@@ -958,6 +963,7 @@ export class SwarmController implements SwarmSource {
 					toolErrors: 0,
 					failedCalls: [],
 					lastProgressAt: this.clock(),
+					modelWait: new ModelWait(this.opts.rules?.modelWaitMs),
 					recent: [],
 					cursorAtTurn: 0,
 					replies: 0,
@@ -1376,6 +1382,7 @@ export class SwarmController implements SwarmSource {
 			this.coordinatorStreak.posts = 0;
 			this.coordinatorStreak.refused = 0;
 			author.lastProgressAt = e.ts;
+			author.modelWait.reset(e.ts);
 			author.lastPost = e.seq;
 			author.lastPostAt = e.ts;
 			if (this.stall?.member === e.from) this.clearStall();
@@ -1639,6 +1646,7 @@ export class SwarmController implements SwarmSource {
 		// A failed turn waits to resume: the resume brings the new posts too.
 		if (this.failures.get(id)?.resume) return;
 		m.queued = true;
+		m.activity = `woken · starts ${FREE_TURN}`;
 		this.queue.push(id);
 		this.pump();
 	}
@@ -1992,6 +2000,7 @@ export class SwarmController implements SwarmSource {
 		m.state = "working";
 		m.activity = resumed ? "resumed" : "woken";
 		m.lastProgressAt = this.clock();
+		m.modelWait.reset(m.lastProgressAt);
 		m.cursorAtTurn = this.board.cursors.get(m.plan.id) ?? 0;
 		m.replies = 0;
 		m.lastError = undefined;
@@ -2016,6 +2025,12 @@ export class SwarmController implements SwarmSource {
 			case "agent_start":
 				m.state = "working";
 				break;
+			case "turn_start":
+				m.modelWait.asked(this.clock());
+				break;
+			case "message_update":
+				m.modelWait.answered(this.clock());
+				break;
 			case "tool_execution_start": {
 				m.state = "tool";
 				const args = JSON.stringify(e.args ?? {});
@@ -2035,6 +2050,7 @@ export class SwarmController implements SwarmSource {
 				break;
 			case "auto_retry_start":
 				// Pi tries the failed request again by itself; a resume comes only once it gives up.
+				m.modelWait.asked(this.clock());
 				m.activity = `API error · Pi retries (${e.attempt} of ${e.maxAttempts})`;
 				break;
 			case "message_end": {
@@ -2043,6 +2059,7 @@ export class SwarmController implements SwarmSource {
 					| undefined;
 				// The turn's last reply decides: an error Pi's own retry got past is no error.
 				if (msg?.role === "assistant") {
+					m.modelWait.answered(this.clock());
 					m.lastError = msg.stopReason === "error" ? (msg.errorMessage ?? "model error") : undefined;
 					if (!m.lastError && msg.stopReason !== "aborted") m.replies++;
 				}
@@ -2059,6 +2076,7 @@ export class SwarmController implements SwarmSource {
 			case "agent_settled": {
 				// A turn that the silence watch ended settles as aborted, but it failed, as on an API error.
 				const silent = m.silence.settled(Boolean(e.aborted));
+				m.modelWait.answered(this.clock());
 				if (silent) m.lastError = silent;
 				void this.onSettled(m, Boolean(e.aborted) && !silent);
 				break;
@@ -2251,6 +2269,7 @@ export class SwarmController implements SwarmSource {
 			const m = this.members.get(id);
 			if (!m?.child || m.child.exited || m.stopping || m.turnActive || m.queued) return;
 			m.queued = true;
+			m.activity = resumeActivity(r);
 			this.queue.push(id);
 		}
 		this.pump();
@@ -2291,6 +2310,8 @@ export class SwarmController implements SwarmSource {
 					lastProgressAt: m.lastProgressAt,
 					failedCalls: m.failedCalls,
 					unread: this.board.unreadFor(m.plan.id),
+					queued: m.queued,
+					modelWaitMs: m.modelWait.total(now),
 				})),
 			},
 			this.opts.rules ?? DEFAULT_RULES,
