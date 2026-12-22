@@ -124,7 +124,13 @@ export const checkoutWarning = (r: Ended): string =>
 export function namesFileIn(folders: string[], typed: string, cwd: string): boolean {
 	for (let i = 0; i < typed.length; i++) {
 		if (i > 0 && !/[\s"'=@]/.test(typed[i - 1]!)) continue;
-		const path = toolPath(typed.slice(i), cwd);
+		let path: string;
+		try {
+			path = toolPath(typed.slice(i), cwd);
+		} catch {
+			// No path of this computer, such as a file:// URL of another one.
+			continue;
+		}
 		if (folders.some((f) => inside(f, path))) return true;
 	}
 	return false;

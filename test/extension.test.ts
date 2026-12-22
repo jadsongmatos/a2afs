@@ -1380,7 +1380,7 @@ describe("/swarm mount", () => {
 			expect(triggers(typed), typed).toBe(false);
 		}
 		expect(asked).toEqual([]);
-		for (const typed of ["~/swar", "~/swarm-notes/", "src/in", "the ~/other/swarm/x"]) {
+		for (const typed of ["~/swar", "~/swarm-notes/", "src/in", "the ~/other/swarm/x", "file://host/x", "file:///%zz"]) {
 			expect(await suggest(typed), typed).toBe(item);
 			expect(triggers(typed), typed).toBe(true);
 		}
