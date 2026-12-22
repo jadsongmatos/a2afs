@@ -21,6 +21,7 @@ import { deliveries, gitOutput, type Workplace } from "../src/controller/deliver
 import { addWorktree } from "../src/controller/git.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "swarm-deliver-"));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** All of a member's time: its only task. */
 const whole = (id: string): Share => ({ id, from: 0, until: Number.POSITIVE_INFINITY });
 
@@ -272,6 +273,17 @@ describe("commits on the team branch", () => {
 			left: [{ what: "every commit", why: "the team branch is gone" }],
 		});
 	});
+
+	it("are named one by one up to 20 when they have not landed, and then counted", async () => {
+		const t = await team();
+		for (let i = 1; i <= 23; i++) t.git("worker-1", "commit", "-q", "--allow-empty", "-m", `Try ${i}`);
+		const { left } = await t.delivered([whole("worker-1")]);
+		expect(left.map((l) => l.what.replace(/^[0-9a-f]{7} /, ""))).toEqual([
+			...Array.from({ length: 20 }, (_, i) => `Try ${i + 1}`),
+			"3 more like these",
+		]);
+		expect(new Set(left.map((l) => l.why))).toEqual(new Set(["in @worker-1's checkout, not on the team branch"]));
+	});
 });
 
 describe("gitOutput", () => {
@@ -285,7 +297,7 @@ describe("gitOutput", () => {
 		const s = gitOutput(t.root, ["cat-file", "blob", blob]);
 		const before = process.memoryUsage().arrayBuffers;
 		expect(Buffer.compare(await s.read(0, 8192), big.subarray(0, 8192))).toBe(0);
-		await new Promise((r) => setTimeout(r, 200));
+		await sleep(200);
 		expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(4 * 1024 * 1024);
 		// The whole of it, in order; then a piece further back, one further on, and the end.
 		const hash = createHash("sha256").update(big.subarray(0, 8192));
@@ -303,11 +315,19 @@ describe("gitOutput", () => {
 		);
 		expect((await s.read(size - 5, 100)).length).toBe(5);
 		expect((await s.read(size + 5, 100)).length).toBe(0);
-		// Closed while a read is on its way: the read ends, and so does git.
+		// Closed while a read is on its way: the read ends.
 		const cut = s.read(size - 100, 50).catch(() => EMPTY);
 		s.close();
 		expect((await cut).length).toBeLessThanOrEqual(50);
 		expect((await s.read(0, 10)).length).toBe(0);
+		// Closed in the middle of the file: git, which waits for someone to read on, ends too.
+		const some = gitOutput(t.root, ["cat-file", "blob", blob]);
+		const running = () => execFileSync("ps", ["-A", "-o", "args="], { encoding: "utf8" }).includes(blob);
+		await some.read(0, 10);
+		expect(running()).toBe(true);
+		some.close();
+		for (const end = Date.now() + 5000; running() && Date.now() < end; ) await sleep(20);
+		expect(running()).toBe(false);
 	});
 
 	it("gives git's own words when it fails", async () => {
