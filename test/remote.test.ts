@@ -1,7 +1,7 @@
 // The agents of another computer (src/remote), used as this host's own: two hosts in one process, each
 // with an agent folder of its own, connected through 127.0.0.1. test/remote-link.test.ts has the
 // connection itself, and test/remote-names.test.ts the hosts file and the names.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, connect as netConnect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -765,6 +765,41 @@ describe("what comes from another computer", () => {
 		await new Promise((r) => setTimeout(r, 300));
 		// A timer may be a little early, and the two lists of a read have each a number before they are taken.
 		expect(n - from).toBeLessThanOrEqual((performance.now() - start) / (FAST.listMs - 1) + 2);
+	});
+
+	it("is not taken any more once the user cut that computer off, though it came before", async () => {
+		// The second list of the one read still waits for its turn when the user takes the computer out.
+		const a = computer({ listMs: 500 });
+		const { pubkey } = Signer.generate();
+		const list = (text: string) => `agent=w pubkey=${pubkey} description=${text}\n\nend=1\n\n`;
+		await hostile(a, once(list("one") + list("two")));
+		await until(() => a.names().length > 0);
+		a.accept("");
+		await until(() => a.names().length === 0);
+		await new Promise((r) => setTimeout(r, 600));
+		expect(a.names()).toEqual([]);
+		expect(a.notices.filter((n) => n.includes("is connected"))).toHaveLength(1);
+	});
+
+	it("is not said to be connected when it is cut off while its first list is being taken", async () => {
+		const a = computer();
+		const list = once(`agent=w pubkey=${Signer.generate().pubkey}\n\nend=1\n\n`);
+		let give = () => {};
+		const locked = new Promise<void>((r) => {
+			give = r;
+		});
+		const there = await hostile(a, () => locked.then(list));
+		// Another process has the registry's lock, so the list waits for it.
+		const lock = `${a.registry.presence}.lock`;
+		mkdirSync(lock);
+		give();
+		await until(() => there.gave() > 0);
+		await nextTurns();
+		const stopped = a.remote.stop();
+		rmdirSync(lock);
+		await stopped;
+		await nextTurns();
+		expect([a.notices, a.names()]).toEqual([[], []]);
 	});
 
 	it("cannot say more in this host's registry than what each agent is", async () => {

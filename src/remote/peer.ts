@@ -293,6 +293,9 @@ export class Peer {
 				const part = await c.read(fid, 0);
 				text += utf8.decode(part, { stream: true });
 				for (let l = takeList(text); l; l = takeList(text)) {
+					// One that came before the connection ended says nothing any more: the user may have cut that
+					// computer off, or a newer connection may have given its list.
+					if (sock.destroyed) return;
 					text = l.rest;
 					parts = 0;
 					if (this.asking !== c) {
@@ -530,6 +533,8 @@ export class Peer {
 
 	async close(): Promise<void> {
 		this.closed = true;
+		// Nor does a list that is being taken now count.
+		this.asking = undefined;
 		this.lost("this computer closed the connection");
 		for (const l of this.links) l.sock.destroy();
 		await this.offer.close();
