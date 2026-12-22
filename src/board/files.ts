@@ -24,6 +24,7 @@
 //	                   waits, and the timer that frees your turn posts the draft and answers it
 //	inbox              read: the next post for you, one per open; with none, the read waits
 //	contacts/<name>    who a name on the board is: its card and its key
+//	tasks/<n>/         what a brief asked for, how it stands and what was delivered (tasks.ts)
 //
 // The post files, new, draft, send and inbox work as a Hoare monitor (Condition in ../ninep/tree.ts):
 // a read that waits is answered with what it waited for, handed over by the post or timer that made it true,
@@ -47,6 +48,7 @@ import { NONE } from "../ninep/server.ts";
 import { askFile, Change, Condition, dir, type Fid, logFile, type Node, qidPath, textFile } from "../ninep/tree.ts";
 import type { BoardEntry, MemberId, MemberView } from "../types.ts";
 import type { BoardDraft, BoardPage, LocalBoard } from "./store.ts";
+import { type TaskSource, taskFiles } from "./tasks.ts";
 
 export type BoardRequest =
 	/**
@@ -91,6 +93,8 @@ export interface SwarmFilesSource {
 	 * may post, the board's limits, and, once its headers are there, whom they name.
 	 */
 	check?(author: string, draft: BoardDraft): void;
+	/** What the tasks need besides the board (tasks.ts); without it, the tree has no tasks/. */
+	tasks?: TaskSource;
 }
 
 /** A member's status: one ndb line. */
@@ -464,11 +468,16 @@ function postOffice(src: SwarmFilesSource) {
 }
 
 /**
- * The tree, and end(): after it, the log ends and its waiting reads return end of file.
+ * The tree, and end(): after it, the log ends and its waiting reads return end of file. The rest is
+ * for the tasks (tasks.ts), which end with the run too: changed() says that a member may stand
+ * differently, closing() that the run is being shut down, and end's `signedOff` that it was finished,
+ * not cut short.
  */
 export function swarmFiles(src: SwarmFilesSource): {
 	attach(uname: string, aname: string): Node;
-	end(): void;
+	changed(): void;
+	closing(): void;
+	end(signedOff?: boolean): Promise<void>;
 	/** What contacts/<id> says, or undefined when the run has no author `id`. */
 	contact(id: string): string | undefined;
 } {
@@ -485,12 +494,14 @@ export function swarmFiles(src: SwarmFilesSource): {
 		log = Buffer.concat([log, Buffer.from(logLine(e))]);
 		events = Buffer.concat([events, Buffer.from(eventLine(e))]);
 		office.onPost(e);
+		tasks?.onPost(e);
 		change.notify();
 	});
 
 	const post = office.postNode("/board/post");
 	const postFile = (e: BoardEntry) =>
 		textFile(`/board/${e.seq}`, () => entryText(e), { mtime: () => Math.floor(e.ts / 1000) });
+	const tasks = src.tasks && taskFiles(src.board, src.tasks, () => src.keys?.() ?? [], postFile);
 	const logNode = logFile("/board/log", { bytes: () => log, change, ended: () => ended });
 	const eventsNode = logFile("/board/events", { bytes: () => events, change, ended: () => ended });
 	const board: Node = {
@@ -525,6 +536,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 					...(limit !== undefined ? { limit: Number(limit) } : {}),
 				});
 				if (!("page" in reply)) throw new Error("the board did not read");
+				// It may have been told of a new task: that changes the task's state, before this answer.
+				tasks?.check();
 				const { page } = reply;
 				return answer(
 					[
@@ -538,6 +551,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 				const reason = request.trim().slice(4).trim();
 				const reply = await src.handle(id, { op: "park", ...(reason ? { reason } : {}) });
 				if (!("parked" in reply)) throw new Error("the board did not park");
+				tasks?.check();
 				return answer(
 					[
 						["Parked", reply.parked ? "yes" : "no"],
@@ -617,6 +631,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		dir("/agents", () => agents().map(agent)),
 		...office.nodes,
 		contacts,
+		...(tasks ? [tasks.node] : []),
 	]);
 
 	return {
@@ -626,10 +641,13 @@ export function swarmFiles(src: SwarmFilesSource): {
 			if (!v) throw new Error(`no agent ${aname} in this swarm`);
 			return agent(v);
 		},
-		end() {
+		changed: () => tasks?.check(),
+		closing: () => tasks?.closing(),
+		async end(signedOff = false) {
 			ended = true;
 			change.notify();
 			office.end();
+			await tasks?.end(signedOff);
 		},
 		contact: (id) => (people().includes(id) ? contactText(id) : undefined),
 	};
