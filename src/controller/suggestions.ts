@@ -122,6 +122,14 @@ export class Suggestions {
 		return !this.off;
 	}
 
+	/** The most they may suggest in a run, and how many of those are left. */
+	get most(): number {
+		return this.host.most;
+	}
+	get left(): number {
+		return Math.max(0, this.host.most - this.made);
+	}
+
 	private theirs(): Open | undefined {
 		return [...this.open].find((o) => o.by && !o.joining);
 	}
