@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { authFor, BoardFiles, signDraft } from "../src/board/files.ts";
+import { agentsUp } from "../src/board/outside.ts";
 import type { BoardDraft } from "../src/board/store.ts";
 import { cardFromNdb } from "../src/card.ts";
 import { loadContacts, shortKey } from "../src/contacts.ts";
@@ -26,14 +27,29 @@ import {
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
-import { cleanText, eventOf, POST_KINDS, postTemplate, signerOf, verifyEvent } from "../src/identity.ts";
+import {
+	cleanText,
+	eventOf,
+	makeKey,
+	POST_KINDS,
+	postTemplate,
+	publicKeyOf,
+	signerOf,
+	verifyEvent,
+} from "../src/identity.ts";
 import { draftText, parseEntry } from "../src/message.ts";
 import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
+import { DMDIR, OREAD } from "../src/ninep/fcall.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
+import { Registry } from "../src/registry.ts";
+import { dialTls } from "../src/remote/channel.ts";
+import { hostsPath, namesPath } from "../src/remote/hosts.ts";
+import { Remote } from "../src/remote/service.ts";
 import { type BoardEntry, type HostedModel, type SwarmPlan, type Usage, ZERO_USAGE } from "../src/types.ts";
 import { FUSE } from "./helpers/fuse.ts";
+import { until as eventually, newHost, startRun } from "./helpers/run.ts";
 import { type Call, type Script, StubModel } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
@@ -215,6 +231,44 @@ function controller(
 		}),
 	);
 	return c;
+}
+
+/**
+ * Another computer (src/remote), connected through 127.0.0.1, with a run of its own: its user offers
+ * `tester` of its two agents, and the tests' user, who calls it lab, offers it worker-1 alone.
+ */
+async function otherComputer() {
+	const env = { ...process.env, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+	const lab = newHost();
+	const run = await startRun(lab, ["tester", "other"]);
+	const [here, there] = [new Remote({ env }), new Remote({ env: lab.env })];
+	const file = hostsPath(env.PI_CODING_AGENT_DIR);
+	mkdirSync(dirname(file), { recursive: true });
+	const [mine, theirs] = [makeKey("user", env), publicKeyOf("user", lab.env)!];
+	const accept = (path: string, text: string) => writeFileSync(path, text, { mode: 0o600 });
+	accept(file, `listen=tcp!127.0.0.1!0\n\nsys=lab pubkey=${theirs}\n\toffer=worker-1\n`);
+	await here.start();
+	accept(hostsPath(lab.dir), `sys=home pubkey=${mine} addr=${here.listening}\n\toffer=tester\n`);
+	await there.start();
+	await until(() => agentsUp(Registry.forAgentDir(env.PI_CODING_AGENT_DIR)).some((a) => a.id === "tester"));
+	return {
+		run,
+		/** An agent of the tests' computer, as the registry of the other one has it. */
+		has: (id: string) => agentsUp(lab.registry).find((a) => a.id === id),
+		/** A connection on which the other computer may ask what its program does not. */
+		async wire(): Promise<Client> {
+			const signer = signerOf("user", lab.env);
+			const signal = AbortSignal.timeout(5000);
+			const sock = await dialTls(here.listening!, { signer, pubkey: mine, way: "ask", signal });
+			return Client.over(sock, { uname: "user", signal });
+		},
+		async close(): Promise<void> {
+			await run.end();
+			await Promise.all([here.stop(), there.stop()]);
+			for (const f of [file, namesPath(env.PI_CODING_AGENT_DIR)]) rmSync(f, { force: true });
+			lab.remove();
+		},
+	};
 }
 
 // Every controller a test creates is stopped afterwards, even when an assertion fails first.
@@ -579,6 +633,92 @@ describe("SwarmController with real Pi children", () => {
 			await c.finish("All done");
 		}
 		expect(existsSync(c.userSocket!)).toBe(false);
+	}, 120_000);
+
+	it("writes to an agent of another computer as to a member, and lets that computer read no more of the run", async () => {
+		const lab = await otherComputer();
+		const told: BoardEntry[] = [];
+		const c = controller(repo(), { userPosts: "direct" }, [], undefined, undefined, {
+			onUserPost: (e) => told.push(e),
+		});
+		const asks: Call[] = [
+			{ tool: "whois", args: { name: "tester" } },
+			{ tool: "post_message", args: { text: "@tester which Python is there?" } },
+		];
+		hook = (r) => {
+			if (r.member === "worker-1" && r.turn === 0) return asks[r.step] ?? { tool: "swarm_wait" };
+			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const from = stub.count("worker-1");
+		const mine = () => stub.requests.filter((r) => r.member === "worker-1").slice(from);
+		const open: Client[] = [];
+		try {
+			await c.start();
+			await until(() => lab.run.board.entries.length > 0, 30_000, "worker-1's question on the other computer");
+			// The model was told what it is, and that it writes to it as to a member.
+			expect(
+				JSON.stringify(
+					mine()
+						.find((r) => r.step === 1)!
+						.messages.at(-1),
+				),
+			).toContain("@tester is not in this run, but you can write to it as you write to a member");
+			const [asked] = lab.run.board.entries;
+			expect(asked).toMatchObject({ from: "worker-1", to: ["tester"], text: "@tester which Python is there?" });
+			const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+			expect(eventOf(asked!)?.pubkey).toBe(publicKeyOf("worker-1", env));
+			expect(verifyEvent(eventOf(asked!)!)).toBeUndefined();
+			// The answer wakes it, as a member's does.
+			await until(() => parked(c, "worker-1"), 20_000, "worker-1 parked");
+			await lab.run.member("tester").post({ to: ["worker-1"], ref: asked!.seq, text: "3.13, with make" });
+			await until(() => mine().some((r) => r.turn === 1 && r.step === 1), 20_000, "worker-1 woken by the answer");
+			expect(
+				JSON.stringify(
+					mine()
+						.find((r) => r.turn === 1 && r.step === 1)!
+						.messages.at(-1),
+				),
+			).toMatch(/@?tester.*3\.13, with make/);
+
+			// The user writes to it from the run's files, and its answer to them is shown in their session.
+			const user = await Client.dial(`unix!${c.userSocket}`, { uname: "me" });
+			open.push(user);
+			await user.writeFile("agents/tester/post", "And which shell?\n");
+			expect(await user.readText("agents/tester/post")).toMatch(/^Seq: \d+\n/);
+			const second = await lab.run.postBy("user-home");
+			expect(told).toEqual([]);
+			await lab.run.member("tester").post({ to: ["user-home"], ref: second.seq, text: "bash" });
+			await until(() => told.length > 0, 10_000, "the answer to the user");
+			expect(told).toMatchObject([{ from: "tester", to: ["user"], text: "bash" }]);
+
+			// Of all the files the run has, the other computer may open three. A folder that a run gets one
+			// day is not among them either: what is not named for it is not there.
+			const tree = async (fs: Client, path = ""): Promise<string[]> => {
+				const below = (await fs.readdir(path)).map(async (d) => {
+					const at = path ? `${path}/${d.name}` : d.name;
+					return [at, ...(d.mode & DMDIR ? await tree(fs, at) : [])];
+				});
+				return (await Promise.all(below)).flat();
+			};
+			const [files, wire] = [await Client.dial(c.addr, { uname: "none" }), await lab.wire()];
+			open.push(files, wire);
+			const may = ["agents", "agents/worker-1", "agents/worker-1/status", "board", "board/events", "ndb"];
+			// The user wrote there, and so can be answered: that computer has their name, and no more.
+			const named = ["agents/user", "agents/user/status"];
+			expect((await tree(wire)).sort()).toEqual([...may, ...named].sort());
+			await expect(wire.readText("agents/user/status")).rejects.toThrow("its status is not offered");
+			const rest = [...(await tree(files)), "tasks", "tasks/1/status", "anything"].filter((p) => !may.includes(p));
+			expect(rest).toEqual(
+				expect.arrayContaining(["goal", "cs", "board/1", "board/log", "contacts", "agents/worker-1/card"]),
+			);
+			for (const path of rest) await expect(wire.walk(path), path).rejects.toThrow("file does not exist");
+			await expect(wire.withOpen("board/events", OREAD, (fid) => wire.read(fid, 0))).resolves.toHaveLength(0);
+		} finally {
+			hook = undefined;
+			for (const fs of open) fs.close();
+			await c.stop();
+			await lab.close();
+		}
 	}, 120_000);
 
 	it("lets a member refuse its brief, and holds the finish until the coordinator answers", async () => {
@@ -3305,6 +3445,59 @@ describe("turns cut short, with real Pi children", () => {
 			await c.stop();
 		}
 	}, 90_000);
+
+	it("keeps a member there for another computer while its process starts again, and once it is given up on", async () => {
+		const lab = await otherComputer();
+		const cwd = repo();
+		hook = only((r) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" }));
+		const broken = join(cwd, "broken-pi.mjs");
+		writeFileSync(broken, "console.error('Error: out of luck');\nprocess.exit(7);\n");
+		let breaks = false;
+		const c = controller(cwd, { resumeDelaysS: [4] }, [], undefined, undefined, {
+			pi: () => ({ command: process.execPath, args: [breaks ? broken : CLI] }),
+		});
+		const tester = lab.run.member("tester");
+		const read = (text: string) =>
+			until(
+				() => parked(c, "worker-1") && JSON.stringify(stub.requests.at(-1)!.messages).includes(text),
+				20_000,
+				`worker-1 to read ${text}`,
+			);
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && lab.has("worker-1") !== undefined, 30_000, "worker-1 parked");
+			const there = lab.has("worker-1")!;
+			// A status is read again from the run once a second at most.
+			const fs = await lab.run.dial();
+			const status = (says: RegExp) =>
+				eventually(async () => says.test(await fs.readText("agents/worker-1/status")), `a status with ${says}`);
+			await status(/^agent=worker-1 role=worker state=waiting /);
+			pi(c).kill("SIGKILL");
+			await until(() => workerView(c).state === "killed", 10_000, "the end noticed");
+			// It has its name and its address, says what became of it, and takes a post, read once it is back.
+			await status(/ state=killed .*activity="process ended · resumes at /);
+			expect(lab.has("worker-1")).toEqual(there);
+			await tester.post({ to: ["worker-1"], text: "are you coming back?" });
+			await until(() => c.board.entries.some((e) => e.from === "tester"), 5000, "the post here");
+			expect(workerView(c).state).toBe("killed");
+			await read("are you coming back?");
+
+			// Given up on, it is still there: a post from the other computer gives it one more try, as one from here.
+			breaks = true;
+			pi(c).kill("SIGKILL");
+			await until(() => workerView(c).activity.endsWith("not started again"), 20_000, "worker-1 given up on");
+			await status(/ activity=".*, not started again"/);
+			expect(lab.has("worker-1")).toEqual(there);
+			breaks = false;
+			await tester.post({ to: ["worker-1"], text: "it is mended" });
+			await read("it is mended");
+			expect(lab.run.board.entries.filter((e) => e.from === "system")).toEqual([]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+			await lab.close();
+		}
+	}, 120_000);
 
 	it("leaves no process behind when the run stops while a member starts again", async () => {
 		const cwd = repo();
