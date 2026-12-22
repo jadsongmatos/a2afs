@@ -14,6 +14,7 @@ import {
 	swarmFiles,
 	USER_SOCKET,
 } from "../board/files.ts";
+import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard } from "../board/store.ts";
 import { memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
@@ -466,6 +467,8 @@ export class SwarmController implements SwarmSource {
 	/** The coordinator's contacts (contacts.ts) as they were before this run. */
 	private coordinatorContacts: Contact[] = [];
 	private registry: Registry | undefined;
+	/** The agents outside the run, and the posts between them and it (board/outside.ts). */
+	private outside: Outside | undefined;
 	/** The members whose card lists the skill of writing specs, once looked up (specWriters). */
 	private writers: MemberId[] | undefined;
 	/** Every author's public key (identity.ts), once the run has started: the roster's, the user's and the system's. */
@@ -588,7 +591,19 @@ export class SwarmController implements SwarmSource {
 			opts.registry === false
 				? undefined
 				: (opts.registry ?? Registry.forAgentDir(agentDir({ ...process.env, ...opts.env })));
+		this.outside =
+			this.registry &&
+			new Outside({
+				board: this.board,
+				registry: this.registry,
+				addr: () => this.addr,
+				keyOf: (id) => this.pubkeys.get(id),
+				user: () => this.board.keys?.signer("user"),
+				mayPost: (author) => this.mayPost(author),
+			});
+		this.board.outside = this.outside;
 		this.files = swarmFiles({
+			...(this.outside ? { outside: this.outside, take: (letter) => this.outside!.take(letter) } : {}),
 			board: this.board,
 			handle: this.handle,
 			goal: this.plan.goal,
@@ -607,6 +622,7 @@ export class SwarmController implements SwarmSource {
 			auth: (uname) => this.authConversation(uname),
 		});
 		this.board.subscribe((e) => this.onPost(e));
+		this.board.subscribe((e) => this.outside?.onPost(e));
 	}
 
 	// ── SwarmSource ──────────────────────────────────────────────────────────
@@ -880,7 +896,10 @@ export class SwarmController implements SwarmSource {
 				.filter((id) => this.pubkeys.has(id))
 				.map((id) => [id, signerOf(id, env)]),
 		);
-		this.board.keys = { pubkeyOf: (id) => this.pubkeys.get(id), signer: (id) => signers.get(id) };
+		this.board.keys = {
+			pubkeyOf: (id) => this.pubkeys.get(id) ?? this.outside?.keyOf(id),
+			signer: (id) => signers.get(id),
+		};
 		// The coordinator is this process, so its contacts are kept here; a member's, by its own process.
 		try {
 			this.coordinatorContacts = meetTeam("coordinator", this.runId, this.pubkeys, env);
@@ -1180,6 +1199,7 @@ export class SwarmController implements SwarmSource {
 	private async closeFiles(): Promise<void> {
 		// The reads that wait for a post end first, then the user's folder goes, then the servers.
 		this.files.end();
+		this.outside?.end();
 		await this.unmount();
 		await this.registry?.unregister(this.runId).catch(() => {});
 		if (this.userFiles) {

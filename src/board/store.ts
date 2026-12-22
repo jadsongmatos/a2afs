@@ -44,6 +44,13 @@ export interface BoardKeys {
 /** The most characters a post to an agent outside the run may have: it goes to another board as one message (outside.ts). */
 export const OUTSIDE_MAX = 32 * 1024;
 
+/** The agents outside the run that a post may be to (outside.ts), by the names they have on this host. */
+export interface OutsideNames {
+	names(): string[];
+	/** The public key of one, or undefined when there is no agent by that name. */
+	keyOf(id: string): string | undefined;
+}
+
 export interface BoardPage {
 	entries: BoardEntry[];
 	last: number;
@@ -70,11 +77,8 @@ export class LocalBoard implements BoardBackend {
 	readonly file: string;
 	/** The keys posts are signed and checked with; without them (as in some tests), posts are not signed. */
 	keys: BoardKeys | undefined;
-	/**
-	 * The public key of an agent outside the run, by its name on this host (outside.ts), or undefined
-	 * when there is none by that name. Without it, a post is only to the run's own.
-	 */
-	outside: ((id: string) => string | undefined) | undefined;
+	/** The agents outside the run that posts may be to; without them, a post is only to the run's own. */
+	outside: OutsideNames | undefined;
 
 	constructor(
 		readonly dir: string,
@@ -98,15 +102,18 @@ export class LocalBoard implements BoardBackend {
 
 	/** Whether `id` is an agent outside the run that a post may be to. */
 	private isOutside(id: string): boolean {
-		return !this.roster.includes(id) && this.outside?.(id) !== undefined;
+		return !this.roster.includes(id) && this.outside?.keyOf(id) !== undefined;
 	}
 
 	/**
-	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. A name in the
-	 * text is a member's: a post goes to an agent outside the run only when its author says so in To.
+	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. The @names are
+	 * the members' and those of the agents outside the run. Two kinds of post stay in the run whatever
+	 * their text names: a brief, which is its member's, and the notices of the system and the monitor.
 	 */
-	recipients(entry: Pick<BoardEntry, "from" | "to" | "text">): MemberId[] {
-		const ids = [...entry.to, ...parseMentions(entry.text, this.roster)];
+	recipients(entry: Pick<BoardEntry, "from" | "to" | "text" | "kind">): MemberId[] {
+		const stays = entry.kind === "brief" || entry.from === "system" || entry.from === "monitor";
+		const names = stays ? this.roster : [...this.roster, ...(this.outside?.names() ?? [])];
+		const ids = [...entry.to, ...parseMentions(entry.text, names)];
 		return [...new Set(ids)].filter((id) => id !== entry.from && (this.roster.includes(id) || this.isOutside(id)));
 	}
 
@@ -208,13 +215,17 @@ export class LocalBoard implements BoardBackend {
 				);
 			if (asked.from !== "user" && !to.includes(asked.from)) to.push(asked.from);
 		}
-		const far = to.find((t) => this.isOutside(t));
-		const len = draft.text?.length ?? 0;
-		if (far && len > OUTSIDE_MAX)
-			throw new Error(
-				`Post not sent: it is ${len} characters, and a post to an agent outside this run, such as @${far}, has at most ${OUTSIDE_MAX}. Shorten it and post again.`,
-			);
+		this.checkOutside(to, draft.text ?? "");
 		return { to, named };
+	}
+
+	/** Throws when a post is too long for one of those it is to: an agent outside the run gets it as one message. */
+	private checkOutside(to: MemberId[], text: string): void {
+		const far = text.length > OUTSIDE_MAX ? to.find((t) => this.isOutside(t)) : undefined;
+		if (far)
+			throw new Error(
+				`Post not sent: it is ${text.length} characters, and a post to an agent outside this run, such as @${far}, has at most ${OUTSIDE_MAX}. Shorten it and post again.`,
+			);
 	}
 
 	postSync(author: BoardEntry["from"], draft: BoardDraft): BoardEntry {
@@ -231,6 +242,7 @@ export class LocalBoard implements BoardBackend {
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
 		entry.to = this.recipients(entry);
+		this.checkOutside(entry.to, text);
 		// The rules wake the run's own: an agent outside gets the post, and its own board wakes it.
 		const wake = draft.mentionsOnly ? entry.to : this.wakeesFor(entry);
 		if (wake.length !== entry.to.filter((id) => this.roster.includes(id)).length) entry.wake = wake;
@@ -240,8 +252,8 @@ export class LocalBoard implements BoardBackend {
 
 	/**
 	 * Record a post that an agent outside the run signed: its event `e`, which outside.ts has checked,
-	 * under the name `from` that its key has on this host. It is `to` the members it names by key, and
-	 * wakes them alone, whatever the board's wake rules: an @name in its text is a name on its author's host.
+	 * under the name `from` that its key has on this host. It is `to` those its author's board says, and
+	 * wakes them alone, whatever this board's wake rules: an @name in its text is a name there, not here.
 	 */
 	take(from: string, e: NostrEvent, to: MemberId[]): BoardEntry {
 		const answered = e.tags.find((t) => t[0] === "e")?.[1];

@@ -80,6 +80,21 @@ export function textFile(path: string, render: (fid: Fid) => string, opts: { mti
 	};
 }
 
+/** A read-only text file whose content is somewhere else: it is asked for when the file is opened, and the open waits for it. */
+export function askedFile(path: string, text: () => Promise<string>): Node {
+	return {
+		name: base(path),
+		qid: { type: QTFILE, vers: 0, path: qidPath(path) },
+		mode: 0o444,
+		async open(fid) {
+			fid.aux = Buffer.from(await text(), "utf8");
+		},
+		read(fid, offset, count) {
+			return slice(fid.aux as Buffer, offset, count);
+		},
+	};
+}
+
 /**
  * A file to ask questions of: each write is one request, and the fid then reads the answer (the
  * way /net/cs and /net/dns are used). The answer function's error is the write's error.
