@@ -217,6 +217,134 @@ A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it s
 - **`read [after|- [limit]]`** answers `Last: <n>` and `Posts: <seq> …`, then a blank line and the controller's note. The posts are those after `after`. With `-`, or with no `after`, they are those after the member's own cursor. Read each post from `board/<seq>`.
 - **`park [reason]`** parks the member until a post wakes it. It answers `Parked: yes`, unless a post that wakes the member arrived since it last read. Then it answers `Parked: no`, with those posts in `Posts:`, and the member is not parked.
 
+## Tasks
+
+A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-protocol.org) has them, with a folder of its own in `tasks`. The folder is a view: it shows the task's posts on the board, how the task stands, and what was delivered. Nothing in it can be written.
+
+```sh
+9p -a "$addr" read tasks/ndb                              # every task, a line each
+9p -a "$addr" read tasks/2/events                         # what happens to task 2, until it ends
+9p -a "$addr" read tasks/2/out                            # what came back
+9p -a "$addr" read tasks/2/artifacts/1/files/reader.py    # a file it delivered
+```
+
+| File                      | Read                                                                                                                                                |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tasks/ndb`               | Every task's `status` line                                                                                                                          |
+| `tasks/events`            | A line for each change of any task: `<n> post <seq> <from> <kind>` or `<n> state <state>`. A read at its end waits; the file ends when the run does |
+| `tasks/<n>/status`        | Whom the task is for, its state and since when: one [ndb line](#a-tasks-status)                                                                     |
+| `tasks/<n>/wait`          | The task's next state. A read [waits](#waiting-for-a-task) for it                                                                                   |
+| `tasks/<n>/events`        | The task's own lines of `tasks/events`, without `<n>`. The file ends when the task does                                                             |
+| `tasks/<n>/in`            | What was asked: the brief's text                                                                                                                    |
+| `tasks/<n>/out`           | What came back: the text of the last result or refusal. Empty until there is one                                                                    |
+| `tasks/<n>/history/<seq>` | The task's posts: the same files as `board/<seq>`                                                                                                   |
+| `tasks/<n>/artifacts/`    | [What was delivered](#artifacts)                                                                                                                    |
+| `tasks/<n>/id`            | The task's id in A2A: `<run>/<n>`                                                                                                                   |
+| `tasks/<n>/context`       | Its context in A2A, which holds the run's tasks together: the run's id                                                                              |
+| `tasks/<n>/json`          | The task in [A2A's JSON form](#a-task-in-a2as-json)                                                                                                 |
+
+- **`<n>` is the number of the brief's post.** The number of any other post of the task opens the task too, though a listing does not show it: `tasks/7/status` says what post 7 is about.
+- **`tasks/<n>/wait` and the two `events` files wait**, as `inbox` does. A `grep -r` or a `find -exec cat` over a mounted run, or over a task that has not ended, stops there. Nothing in `artifacts` waits, so there `grep -r` and `cp -r` are fine.
+
+### Whose a task is, and its posts
+
+- **A task is for the members its brief names in `To:`.** A member that only the text mentions is not asked for the work. When `To:` names no member, the task is for the first one mentioned. You are no member: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
+- **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers every task its author has been told of and has not answered. When there is none, it is one more result of the last one.
+- **A `reject` refuses the task when its `Ref` is the brief.** The corrected brief is a new task, whose `ref` leads back to the old one.
+- **Any other post** belongs to its author's task, and to those of the members it is for: the one its `Ref` leads to or, without a `Ref`, their latest. The number of a post that belongs to two tasks opens its author's. The run's own notices belong to none.
+
+### A task's status
+
+```text
+task=2 agent=worker-1 from=coordinator state=input-required since=2026-12-22T14:02:11.000Z subject="Build reader.py" why="@worker-1's turn ended with no result and no refusal (parked · needs its name): a post that names it wakes it"
+```
+
+- `agent`: whom the task is for. There is one for each member.
+- `from`: who asked.
+- `state` and `since`: how the task stands, and since when.
+- `post`: the last result or refusal, once there is one.
+- `ref`: the post that the brief answers, if any.
+- `subject`: the brief's first line.
+- `why`: the reason for the state, where the task's posts do not tell it.
+
+The states are A2A's. No one sets them: a task's state follows from the board and from how its member stands.
+
+| State            | When                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submitted`      | The member has not been told of the brief yet. The work is offered                                                                                                  |
+| `working`        | The member knows of it, and is in a turn, or one is on its way: to read new posts, or to resume a turn that failed. Starting is accepting: there is no separate yes |
+| `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                   |
+| `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                       |
+| `rejected`       | The member's last word is a refusal of the brief                                                                                                                    |
+| `failed`         | The member's process ended by itself                                                                                                                                |
+| `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up                                                                               |
+
+- **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.
+- **At the end of the run,** the tasks that are still open end with it. In a run that was finished, a task whose member delivered something is `completed`, with a result or without one. Any other is `canceled`, and so are all of them when the run was stopped, ran out of time, or was finished early for a blocker.
+- **A task for several members** goes on while one of them does. Then it has the worst of their states: `input-required`, `failed`, `canceled`, `rejected`, and `completed` only when all of them completed it. `why` has each one's.
+- **An ended task can go on**, which A2A does not have: a member replaced from `/swarm triage` takes its `canceled` or `failed` task up again, and a later result completes a `rejected` one. After the run nothing changes.
+- **`auth-required`,** A2A's other state for a task that waits for someone, is not used.
+
+### Waiting for a task
+
+A read of `wait` gives the task's next state. When the state has changed since the file was opened, or the task has ended, the read answers at once. Otherwise it waits.
+
+```sh
+9p -a "$addr" read tasks/2/wait && echo 'task 2 moved on'
+```
+
+To follow a task, read its `events`: they have every state from the first, so nothing is missed between two reads. They end when the task does.
+
+```sh
+9p -a "$addr" read tasks/2/events | while read -r what value rest; do
+	[ "$what" = state ] && echo "task 2 is $value"
+done
+```
+
+These waits are a Hoare monitor's too. What changes a state hands the new one to the reads that wait for it, before anything else happens: a post does so before its author has the answer, and a member's `read` in its `ctl`, which tells it of a brief, before its own answer.
+
+### Artifacts
+
+`tasks/<n>/artifacts` has what the task's members delivered:
+
+- **In a git repository,** each of their commits on the team branch is an artifact. It is read from git's objects, so it stays the same while the member's checkout moves on.
+- **Without git,** each member's folder is one, with its files as they are now.
+
+| File                         | Read                                                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `artifacts/ndb`              | An entry for each artifact, with a line for each of its files, and what is left out                                                                                             |
+| `artifacts/<k>/id`           | The commit's SHA, or `folder-<member>`                                                                                                                                          |
+| `artifacts/<k>/name`         | The commit's subject, or whose folder it is                                                                                                                                     |
+| `artifacts/<k>/body`         | The commit as a mail message with its patch, which `git am` takes; a merge's shows only what the merge itself changed. `body.patch` is the same file. Without git there is none |
+| `artifacts/<k>/files/<path>` | The files that the commit added or changed, as it left them, or the files of the folder                                                                                         |
+
+`<k>` counts from 1, in the order of the commits on the branch. A commit's SHA, or its first 7 digits or more, works in its place.
+
+```text
+artifact=1 agent=worker-1 id=4f1c2e9b7a0d5c3e8f6a1b2c3d4e5f60718293a4 date=2026-12-22T14:05:40.000Z name="Add reader.py"
+	file=reader.py size=1204
+	file=tools/try.sh size=48 exec=yes
+	left=old.py why="the commit removes it"
+
+left="91b04cd Try a faster loop" why="in @worker-1's checkout, not on the team branch"
+```
+
+- **Whose a commit is:** all members commit with your git identity, so the commit does not say. The log that git keeps of each member's checkout does: it has the commits made there.
+- **Which task it belongs to:** the one its member had when it wrote the commit, by the commit's author date. A folder has no such dates, so every task of its member shows the whole of it.
+- **What is left out is said, with why,** in the lines that start with `left=`. In git: files that the commit removes, symbolic links, submodules, commits that are not on the team branch, commits on it that are in no member's log, such as yours, and those of a member that works in your own checkout. Without git: caches, installed dependencies, symbolic links, and what is not a regular file or cannot be read. In both: files whose names are not UTF-8.
+
+A file is read a piece at a time, whatever its size.
+
+### A task in A2A's JSON
+
+`tasks/<n>/json` is the task as a `Task` of A2A 1.0:
+
+- **`id` and `contextId`** are the files `id` and `context`.
+- **`status`** has the state (`TASK_STATE_INPUT_REQUIRED` for `input-required`), since when, and the last result or refusal as its message.
+- **`history`** has the task's posts as messages. The task's members have the role `ROLE_AGENT`, and everyone else `ROLE_USER`. A corrected brief names the task it corrects in `referenceTaskIds`.
+- **`artifacts`** has each artifact, with a part for each file and, in git, one for the patch. A part does not hold the content: its `url` is the file's path in the run's tree, such as `tasks/2/artifacts/1/files/reader.py`. It names no host, so a server that hands the task on puts its own address before it.
+- **`metadata`** has the members (`agents`), `why`, and what is left out (`left`).
+
 ## The registry
 
 Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By default that is `~/.pi/agent/ndb`, and `PI_CODING_AGENT_DIR` moves it. Plan 9 keeps its network database the same way.
