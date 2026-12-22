@@ -430,7 +430,9 @@ describe("SwarmController with real Pi children", () => {
 	it("signs every post, authenticates each connection once, and takes the user's shell posts as the user's", async () => {
 		const cwd = repo();
 		const mentions: BoardEntry[] = [];
-		const c = controller(cwd, { userPosts: "direct" }, mentions);
+		const told: BoardEntry[] = [];
+		const onUserPost = (e: BoardEntry) => told.push(e);
+		const c = controller(cwd, { userPosts: "direct" }, mentions, undefined, undefined, { onUserPost });
 		await c.start();
 		const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
 		const keyOf = (id: string) => readFileSync(join(home, ".pi", "agent", "agents", id, "pubkey"), "utf8").trim();
@@ -465,6 +467,15 @@ describe("SwarmController with real Pi children", () => {
 			expect(eventOf(reply)?.pubkey).toBe(keyOf("worker-1"));
 			expect(verifyEvent(eventOf(reply)!)).toBeUndefined();
 			expect(eventOf(reply)?.tags).toEqual([["p", keyOf("verifier")]]);
+			// It writes to the user as it does to a teammate, and the post goes to the user's session. The
+			// coordinator's are in that session already.
+			const ask = (await worker.post({ to: ["user"], text: "Which Python?", kind: "message" })).entry;
+			const asked = parseEntry(await fs.readText(`board/${ask.seq}`));
+			expect(asked).toMatchObject({ from: "worker-1", to: ["user"] });
+			expect(eventOf(asked)?.tags).toEqual([["p", keyOf("user")]]);
+			expect(verifyEvent(eventOf(asked)!)).toBeUndefined();
+			expect(c.post({ text: "@user the team is at work" }).to).toEqual(["user"]);
+			expect(told).toEqual([c.board.entries.find((e) => e.seq === ask.seq)]);
 			// So does a post it writes to a teammate's own file: the signature covers the agent the path names.
 			const own = await Client.dial(c.addr, { uname: "worker-1", auth: authFor(signerOf("worker-1", env), c.addr) });
 			try {
@@ -669,6 +680,7 @@ describe("SwarmController with real Pi children", () => {
 			expect(readdirSync(join(agents, "monitor")).sort()).toEqual(["key", "pubkey"]);
 			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 2);
 			await until(() => read() !== undefined, 30_000, "worker-1 read the verifier's memory");
+			await until(() => mine().some((r) => r.member === "verifier"), 30_000, "the verifier's first request");
 			// An agent's own soul and memory are in its system prompt, and no other agent's are.
 			const worker = mine().find((r) => r.member === "worker-1")!.system;
 			expect(worker).toContain(`This is your SOUL.md, at ${join(own, "SOUL.md")}`);
@@ -3024,6 +3036,79 @@ describe("turns the model's API cut short, with real Pi children", () => {
 			await until(() => c.idle(), 20_000, "everyone idle");
 		} finally {
 			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("shows a turn that waits for another to end, and takes neither that nor a slow API for a stall", async () => {
+		const MIN = 60_000;
+		let wall = Date.now();
+		// The API's queue: each answer waits in it until the test lets it through.
+		const queue = () => {
+			let through!: () => void;
+			const after = new Promise<void>((r) => {
+				through = r;
+			});
+			return { after, through };
+		};
+		const [failure, answer] = [queue(), queue()];
+		const cwd = repo();
+		const go = join(cwd, "go");
+		const from = stub.count("worker-1");
+		hook = (r) => {
+			// One turn at a time: worker-1's fails, and its resume is due while the verifier's is at work.
+			if (r.member === "worker-1")
+				return stub.count("worker-1") - from <= 2 ? { ...UNAVAILABLE, after: failure.after } : { tool: "swarm_wait" };
+			if (r.member !== "verifier") return undefined;
+			if (r.step > 0) return { tool: "swarm_wait" };
+			return { tool: "bash", args: { command: `until [ -e ${go} ]; do sleep 0.1; done` }, after: answer.after };
+		};
+		const asks = stub.count("verifier");
+		const c = controller(cwd, { maxActiveTurns: 1, resumeDelaysS: [0.1] }, [], undefined, undefined, {
+			clock: () => wall,
+		});
+		const view = (id: string) => c.snapshot().members.find((m) => m.id === id)!;
+		const alerts = () => c.board.entries.filter((e) => e.kind === "alert").map((e) => e.text);
+		const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		try {
+			await c.start();
+			await until(() => stub.count("worker-1") === from + 1, 20_000, "worker-1's request");
+			// The verifier has not read its brief: its turn starts once worker-1's ends.
+			expect(view("verifier")).toMatchObject({ state: "waiting", activity: "woken · starts when another turn ends" });
+			wall += 3 * MIN;
+			c.runMonitor();
+			expect(alerts()).toEqual([]);
+			failure.through();
+			const due = "API error · resumes when another turn ends (1 of 1)";
+			await until(() => view("worker-1").activity === due, 30_000, "worker-1's resume to be due");
+			await until(() => stub.count("verifier") === asks + 1, 20_000, "the verifier's request");
+			const files = new BoardFiles(c.addr, "worker-1", signerOf("worker-1", env));
+			await files.post({ to: ["verifier"], text: "Please check reader.py", kind: "message" });
+			files.close();
+			// The verifier's answer stands in the API's queue, and worker-1's turn in swarmfs's.
+			wall += 9 * MIN;
+			c.runMonitor();
+			expect(alerts()).toEqual([]);
+			answer.through();
+			await until(() => view("verifier").state === "tool", 20_000, "the verifier's tool");
+			wall += 4 * MIN;
+			c.runMonitor();
+			expect(alerts()).toEqual([]);
+			// Five minutes of its own work with no post, and a teammate waiting, are a stall.
+			wall += 2 * MIN;
+			c.runMonitor();
+			expect(alerts()).toEqual([
+				"Stall: @worker-1 is waiting on @verifier, which hasn't posted for 15m (9m of it waiting for its model to answer) and hasn't read #2, #5. Rules hit: no post > 5m. Press alt+t or run /swarm triage.",
+			]);
+			writeFileSync(go, "");
+			await until(() => view("worker-1").wakes === 2, 20_000, "worker-1's resume");
+			await until(() => c.idle(), 20_000, "everyone idle");
+			expect(view("worker-1")).toMatchObject({ wakes: 2, state: "waiting" });
+		} finally {
+			hook = undefined;
+			failure.through();
+			answer.through();
+			writeFileSync(go, "");
 			await c.stop();
 		}
 	}, 90_000);

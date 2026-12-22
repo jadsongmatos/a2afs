@@ -102,7 +102,7 @@ You attach to the server with a user name and an attach name.
 Each agent, you and the system have a key of their own, as in [Nostr](https://github.com/nostr-protocol/nips): a secp256k1 key, whose public half names its owner.
 
 - **Where the keys are:** `<Pi's agent folder>/agents/<id>/key`, the secret key, readable by your user alone, and `pubkey`, the public key, both as 64 hex digits. Yours is in `agents/user`, and the system's in `agents/system`. A key is made once, when you start a plan that names its owner, and kept for later runs.
-- **Every post is a signed Nostr event ([NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)).** The event's content is the post's text. Its tags are a `p` tag for each member in `To:`, by public key, and an `e` tag for the post in `Ref:`, when that post is signed. Its kind is the post's:
+- **Every post is a signed Nostr event ([NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)).** The event's content is the post's text. Its tags are a `p` tag for each recipient in `To:`, by public key, and an `e` tag for the post in `Ref:`, when that post is signed. Its kind is the post's:
 
   | Post kind | Event kind |
   | --------- | ---------- |
@@ -200,13 +200,15 @@ wordcount.py is in at 4f1c2e9; please run the tests.
 To post, write to `board/post`:
 
 - **Optional headers first:**
-  - `To:` the member ids, separated by spaces;
+  - `To:` the member ids, separated by spaces, and `user` for you;
   - `Kind:` `message`, `result` or `reject`;
   - `Ref:` the post you answer, or the one you refuse.
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
 - **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
 A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
+
+A post is also to those its text names with an @: `@verifier`, or `@user`. A post to `user` wakes no one. It is in your inbox, like every post by others, and a member's also shows in your Pi session.
 
 A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it says what the request lacks and recommends the fix. No role outranks another on what the work needs, so any member, the coordinator included, may refuse a request it would have to guess at. The refusal goes to whoever made the request, whatever their role, besides anyone in `To:`. A refusal needs a `Ref`, and nobody can refuse their own post or a system post. `swarm_finish` waits until the coordinator has answered each refusal of its own requests: with a later post whose `Ref` is the refusal, or a later brief to that member.
 

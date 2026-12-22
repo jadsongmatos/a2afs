@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { cleanText, eventId, postTemplate, type Signer, SKEW_S, verifyEvent } from "../identity.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
-import type { BoardEntry, MemberId, PostKind, PostSignature } from "../types.ts";
+import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
 
 export interface BoardDraft {
@@ -95,10 +95,11 @@ export class LocalBoard implements BoardBackend {
 		this.cursors.set(id, after);
 	}
 
-	/** Mentioned roster members: explicit recipients plus @names in the text, minus the author. */
+	/** Whom a post is for: explicit recipients plus @names in the text, members and the user, minus the author. */
 	recipients(entry: Pick<BoardEntry, "from" | "to" | "text">): MemberId[] {
-		const ids = [...entry.to, ...parseMentions(entry.text, this.roster)];
-		return [...new Set(ids)].filter((id) => id !== entry.from && this.roster.includes(id));
+		const known = [...this.roster, USER];
+		const ids = [...entry.to, ...parseMentions(entry.text, known)];
+		return [...new Set(ids)].filter((id) => id !== entry.from && known.includes(id));
 	}
 
 	/** Members a post wakes: its recipients, plus its thread or every member under the wake rules. */
@@ -177,7 +178,7 @@ export class LocalBoard implements BoardBackend {
 	 */
 	addressed(author: BoardEntry["from"], draft: Omit<BoardDraft, "text">): { to: MemberId[]; named: MemberId[] } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
-		const unknown = to.filter((t) => !this.roster.includes(t));
+		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const named = [...new Set(to)];
 		if (draft.kind === "reject") {
@@ -193,7 +194,7 @@ export class LocalBoard implements BoardBackend {
 				throw new Error(
 					`Post not sent: #${asked.seq} is a ${asked.kind} post, not a request. Refuse a brief or a teammate's request.`,
 				);
-			if (asked.from !== "user" && !to.includes(asked.from)) to.push(asked.from);
+			if (!to.includes(asked.from)) to.push(asked.from);
 		}
 		return { to, named };
 	}
@@ -212,8 +213,10 @@ export class LocalBoard implements BoardBackend {
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
 		entry.to = this.recipients(entry);
-		const wake = draft.wake ?? (draft.mentionsOnly ? entry.to : this.wakeesFor(entry));
-		if (draft.wake || wake.length !== entry.to.length) entry.wake = wake;
+		const wake =
+			draft.wake ?? (draft.mentionsOnly ? entry.to.filter((id) => this.roster.includes(id)) : this.wakeesFor(entry));
+		// Recorded where it is not To itself: the wake rules add members, and no post wakes the user.
+		if (wake.length !== entry.to.length || wake.some((id) => !entry.to.includes(id))) entry.wake = wake;
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
 		appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
 		this.entries.push(entry);

@@ -110,6 +110,7 @@ Pi first tries the failed request again by itself. For a 429, a 5xx, or a connec
 - **In a timed run,** a turn is not resumed when its wait would end after the time limit. The final round gives everyone a fresh start: a turn that fails there is resumed within its `finalMinutes`.
 - **The board and your screen** say who failed, with what error, and when the turn resumes or why it does not. These posts wake no one, whatever `wake` says, except when a member is not resumed any more: that wakes the coordinator, which can give the member one more try with a mention, or give its work to someone else. The board says so once.
 - **Meanwhile,** an agent that waits to resume is still at work: `swarm_finish` is refused, the monitor does not report a stall, and posts for the agent come with the resume. You do not have to wait: your own post that mentions the agent, or a nudge from the board, resumes it at once.
+- **A due resume needs a free turn,** one of the `maxActiveTurns`, like any wake. With a slow API that can take many minutes: until then, the agent's row says `resumes when another turn ends`.
 
 To get past longer failures without ending the turn, raise Pi's own retry in `~/.pi/agent/settings.json`, which your session and every member read:
 
@@ -135,7 +136,7 @@ worker-1's turn failed because the model stopped answering (nothing for 4 min in
 - **In a timed run,** the final round (`finalMinutes`, 3) is shorter than the default limit, so a reply that hangs in it is not ended in time. Lower `modelSilenceS` if that matters more to you than long files.
 - **To turn it off,** set `modelSilenceS` to 0. Only Pi's limit is left then.
 
-This is not the monitor's stall alert (`stallTriage`), which is about a member that works but gets nowhere.
+This is not the monitor's [stall alert](#when-a-member-stalls), which is about a member that gets nowhere.
 
 **Before the first piece** of a reply, swarmfs does not judge the silence. The request may stand in the API's queue for minutes, and asking again loses its place there. Pi's own limit applies, `httpIdleTimeoutMs`: 5 minutes, and then Pi asks again. If your API often needs that long to start, raise the limit in `~/.pi/agent/settings.json`, which your session and every member read:
 
@@ -144,3 +145,14 @@ This is not the monitor's stall alert (`stallTriage`), which is about a member t
 ```
 
 Pi then waits up to 15 minutes for a reply to start. A reply that hangs in the middle is still ended after `modelSilenceS`, so keep that one below Pi's limit. The setting applies to every Pi session of yours, not only to swarms.
+
+### When a member stalls
+
+Every 30 seconds the monitor, which follows rules and makes no model calls, looks for a member that gets nowhere:
+
+- **At work, with no post for 5 minutes, while a teammate waits on it.** The time its model took to begin its answers does not count, up to 10 minutes for each answer: the queue of a slow API is not the member's doing. The alert says how much of the silence that was.
+- **The same tool call failing 3 times in a row.**
+- **Parked, with a post that mentions it unread for 2 minutes.** The monitor wakes it again after 1 minute. A member whose turn waits for one of the `maxActiveTurns` is not parked, and its row says `woken · starts when another turn ends`.
+- **Every member parked with nothing unread for 5 minutes,** and the run not finished.
+
+An agent that waits to [resume its turn](#when-the-models-api-fails) is not stalled. The alert goes on the board and in your session, once for each blocker. Press `alt+t`, or run `/swarm triage`, to choose what to do. `stallTriage` opens it by itself.

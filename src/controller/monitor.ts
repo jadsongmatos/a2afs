@@ -9,9 +9,57 @@ export interface MonitorRules {
 	repeatedFailures: number;
 	/** A mention unread for this long by a parked member gets its wake retried. */
 	unreadMs: number;
+	/**
+	 * The longest wait for one answer of the model to begin that is put down to its API's queue, and
+	 * not to the member. Pi gives up sooner (httpIdleTimeoutMs, 5 minutes by default) and asks again,
+	 * except when the API keeps the connection busy with empty lines.
+	 */
+	modelWaitMs: number;
 }
 
-export const DEFAULT_RULES: MonitorRules = { silentMs: 5 * 60_000, repeatedFailures: 3, unreadMs: 60_000 };
+export const DEFAULT_RULES: MonitorRules = {
+	silentMs: 5 * 60_000,
+	repeatedFailures: 3,
+	unreadMs: 60_000,
+	modelWaitMs: 10 * 60_000,
+};
+
+/**
+ * How long a member has waited for its model's answers to begin, since it last showed progress. The
+ * API's queue can take minutes for each answer, and a member in it does not stall.
+ */
+export class ModelWait {
+	private ended = 0;
+	private askedAt: number | undefined;
+	private readonly max: number;
+
+	/** `max` is the longest wait counted for one answer: MonitorRules.modelWaitMs. */
+	constructor(max = DEFAULT_RULES.modelWaitMs) {
+		this.max = max;
+	}
+
+	/** A request goes to the model, or Pi waits to send a failed one again. */
+	asked(now: number): void {
+		this.askedAt ??= now;
+	}
+
+	/** Its answer began, or it failed, or the turn is over. */
+	answered(now: number): void {
+		this.ended = this.total(now);
+		this.askedAt = undefined;
+	}
+
+	/** The member showed progress: count from here. */
+	reset(now: number): void {
+		this.ended = 0;
+		if (this.askedAt !== undefined) this.askedAt = now;
+	}
+
+	/** The wait so far. */
+	total(now: number): number {
+		return this.ended + (this.askedAt === undefined ? 0 : Math.min(now - this.askedAt, this.max));
+	}
+}
 
 export interface MemberActivity {
 	id: MemberId;
@@ -21,6 +69,10 @@ export interface MemberActivity {
 	/** Signatures of recent failed tool calls, newest last; cleared by a successful call. */
 	failedCalls: string[];
 	unread: number[];
+	/** Its turn waits in swarmfs's queue for one of the turns at once (maxActiveTurns): the unread posts go with it. */
+	queued?: boolean;
+	/** How much of the time since lastProgressAt went by before its model began to answer (ModelWait). */
+	modelWaitMs?: number;
 }
 
 export interface MonitorInput {
@@ -85,7 +137,10 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 	const rewake = input.members
 		.filter(
 			(m) =>
-				m.state === "waiting" && !resuming.has(m.id) && m.unread.some((s) => now - (ts.get(s) ?? now) > rules.unreadMs),
+				m.state === "waiting" &&
+				!m.queued &&
+				!resuming.has(m.id) &&
+				m.unread.some((s) => now - (ts.get(s) ?? now) > rules.unreadMs),
 		)
 		.map((m) => m.id);
 	if (input.done) return { rewake };
@@ -94,16 +149,19 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 		if (m.state === "stopped" || m.state === "killed" || m.state === "rules" || resuming.has(m.id)) continue;
 		const hit: string[] = [];
 		const silent = now - m.lastProgressAt;
+		const waited = m.modelWaitMs ?? 0;
 		const waiting = waitersFor(m.id, input);
 		const repeated =
 			m.failedCalls.length >= rules.repeatedFailures &&
 			m.failedCalls.slice(-rules.repeatedFailures).every((c) => c === m.failedCalls.at(-1));
-		if ((m.state === "working" || m.state === "tool") && silent > rules.silentMs && Object.keys(waiting).length) {
+		const busy = m.state === "working" || m.state === "tool";
+		if (busy && silent - waited > rules.silentMs && Object.keys(waiting).length) {
 			hit.push(`no post > ${fmtMin(rules.silentMs)}`);
 		}
 		if (repeated) hit.push(`same failing tool call ≥ ${rules.repeatedFailures}×`);
 		const staleUnread = m.unread.filter((s) => now - (ts.get(s) ?? now) > rules.unreadMs * 2);
-		if (m.state === "waiting" && staleUnread.length) hit.push(`mention unread > ${fmtMin(rules.unreadMs * 2)}`);
+		if (m.state === "waiting" && !m.queued && staleUnread.length)
+			hit.push(`mention unread > ${fmtMin(rules.unreadMs * 2)}`);
 		if (!hit.length) continue;
 		const names = Object.keys(waiting).map((w) => `@${w}`);
 		const who = names.length
@@ -111,6 +169,7 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 			: `@${m.id} `;
 		const summary =
 			`${who}hasn't posted for ${fmtMin(silent)}` +
+			(waited >= 60_000 ? ` (${fmtMin(waited)} of it waiting for its model to answer)` : "") +
 			(repeated ? ` and repeated the same failing call (${m.failedCalls.at(-1)!.slice(0, 60)})` : "") +
 			(m.unread.length ? ` and hasn't read #${m.unread.join(", #")}` : "") +
 			".";
@@ -133,7 +192,8 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 	// Nobody can run: every member is parked with nothing unread, yet the coordinator hasn't reported done.
 	// A turn waiting to resume will run.
 	const live = input.members.filter((m) => m.state !== "stopped" && m.state !== "killed" && m.state !== "rules");
-	if (!resuming.size && live.length && live.every((m) => m.state === "waiting" && !m.unread.length)) {
+	const parked = (m: MemberActivity) => m.state === "waiting" && !m.queued && !m.unread.length;
+	if (!resuming.size && live.length && live.every(parked)) {
 		// Measure from the last member post: the monitor's own alerts and system notices are not progress,
 		// so they neither reset the idle clock nor change the blocker's key.
 		const meaningful = [...input.posts]
