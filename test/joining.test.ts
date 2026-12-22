@@ -1,7 +1,7 @@
 // An agent that joins a run that is going, with real Pi processes and a scripted stub model. Nothing of
 // it is there before the user says yes; after that it is a member like those the run started with.
 // test/suggestion.test.ts has the rules for suggesting one, without Pi.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -674,4 +674,84 @@ describe("a run that an agent joined", () => {
 		},
 		60_000,
 	);
+});
+
+describe("the user's own Pi session", () => {
+	it("asks the user what its model suggests before anything of it is made, and adds one by command", async () => {
+		const stub = new StubModel((r) => {
+			if (r.member === "worker-1" && r.turn === 0 && r.step < 2)
+				return [{ tool: "read_board" }, { tool: "post_message", args: { text: "@coordinator nobody owns the docs" } }][
+					r.step
+				]!;
+			if (r.member !== "coordinator") return WAIT;
+			if (r.lastUser.includes("Plan a swarm") && r.step === 0) {
+				const members = plan(true).members.flatMap(({ id, role, brief }) =>
+					role === "worker" || role === "verifier" ? [{ id, role, brief }] : [],
+				);
+				return { tool: "swarm_plan", args: { id: "t", goal: "test goal", members } };
+			}
+			if (r.lastUser.includes("nobody owns the docs") && r.step === 0) return { tool: "suggest_agent", args: DOCS };
+			return { text: "ok" };
+		});
+		const url = await stub.start();
+		cleanup.push(() => stub.stop());
+		const home = mkdtempSync(join(tmpdir(), "swarm-join-home-"));
+		const cwd = project(true);
+		const pi = spawn(
+			PI.command,
+			[
+				...[...PI.args, "--mode", "rpc", "--no-session", "--no-extensions", "-e", resolve("src/index.ts")],
+				...["--provider", "huggingface", "--model", "Qwen/Qwen3.8-27B:wafer"],
+			],
+			{ cwd, env: { PATH: process.env.PATH, ...stubAgentEnv(home, url) }, stdio: ["pipe", "pipe", "ignore"] },
+		);
+		cleanup.push(() => pi.kill("SIGKILL"));
+		type Rec = { type?: string; method?: string; id?: string; title?: string; options?: string[]; message?: unknown };
+		const records: Rec[] = [];
+		let buf = "";
+		pi.stdout.on("data", (d) => {
+			const lines = (buf + d).split("\n");
+			buf = lines.pop()!;
+			for (const l of lines) records.push(JSON.parse(l));
+		});
+		const send = (o: object) => pi.stdin.write(`${JSON.stringify(o)}\n`);
+		/** The question whose title starts like this, once it is asked. */
+		const question = async (title: RegExp) => {
+			const asked = () => records.find((r) => r.method === "select" && title.test(r.title!));
+			await until(() => asked() !== undefined, `the question ${title}`, 60_000);
+			return asked()!;
+		};
+		const pick = (q: Rec, start: string) =>
+			send({ type: "extension_ui_response", id: q.id, value: q.options!.find((o) => o.startsWith(start)) });
+		const told = (text: string) =>
+			until(() => records.some((r) => r.method === "notify" && String(r.message).startsWith(text)), text, 60_000);
+		const made = (id: string) => [...namedAfter(home, id), ...namedAfter(cwd, id)];
+
+		send({ type: "prompt", message: "/swarm test goal" });
+		pick(await question(/^Start swarm t\?/), "Start");
+		const suggested = await question(/^@coordinator suggests a new agent for this run, @docs \(worker\)\. Add it\?/);
+		expect(suggested.title!.endsWith(`Why: ${DOCS.why}\n\nIts brief:\n${DOCS.brief}`)).toBe(true);
+		// The coordinator's turn does not wait for the user, and nothing is made while they think.
+		await until(() => records.filter((r) => r.type === "agent_settled").length >= 2, "the coordinator's turn over");
+		expect(made("docs")).toEqual([]);
+		pick(suggested, "Add @docs");
+		await told("docs (worker) has joined the run.");
+		expect(made("docs")).toEqual(
+			expect.arrayContaining([".pi/agent/agents/docs", expect.stringMatching(/^\.pi\/swarms\/.*\/worktrees\/docs$/)]),
+		);
+
+		send({ type: "prompt", message: "/swarm add-agent tests worker Write the tests, then tell @verifier." });
+		const own = await question(/^Add @tests \(worker\) to this run\?/);
+		expect(made("tests")).toEqual([]);
+		pick(own, "Add @tests");
+		await told("tests (worker) has joined the run.");
+		await until(() => ["docs", "tests"].every((id) => stub.count(id) > 0), "both at work");
+		expect(stub.requests.find((r) => r.member === "tests")!.system).toContain("@docs (worker)");
+
+		send({ type: "prompt", message: "/swarm stop" });
+		await told("Stopped t");
+		const [runDir] = readdirSync(join(cwd, ".pi", "swarms")).filter((d) => d.startsWith("t-"));
+		const r = JSON.parse(readFileSync(join(cwd, ".pi", "swarms", runDir!, "results.json"), "utf8"));
+		expect(Object.keys(r.members).sort()).toEqual(["coordinator", "docs", "tests", "verifier", "worker-1"]);
+	}, 120_000);
 });
