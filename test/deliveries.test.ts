@@ -107,6 +107,16 @@ describe("commits on the team branch", () => {
 		t.git("worker-2", "add", "a.py");
 		t.git("worker-2", "rebase", "--continue");
 		t.land("worker-2");
+		// One picked from worker-1's checkout, one from its patch, and that one's revert, landed as they are.
+		const picked = t.commit("worker-1", "d.py", "d\n", "Add d");
+		t.commit("worker-1", "e.py", "e\n", "Add e");
+		const patch = join(t.root, "..", "e.patch");
+		writeFileSync(patch, `${t.git("worker-1", "format-patch", "-1", "--stdout")}\n`);
+		t.git("worker-1", "reset", "-q", "--hard", "HEAD~2");
+		t.git("worker-2", "cherry-pick", picked);
+		t.git("worker-2", "am", "-q", patch);
+		t.git("worker-2", "revert", "--no-edit", "HEAD");
+		t.land("worker-2");
 
 		const { artifacts, left } = await t.delivered(both);
 		const made = names(artifacts);
@@ -119,17 +129,20 @@ describe("commits on the team branch", () => {
 				"worker-2: Add c",
 				'worker-2: Revert "Add c"',
 				"worker-2: Rewrite a",
+				"worker-2: Add d",
+				"worker-2: Add e",
+				'worker-2: Revert "Add e"',
 			]),
 		);
 		expect(made.filter((n) => n.includes("Merge"))).toEqual([expect.stringMatching(/^worker-1: Merge branch/)]);
-		expect(artifacts.length).toBe(8);
+		expect(artifacts.length).toBe(11);
 		expect(left).toEqual([]);
 		// Every commit the branch has is someone's, once, and each is a member's in its own task.
 		const shas = t.git("root", "rev-list", `${t.base}..${t.branch}`).split("\n");
 		expect(artifacts.map((a) => a.id).sort()).toEqual(shas.sort());
 		const { artifacts: mine } = await t.delivered([whole("worker-2")]);
 		expect(new Set(mine.map((a) => a.by))).toEqual(new Set(["worker-2"]));
-		expect(await textOf(mine.at(-1)!, "a.py")).toBe("both\n");
+		expect(await textOf(mine.find((a) => a.name === "Rewrite a")!, "a.py")).toBe("both\n");
 		// The merge changed nothing itself: what it brought in is worker-2's.
 		expect(artifacts.find((a) => a.name.startsWith("Merge"))?.files).toEqual([]);
 	});
@@ -299,14 +312,18 @@ describe("gitOutput", () => {
 		expect(Buffer.compare(await s.read(0, 8192), big.subarray(0, 8192))).toBe(0);
 		await sleep(200);
 		expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(4 * 1024 * 1024);
-		// The whole of it, in order; then a piece further back, one further on, and the end.
+		// The whole of it, in order; then a piece further back, one further on, and the end. No read is
+		// short before the end: a program that reads through a mount may take a short one for the end.
 		const hash = createHash("sha256").update(big.subarray(0, 8192));
+		let short = 0;
 		for (let at = 8192; at < size; ) {
 			const b = await s.read(at, 256 * 1024);
+			if (b.length < Math.min(256 * 1024, size - at)) short++;
 			hash.update(b);
 			at += b.length;
 		}
 		expect(hash.digest("hex")).toBe(createHash("sha256").update(big).digest("hex"));
+		expect(short).toBe(0);
 		expect((await s.read(size, 100)).length).toBe(0);
 		expect(Buffer.compare(await s.read(1_000_001, 77), big.subarray(1_000_001, 1_000_078))).toBe(0);
 		const two = [s.read(30_000_000, 10), s.read(20_000_000, 10)];

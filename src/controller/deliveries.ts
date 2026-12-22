@@ -125,9 +125,9 @@ export function gitOutput(cwd: string, args: string[]): ByteSource {
 }
 
 /**
- * A file of a member's folder, read where it is, at the offsets asked for. The member may change its
- * folder at any time, so the file is checked once it is open: a link put in its place, or in that of
- * a folder above it, is not followed out of the member's folder.
+ * A file of a member's folder, read where it is, at the offsets asked for. The member may have changed
+ * its folder since it was listed, so the path is checked again when the file is opened: a link put in
+ * the file's place, or in that of a folder above it, is not followed out of the member's folder.
  */
 export function folderFile(folder: string, path: string): ByteSource {
 	const openIt = async (): Promise<FileHandle> => {
