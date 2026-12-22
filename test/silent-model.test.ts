@@ -147,6 +147,10 @@ describe("a member whose model goes silent, in real Pi", () => {
 			{ modelSilenceS: 1, resumeDelaysS: [0.1, 0.2, 0.4] },
 		);
 		await t.c.start();
+		// A post that the user steers into the turn while its reply hangs (Deliver, in triage).
+		await until(() => t.requests().length === 2, 30_000, "the hung reply");
+		t.c.board.postSync("user", { text: "@worker-1 add a README too" });
+		expect(await t.c.deliver("worker-1")).toMatch(/^Delivered #\d+ to @worker-1$/);
 		await until(() => t.c.board.entries.some((e) => e.text === "Reader done") && t.parked(), 40_000, "worker-1 done");
 		const why = "the model stopped answering (nothing for 1 s in the middle of a reply)";
 		expect(t.failed().map((e) => clockless(e.text))).toEqual([
@@ -160,6 +164,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 			"model stopped answering · resumes at hh:mm:ss (1 of 3)",
 			"model stopped answering · resumes at hh:mm:ss (2 of 3)",
 		]);
+		expect(JSON.stringify(t.requests()[2]!.messages)).toContain("@worker-1 add a README too");
 		// The resumed turn is a new prompt in the same session. What the hung reply had sent is not in it.
 		const resumed = t.requests()[3]!;
 		expect(resumed.lastUser).toContain(`Your last turn stopped early because ${why}. This resumes it: carry on`);
@@ -213,18 +218,18 @@ describe("a member whose model goes silent, in real Pi", () => {
 	}, 90_000);
 
 	it("counts a hung turn as an API error everywhere: at work while it waits, and stopped after the last wait", async () => {
-		const t = await run(() => ({ stream: [{ text: "Let me " }, "hang"] }), {
-			modelSilenceS: 0.5,
-			resumeDelaysS: [2],
+		const t = await run(
+			// The resumed turn hangs after 4 good replies: one less than what starts the waits over.
+			(n) => (n > 1 && n < 6 ? { tool: "read_board" } : { stream: [{ text: "Let me " }, "hang"] }),
 			// One turn at a time: the verifier's first turn needs the slot that worker-1 holds.
-			maxActiveTurns: 1,
-		});
+			{ modelSilenceS: 1, resumeDelaysS: [2], maxActiveTurns: 1 },
+		);
 		await t.c.start();
-		const why = "the model stopped answering (nothing for 500 ms in the middle of a reply)";
+		const why = "the model stopped answering (nothing for 1 s in the middle of a reply)";
 		await until(() => t.failed().length === 1, 30_000, "the resume scheduled");
 		// While it waits, its slot is free, a finish is refused, and the run is not idle.
 		await until(() => t.asked().includes("verifier"), 10_000, "the verifier's turn");
-		expect(t.asked()).toEqual(["worker-1", "verifier"]);
+		expect(t.asked().slice(0, 2)).toEqual(["worker-1", "verifier"]);
 		expect(t.c.idle()).toBe(false);
 		expect((await t.c.finishCheck()).map(clockless)).toContain(
 			`@worker-1 is still working (${why}; it resumes at hh:mm:ss).`,
@@ -237,7 +242,7 @@ describe("a member whose model goes silent, in real Pi", () => {
 		expect(t.view()).toMatchObject({ activity: "model stopped answering, not resumed", wakes: 2, toolErrors: 2 });
 		await until(() => t.mentions.some((e) => e.text === stopped), 10_000, "the coordinator told");
 		await until(() => t.c.idle(), 20_000, "everyone idle");
-		expect(t.requests()).toHaveLength(2);
+		expect(t.requests()).toHaveLength(6);
 	}, 90_000);
 
 	it("does not resume a turn that the user aborted while its model was silent", async () => {
@@ -255,6 +260,24 @@ describe("a member whose model goes silent, in real Pi", () => {
 		expect(t.failed()).toEqual([]);
 		expect(t.view()).toMatchObject({ wakes: 1, toolErrors: 0, state: "waiting", activity: "aborted" });
 		expect(t.requests()).toHaveLength(1);
+	}, 90_000);
+
+	it("does not hold a hung reply against the fresh session that replaced it", async () => {
+		const t = await run(
+			(n) => {
+				if (n === 1) return { stream: [{ text: "Let me " }, "hang"] };
+				// The fresh session's first request stands in the API's queue for longer than the limit.
+				return n === 2 ? { stream: [4000, POST] } : WAIT;
+			},
+			{ modelSilenceS: 2, resumeDelaysS: [0.1] },
+		);
+		await t.c.start();
+		await until(() => t.pieces.length > 0, 30_000, "the hung reply's first piece");
+		await t.c.replace("worker-1");
+		await until(() => t.c.board.entries.some((e) => e.text === "Reader done") && t.parked(), 40_000, "worker-1 done");
+		// Two wakes: the turn that was replaced, and the fresh session's only one.
+		expect(t.failed()).toEqual([]);
+		expect(t.view()).toMatchObject({ wakes: 2, toolErrors: 0 });
 	}, 90_000);
 });
 
