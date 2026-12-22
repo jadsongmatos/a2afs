@@ -214,6 +214,9 @@ interface Member {
 	reads: number;
 }
 
+/** Whether a member's process runs, and is not being stopped. */
+const isUp = (m: Member | undefined) => Boolean(m?.child && !m.child.exited && !m.stopping);
+
 export interface RunResults {
 	runId: string;
 	swarm: string;
@@ -356,26 +359,27 @@ export function promptVars(
 		workers: ofRole("worker")
 			.map((id) => `@${id}`)
 			.join(", "),
-		finish: finishRule(ofRole("verifier")[0] ?? "coordinator", noGit ? undefined : branch),
+		finish: finishRule(ofRole("verifier"), noGit ? undefined : branch),
 		finish_now: finishNow(),
 		specs: specsText(m.id, specWriters ?? ofRole("coordinator")),
 	};
 }
 
 /**
- * The coordinator's one rule for swarm_finish ({{finish}}). Without a time limit: once the verifier
- * has signed off (on a commit of the team branch; without git, on the workers' files as they are
- * now). With one, while more than the warning time is left the work is not done, so swarm_finish
- * is refused unless a stated blocker stops all useful work.
+ * The coordinator's one rule for swarm_finish ({{finish}}). Without a time limit: once the verifiers
+ * have signed off (on a commit of the team branch; without git, on the workers' files as they are
+ * now), or the coordinator itself without any. With one, while more than the warning time is left the
+ * work is not done, so swarm_finish is refused unless a stated blocker stops all useful work.
  */
 export function finishRule(
-	verifier: string,
+	verifiers: readonly MemberId[],
 	branch: string | undefined,
 	timed?: { leftMs: number; warnMinutes: number },
 ): string {
+	const whose = `${names(verifiers.length ? verifiers : ["coordinator"])} ${verifiers.length > 1 ? "have" : "has"}`;
 	const signed = branch
-		? `@${verifier} has signed off on a commit of \`${branch}\`, saying which commit`
-		: `@${verifier} has signed off on the workers' files as they are now`;
+		? `${whose} signed off on a commit of \`${branch}\`, saying which commit`
+		: `${whose} signed off on the workers' files as they are now`;
 	if (!timed) return `Call swarm_finish when ${signed}.`;
 	return [
 		`This run has a time budget: about ${minutesOf(timed.leftMs)} minutes remain.`,
@@ -430,7 +434,7 @@ const UNTESTED =
 	"the workers' files were not all in its folder, unchanged, both before its last command started and after it ended, so that command did not run on them (copy them in one command, then run the checks in the next).";
 
 /** "@a", "@a and @b", "@a, @b and @c". */
-const names = (ids: MemberId[]): string => {
+const names = (ids: readonly MemberId[]): string => {
 	const at = ids.map((id) => `@${id}`);
 	return at.length > 1 ? `${at.slice(0, -1).join(", ")} and ${at.at(-1)}` : (at[0] ?? "");
 };
@@ -1734,18 +1738,29 @@ export class SwarmController implements SwarmSource {
 
 	/** The coordinator's rule for swarm_finish right now, with the time left in a timed run. */
 	finishRule(): string {
-		const verifier = this.plan.members.find((m) => m.role === "verifier")?.id ?? "coordinator";
 		const leftMs = this.timeLeftMs();
 		return finishRule(
-			verifier,
+			this.verifiers(),
 			this.noGit ? undefined : this.branch,
 			leftMs === undefined ? undefined : { leftMs, warnMinutes: this.opts.policy.warnMinutes },
 		);
 	}
 
-	/** {{finish}} and {{finish_now}} for the run right now. */
+	/** {{finish}}, {{finish_now}} and who checks the work ({{verifier}}) for the run right now. */
 	private finishVars(): Vars {
-		return { finish: this.finishRule(), finish_now: finishNow(this.timed()) };
+		const verifier = this.verifiers()[0] ?? "coordinator";
+		return { verifier, finish: this.finishRule(), finish_now: finishNow(this.timed()) };
+	}
+
+	/**
+	 * The verifiers whose sign-off a finish needs: each one that is running, since one may join while
+	 * the run is going, beside the first or in its place. When none is, the plan's first: what it signed
+	 * off before it went still counts.
+	 */
+	private verifiers(): MemberId[] {
+		const all = this.plan.members.filter((m) => m.role === "verifier").map((m) => m.id);
+		const up = all.filter((id) => isUp(this.members.get(id)));
+		return up.length ? up : all.slice(0, 1);
 	}
 
 	/** Vars for a run-wide section (keep-going, time-warning, final), addressed to the coordinator. */
@@ -1844,7 +1859,7 @@ export class SwarmController implements SwarmSource {
 			return `the budget is spent ($${this.spent().toFixed(3)} of $${cap.toFixed(2)}), so no member can be woken`;
 		}
 		// Unless a new agent may still come: one is joining, or the user has yet to say.
-		if (gone && !this.suggestions.pending && !ms.some((m) => m.child && !m.child.exited && !m.stopping))
+		if (gone && !this.suggestions.pending && !ms.some(isUp))
 			return "no worker or verifier is running any more, so no one can be woken";
 		return undefined;
 	}
@@ -2632,8 +2647,8 @@ export class SwarmController implements SwarmSource {
 
 	/**
 	 * What still stands between the run and a finish, for swarm_finish: members with a turn in
-	 * progress or waiting to resume, no member work (a commit on the team branch, or files in each
-	 * worker's folder), and no verifier sign-off that covers the latest work.
+	 * progress or waiting to resume, or only joining, no member work (a commit on the team branch, or
+	 * files in each worker's folder), and no sign-off of each verifier's that covers the latest work.
 	 */
 	async finishCheck(graceMs = this.opts.finishGraceMs ?? 10_000): Promise<string[]> {
 		return (await this.finishGaps(graceMs)).map((u) => u.text);
@@ -2653,6 +2668,7 @@ export class SwarmController implements SwarmSource {
 				text: `${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} still working (a turn is in progress).`,
 				who: [],
 			});
+		const here = [...this.members.keys()].filter((id) => !this.suggestions.joining.includes(id));
 		// A turn the model's API cut short is not over while it waits to resume.
 		for (const m of this.members.values()) {
 			const r = m.turnActive || m.queued ? undefined : this.failures.get(m.plan.id)?.resume;
@@ -2679,12 +2695,11 @@ export class SwarmController implements SwarmSource {
 					who: [],
 				});
 		}
-		const verifier = this.plan.members.find((m) => m.role === "verifier")?.id;
 		// Only a verifier's result post to the coordinator is a report: status updates and questions,
 		// even ones naming a commit, are not.
-		const reports = verifier
-			? this.board.entries.filter((e) => e.from === verifier && e.kind === "result" && e.to.includes("coordinator"))
-			: [];
+		const reports = (verifier: MemberId) =>
+			this.board.entries.filter((e) => e.from === verifier && e.kind === "result" && e.to.includes("coordinator"));
+		const verifiers = this.verifiers();
 		const workers = this.plan.members.filter((m) => m.role === "worker").map((m) => m.id);
 		if (this.noGit) {
 			// No commits to go by: each worker needs files in its folder, and the verifier a sign-off made
@@ -2692,23 +2707,30 @@ export class SwarmController implements SwarmSource {
 			// the sign-off covers what the run delivers.
 			for (const w of workers)
 				if (!hasFiles(this.folderOf(w))) unmet.push({ text: `@${w}'s folder is empty.`, who: [w] });
-			const gap =
-				verifier && workers.some((w) => hasFiles(this.folderOf(w))) ? this.coverageGap(verifier, reports) : undefined;
-			if (gap) unmet.push(gap);
+			if (workers.some((w) => hasFiles(this.folderOf(w))))
+				for (const v of verifiers) {
+					const gap = this.coverageGap(v, reports(v));
+					if (gap) unmet.push(gap);
+				}
 		} else if (this.commit && this.plan.members.some((m) => m.role === "worker" && m.workspace.kind === "worktree")) {
 			const head = await git(this.root, "rev-parse", this.branch).catch(() => this.commit);
 			if (head === this.commit) {
 				unmet.push({ text: `No member has landed a commit on \`${this.branch}\` yet.`, who: workers });
-			} else if (verifier && head) {
-				const gap = await this.signOffGap(verifier, reports, head);
-				if (gap) unmet.push({ text: gap, who: [verifier] });
+			} else if (head) {
+				for (const v of verifiers) {
+					const gap = await this.signOffGap(v, reports(v), head);
+					if (gap) unmet.push({ text: gap, who: [v] });
+				}
 			}
-		} else if (verifier && !reports.length) {
-			unmet.push({
-				text: `@${verifier} has not signed off yet (a post to @coordinator with kind result).`,
-				who: [verifier],
-			});
+		} else {
+			for (const v of verifiers)
+				if (!reports(v).length)
+					unmet.push({ text: `@${v} has not signed off yet (a post to @coordinator with kind result).`, who: [v] });
 		}
+		// An agent that is joining has all of its work before it, and so has one that joined since the
+		// turns were counted.
+		for (const id of new Set([...this.suggestions.joining, ...this.members.keys()]))
+			if (!here.includes(id)) unmet.push({ text: `@${id} is still working (it is joining the run).`, who: [] });
 		return unmet;
 	}
 
