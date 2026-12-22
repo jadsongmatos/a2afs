@@ -1805,11 +1805,7 @@ export class SwarmController implements SwarmSource {
 		if (this.board.unreadFor("coordinator").length) return false;
 		return [...this.members.values()].every(
 			(m) =>
-				!m.child ||
-				m.child.exited ||
-				m.stopping ||
-				this.failures.get(m.plan.id)?.halted !== undefined ||
-				!this.board.unreadFor(m.plan.id).length,
+				!this.runs(m) || this.failures.get(m.plan.id)?.halted !== undefined || !this.board.unreadFor(m.plan.id).length,
 		);
 	}
 
