@@ -8,6 +8,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { ASK_FIELDS, asked, askedWords, nextText, skillText } from "./asking.ts";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
 import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
@@ -109,14 +110,14 @@ export const onlyAgentsMd = <T extends { path: string }>(files: readonly T[]): T
 
 export const formatEntry = (e: BoardEntry): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
-	const ref = e.ref ? ` (re #${e.ref})` : "";
-	const introduces = e.introduces ? ` (introduces @${e.introduces})` : "";
-	return `#${e.seq} @${e.from}${to} [${e.kind}]${ref}${introduces}\n${shownText(e.text)}`;
+	const introduces = e.introduces ? [`introduces @${e.introduces}`] : [];
+	const about = [...(e.ref ? [`re #${e.ref}`] : []), ...askedWords(e), ...introduces].join(", ");
+	return `#${e.seq} @${e.from}${to} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
 };
 
 /** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
 export const postedText = (e: BoardEntry): string =>
-	`Posted #${e.seq}${e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : ""}.`;
+	`Posted #${e.seq}${e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : ""}.${nextText(e)}`;
 
 export const formatPage = (page: BoardPage): string =>
 	page.entries.length ? page.entries.map(formatEntry).join("\n\n") : `No posts after #${page.last}.`;
@@ -162,12 +163,14 @@ export const INTRODUCES =
 /** The whois tool's texts, for members and the coordinator. */
 export const WHOIS = {
 	description:
-		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.",
+		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it.",
 	snippet: "Look up who a name on the board is",
 	guidelines: [
 		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
 	],
 	name: "The name, such as worker-1 or @user",
+	neither: "Give a name to look up, or a skill.",
+	skill: "In place of a name: a skill, such as worker, for the agents that have it, in this run and outside it",
 } as const;
 
 /** The host registry's cards for `name` (registry.ts), for a name that is not in the run. */
@@ -360,13 +363,19 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier; user for the user" }),
 			),
 			kind: Type.Optional(
-				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject")], {
+				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {
 					description:
-						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix",
+						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix; brief to ask the agents in `to` for work, such as a part of your task",
 				}),
 			),
-			ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
+			ref: Type.Optional(
+				Type.Number({
+					description:
+						"Post number this replies to, or refuses. For a brief, the post that gave you the task it is about: left out, your one open task",
+				}),
+			),
 			introduces: Type.Optional(Type.String({ description: INTRODUCES })),
+			...ASK_FIELDS,
 		}),
 		// One at a time with the member's other calls: a bash command in the same batch has ended
 		// (and `tested` says where) before the post is made.
@@ -375,7 +384,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const { entry, note } = await board.post({
 				text: params.text,
 				...(params.to ? { to: params.to } : {}),
-				...(params.kind ? { kind: params.kind } : {}),
+				...asked(params),
 				...(params.ref ? { ref: params.ref } : {}),
 				...(params.introduces ? { introduces: params.introduces } : {}),
 				...(follows && tested ? { tested } : {}),
@@ -389,9 +398,14 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		name: "whois",
 		label: "Who is",
 		...texts("whois", { ...WHOIS, guidelines: [...WHOIS.guidelines] }),
-		parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
+		parameters: Type.Object({
+			name: Type.Optional(Type.String({ description: WHOIS.name })),
+			skill: Type.Optional(Type.String({ description: WHOIS.skill })),
+		}),
 		async execute(_id, params) {
-			const name = params.name.trim().replace(/^@/, "");
+			if (params.skill) return { content: text(skillText(params.skill, await board.agents(), member)), details: {} };
+			const name = (params.name ?? "").trim().replace(/^@/, "");
+			if (!name) throw new Error(WHOIS.neither);
 			const contacts = await meet();
 			const here = await board.contact(name);
 			const cards = here ? [] : hostCards(name);

@@ -1250,6 +1250,267 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 120_000);
 
+	describe("work that agents ask of each other", () => {
+		type Request = Parameters<Script>[0];
+		type Does = (r: Request) => ReturnType<Script> | undefined;
+		/** Members whose next call follows from what is on the board. With nothing to do, they read it and park. */
+		const acting =
+			(does: Record<string, Does>): typeof hook =>
+			(r) =>
+				does[r.member]?.(r) ?? (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" });
+		const post = (args: Record<string, unknown>): Call => ({ tool: "post_message", args });
+		/** The first post of `from`'s of a kind, if it is there yet. */
+		const first = (c: SwarmController, from: string, kind: string) =>
+			c.board.entries.find((e) => e.from === from && e.kind === kind);
+		const lastTold = (r: Request) => JSON.stringify(r.messages.at(-1));
+		/** Something that a member's model waits for, to keep its turn in progress. */
+		const gate = () => {
+			let open = () => {};
+			const opened = new Promise<void>((r) => {
+				open = r;
+			});
+			return { open: () => open(), opened };
+		};
+
+		it("a worker finds an agent by its skill, gives it a part of its task, and finishes its own with the result", async () => {
+			const mentions: BoardEntry[] = [];
+			const c = controller(repo(), {}, mentions);
+			const { open, opened } = gate();
+			hook = acting({
+				"worker-1": (r) => {
+					if (!first(c, "worker-1", "brief")) {
+						if (r.step === 0) return { tool: "whois", args: { skill: "verifier" } };
+						const found = /With the skill verifier:.*?@([\w-]+): /.exec(lastTold(r))?.[1];
+						return post({ kind: "brief", to: [found], text: "Try reader.py on an empty file" });
+					}
+					if (first(c, "verifier", "result") && !first(c, "worker-1", "result"))
+						return post({ kind: "result", text: "@coordinator reader.py is there, and reads an empty file" });
+				},
+				verifier: () => {
+					const part = first(c, "worker-1", "brief");
+					if (!part || first(c, "verifier", "result")) return;
+					// It names no one: its answer goes to whoever asked.
+					return { ...post({ kind: "result", ref: part.seq, text: "It reads an empty file" }), after: opened };
+				},
+			});
+			try {
+				await c.start();
+				const n = taskOf(c, "worker-1");
+				await until(() => parked(c, "worker-1"), 30_000, "worker-1 waiting for the part");
+				const part = first(c, "worker-1", "brief")!.seq;
+				expect(await shellRead(c, `tasks/${part}/status`)).toMatch(
+					new RegExp(`^task=${part} agent=verifier from=worker-1 parent=${n} state=working `),
+				);
+				expect(await shellRead(c, `tasks/${n}/status`)).toMatch(
+					new RegExp(` part=${part} state=working .* why="@worker-1 waits for @verifier \\(task ${part}\\)"`),
+				);
+				const done = shellRead(c, `tasks/${n}/wait`);
+				open();
+				expect(await done).toBe("completed\n");
+				expect(await shellRead(c, `tasks/${part}/out`)).toBe("It reads an empty file\n");
+				// It never stood still, and the coordinator had no part in it: it read the end result alone.
+				expect(await statesOf(c, "worker-1")).toEqual(["submitted", "working", "completed"]);
+				const since = c.board.entries.filter((e) => e.seq >= part);
+				expect(since.map((e) => [e.from, e.kind, e.to])).toEqual([
+					["worker-1", "brief", ["verifier"]],
+					["verifier", "result", ["worker-1"]],
+					["worker-1", "result", ["coordinator"]],
+				]);
+				await until(() => mentions.length > 0, 10_000, "the coordinator told of the result");
+				expect(mentions.map((e) => e.seq)).toEqual([since[2]!.seq]);
+			} finally {
+				open();
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
+
+		it("a worker hands its task on, and the other's result completes both and reaches who asked first", async () => {
+			const mentions: BoardEntry[] = [];
+			const c = controller(repo(), {}, mentions);
+			const { open, opened } = gate();
+			let told = "";
+			hook = acting({
+				"worker-1": (r) => {
+					if (!first(c, "worker-1", "brief"))
+						return post({ whole: true, to: ["verifier"], text: "You know this format, and I do not" });
+					if (r.step === 1) told = lastTold(r);
+				},
+				verifier: () => {
+					const task = first(c, "worker-1", "brief");
+					if (!task || first(c, "verifier", "result")) return;
+					return { ...post({ kind: "result", ref: task.seq, text: "reader.py is there" }), after: opened };
+				},
+			});
+			try {
+				await c.start();
+				const n = taskOf(c, "worker-1");
+				await until(() => parked(c, "worker-1"), 30_000, "worker-1 done with it");
+				const on = first(c, "worker-1", "brief")!;
+				expect(on.text).toBe("You know this format, and I do not\n\nThe task, as it was asked for:\n\nBuild reader.py");
+				expect(told).toContain(`Posted #${on.seq} to @verifier`);
+				expect(told).toContain("That task is @verifier's now: the result goes to whoever asked you for it.");
+				expect(await shellRead(c, `tasks/${n}/status`)).toMatch(
+					new RegExp(
+						` handed=${on.seq} state=working .* why="@worker-1 handed it on to @verifier \\(task ${on.seq}\\)"`,
+					),
+				);
+				const both = [n, on.seq].map((t) => shellRead(c, `tasks/${t}/wait`));
+				const wakes = () => c.snapshot().members.find((m) => m.id === "worker-1")!.wakes;
+				const before = wakes();
+				open();
+				expect(await Promise.all(both)).toEqual(["completed\n", "completed\n"]);
+				expect(await shellRead(c, `tasks/${n}/out`)).toBe("reader.py is there\n");
+				// It names no one. The coordinator asked first, and is woken; worker-1 has nothing left to do.
+				const result = first(c, "verifier", "result")!;
+				expect(result).toMatchObject({ to: ["coordinator", "worker-1"], wake: ["coordinator"] });
+				await until(() => mentions.some((e) => e.seq === result.seq), 10_000, "the coordinator told of the result");
+				expect(wakes()).toBe(before);
+			} finally {
+				open();
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
+
+		it("no one gets back work that they had, also when it went over another computer", async () => {
+			const lab = await otherComputer();
+			const c = controller(repo());
+			const errors: string[] = [];
+			const text = "Count the rows of big.csv";
+			hook = acting({
+				"worker-1": () => {
+					if (!first(c, "worker-1", "brief")) return post({ kind: "brief", to: ["verifier"], text });
+					if (first(c, "verifier", "result") && !first(c, "worker-1", "result"))
+						return post({ kind: "result", text: "@coordinator 1200 rows" });
+				},
+				// It would give the work back to worker-1; told that it cannot, it asks the agent on the other computer.
+				verifier: (r) => {
+					const part = first(c, "worker-1", "brief");
+					if (!part) return;
+					const { seq: ref } = part;
+					if (!first(c, "verifier", "brief")) {
+						const error = /Post not sent: @worker-1 had .*?refuse #\d+/.exec(lastTold(r))?.[0];
+						if (error) errors.push(error);
+						return post({ kind: "brief", ref, to: [error ? "tester" : "worker-1"], text });
+					}
+					if (first(c, "tester", "result") && !first(c, "verifier", "result"))
+						return post({ kind: "result", ref, text: "1200 rows" });
+				},
+			});
+			try {
+				await c.start();
+				const asked = await eventually(() => lab.run.board.entries.find((e) => e.kind === "brief"));
+				expect(asked).toMatchObject({ to: ["tester"], text });
+				const part = first(c, "worker-1", "brief")!.seq;
+				expect(errors).toEqual([
+					`Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #${part} went from @coordinator to @worker-1 to you. Do it yourself, ask an agent that did not have it, or refuse #${part}`,
+				]);
+				// On the other computer's board neither the agent that was asked, nor one that it asks in turn, can.
+				const [tester, other] = ["tester", "other"].map((id) => lab.run.member(id));
+				const back = { to: ["worker-1"], kind: "brief" as const, text };
+				const not = "@worker-1 had this work before you, and nobody gets the same work twice";
+				await expect(tester!.post({ ...back, ref: asked.seq })).rejects.toThrow(not);
+				const half = await tester!.post({ to: ["other"], kind: "brief", ref: asked.seq, text: "The first half" });
+				await expect(other!.post({ ...back, ref: half.entry.seq })).rejects.toThrow(not);
+				expect(lab.run.board.entries.filter((e) => e.to.includes("worker-1"))).toEqual([]);
+
+				// The answers go back the way that the work came, and wake each one that waits.
+				const [n, far] = [taskOf(c, "worker-1"), first(c, "verifier", "brief")!.seq];
+				const done = shellRead(c, `tasks/${n}/wait`);
+				await tester!.post({ kind: "result", ref: asked.seq, text: "1200 rows" });
+				expect(await done).toBe("completed\n");
+				expect(await shellRead(c, `tasks/${far}/status`)).toMatch(
+					new RegExp(` agent=tester from=verifier parent=${part} state=completed `),
+				);
+				expect(await shellRead(c, `tasks/${part}/status`)).toMatch(
+					new RegExp(` agent=verifier from=worker-1 parent=${n} part=${far} state=completed `),
+				);
+			} finally {
+				hook = undefined;
+				await c.stop();
+				await lab.close();
+			}
+		}, 120_000);
+
+		it("an agent is told when the one that it waits for does not go on, and can finish without it", async () => {
+			const c = controller(repo(), { resumeDelaysS: [] });
+			const told: string[] = [];
+			const parts = () => c.board.entries.filter((e) => e.from === "worker-1" && e.kind === "brief");
+			hook = acting({
+				"worker-1": (r) => {
+					const last = /\[system\]\\n((?:stopped @verifier|verifier is stopped)[^"]*? ask another agent\.)/;
+					const notice = last.exec(lastTold(r))?.[1];
+					if (notice && told.length < parts().length) told.push(notice);
+					if (told.length < parts().length) return;
+					if (parts().length < 2) return post({ kind: "brief", to: ["verifier"], text: "Time the reader" });
+					if (!first(c, "worker-1", "result"))
+						return post({ kind: "result", text: "@coordinator reader.py is there, not timed" });
+				},
+				// First its key is refused, for good. Asked again, it parks with no answer, and the user stops it.
+				verifier: () => (parts().length === 1 ? { fail: 401, message: "Incorrect API key provided" } : undefined),
+			});
+			try {
+				await c.start();
+				const done = shellRead(c, `tasks/${taskOf(c, "worker-1")}/wait`);
+				await until(
+					() => parts().length === 2 && parked(c, "worker-1") && parked(c, "verifier"),
+					30_000,
+					"both parked",
+				);
+				await c.stopMember("verifier");
+				await until(() => first(c, "worker-1", "result") !== undefined, 20_000, "worker-1's own result");
+				const [one, two] = parts().map((e) => e.seq);
+				expect(told).toEqual([
+					expect.stringMatching(`^verifier is stopped: .* @worker-1 waits for its result of #${one}: go on without it`),
+					`stopped @verifier. @worker-1 waits for its result of #${one} and #${two}: go on without it, or ask another agent.`,
+				]);
+				await done;
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
+
+		it("work that is not done by its time is canceled, and both sides know", async () => {
+			const c = controller(repo());
+			const [asked, late] = [{ worker: "", verifier: "" }, "Time is up, with no result"];
+			hook = acting({
+				"worker-1": (r) => {
+					// Three seconds.
+					if (!first(c, "worker-1", "brief"))
+						return post({ kind: "brief", to: ["verifier"], text: "Time the reader", due: 0.05 });
+					if (lastTold(r).includes(late)) asked.worker = lastTold(r);
+					if (asked.worker && !first(c, "worker-1", "result"))
+						return post({ kind: "result", text: "@coordinator reader.py is there, not timed" });
+				},
+				// It parks, with no answer.
+				verifier: (r) => {
+					if (lastTold(r).includes(late)) asked.verifier = lastTold(r);
+					return undefined;
+				},
+			});
+			try {
+				await c.start();
+				const n = taskOf(c, "worker-1");
+				expect(await shellRead(c, `tasks/${n}/wait`)).toBe("completed\n");
+				const part = first(c, "worker-1", "brief")!;
+				expect(part.due! - part.ts).toBeLessThanOrEqual(3000);
+				expect(await shellRead(c, `tasks/${part.seq}/status`)).toMatch(
+					/ due=\S+ state=canceled .* why="it was needed by \S+, and no result came by then"/,
+				);
+				const notes = c.board.entries.filter((e) => e.from === "system" && e.text.startsWith(late));
+				expect(notes).toMatchObject([{ to: ["worker-1", "verifier"] }]);
+				expect(notes[0]!.text).toContain(`#${part.seq}, which @worker-1 asked of @verifier`);
+				await until(() => asked.verifier !== "", 20_000, "the verifier told that it can stop");
+				for (const told of [asked.worker, asked.verifier]) expect(told).toContain(`#${part.seq}, which @worker-1`);
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
+	});
+
 	it("lets a member refuse its brief, and holds the finish until the coordinator answers", async () => {
 		const cwd = repo();
 		// The project's instructions are its AGENTS.md, for every agent; a CLAUDE.md is not read by members.

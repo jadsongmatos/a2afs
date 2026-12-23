@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, w
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
+import { skillText } from "../asking.ts";
 import {
 	authFor,
 	type BoardHandler,
@@ -1440,6 +1441,12 @@ export class SwarmController implements SwarmSource {
 	 */
 	private standing(id: MemberId): Standing | undefined {
 		const m = this.members.get(id);
+		if (id === "coordinator")
+			return {
+				told: this.board.cursors.get(id) ?? 0,
+				busy: this.coordinatorBusy || this.coordinatorQueued || this.failures.get(id)?.resume !== undefined,
+				activity: this.coordinatorActivity(),
+			};
 		if (!m) return undefined;
 		const f = this.failures.get(id);
 		const unread = this.board.unreadFor(id).length > 0;
@@ -1639,7 +1646,7 @@ export class SwarmController implements SwarmSource {
 	/** Why a post not written to its end yet would be refused (board/files.ts check). */
 	private checkPost(author: string, draft: BoardDraft): void {
 		this.mayPost(author);
-		if (author !== "user") this.board.checkLimits(author, draft.text);
+		if (author !== "user") this.board.checkLimits(author, this.board.wordsOf(author, draft));
 		this.board.addressed(author, draft);
 	}
 
@@ -1648,7 +1655,7 @@ export class SwarmController implements SwarmSource {
 		this.mayPost(member);
 		const m = this.members.get(member)!;
 		if (req.op === "post") {
-			this.board.checkRules(member, req.draft.text ?? "");
+			this.board.checkRules(member, this.board.wordsOf(member, req.draft));
 			const entry = this.board.postSync(member, req.draft);
 			m.posts++;
 			// From a member's session (not a test's or the controller's post): the sign-off counts only
@@ -1886,6 +1893,11 @@ export class SwarmController implements SwarmSource {
 		} catch {
 			// The coordinator works without its contacts, as from the start.
 		}
+	}
+
+	/** The coordinator's whois for a skill (asking.ts). */
+	whoCan(skill: string): string {
+		return skillText(skill, this.files.agents(), "coordinator");
 	}
 
 	/** The coordinator's placeholder values, with the run's live finish rule. */
@@ -2634,7 +2646,7 @@ export class SwarmController implements SwarmSource {
 				? "A post that mentions the coordinator, or your next message in this session, gives it one more try."
 				: `A post that mentions ${id} gives it one more try, in the same session.`;
 		const { what, does } = failureWords(f.error);
-		const text = `${who(id)} is stopped: its ${what}, and swarmfs does not ${does[1]}: ${why}. ${next}`;
+		const text = `${who(id)} is stopped: its ${what}, and swarmfs does not ${does[1]}: ${why}. ${next}${this.files.waitingFor(id)}`;
 		const to = id === "coordinator" ? [] : ["coordinator"];
 		this.board.postSync("system", { kind: "system", to, mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
@@ -2856,13 +2868,14 @@ export class SwarmController implements SwarmSource {
 		if (!m?.child) return `@${id} is not running`;
 		m.stopping = true;
 		m.over = "stopped";
+		const waiting = this.files.waitingFor(id);
 		this.clearFailures(id);
 		this.queue = this.queue.filter((q) => q !== id);
 		if (m.turnActive) await m.child.abort().catch(() => {});
 		await m.child.stop(3000);
 		m.state = "stopped";
 		m.activity = "stopped by you";
-		this.board.postSync("system", { kind: "system", text: `stopped @${id}` });
+		this.board.postSync("system", { kind: "system", text: `stopped @${id}${waiting && `.${waiting}`}` });
 		this.wakeOnceIdle();
 		this.emit();
 		return `Stopped @${id}`;

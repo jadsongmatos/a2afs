@@ -17,6 +17,7 @@ import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
+import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
 
 export interface BoardDraft {
 	to?: MemberId[];
@@ -26,6 +27,10 @@ export interface BoardDraft {
 	/** An agent that this post introduces to those it is for, and that agent's signed card (introduction.ts). */
 	introduces?: MemberId;
 	card?: string;
+	/** Of a brief whose ref leads to a task that its author has: it hands the whole of it on, not a part. */
+	whole?: boolean;
+	/** Of a brief: by when it is needed, in ms. A part gets no more time than is left of its task's. */
+	due?: number;
 	/**
 	 * The author's signature, for a post its author signed elsewhere (a member, through the files).
 	 * The text is then taken as it is, since the signature covers it.
@@ -62,6 +67,34 @@ export interface OutsideNames {
 	keyOf(id: string): string | undefined;
 	/** Whether it is an agent of this host that is not up. What is posted to it goes to its mailbox. */
 	away(id: string): boolean;
+	/** The name of the one with this key, or undefined when none here has it. */
+	nameOf(key: string): string | undefined;
+}
+
+/** A task that an agent has, for the brief that asks another for a part of it or hands it on (work.ts). */
+export interface Held {
+	/** The number of the post that asked for it, and its text. */
+	n: number;
+	text: string;
+	/** Those who had the work before the agent, by public key, the first first: who asked, and whoever it went through. */
+	had: string[];
+	/** Who waits for its result, by public key: whoever asked for it, before anyone handed it on. */
+	asker?: string;
+	/** By when it is needed, in ms. */
+	due?: number;
+	/** Why there is nothing of it left to hand on, if so. */
+	gone?: string;
+}
+
+/** What the tasks (tasks.ts) tell the board of the work its posts are about. */
+export interface BoardWork {
+	/** The task of `id`'s that a post with this Ref is about. */
+	held(id: string, ref: number): Held | undefined;
+	/**
+	 * Those a post that is about to be made concerns, whether it names them or not: those who wait for
+	 * the work it answers, whom it wakes, and those it only tells, as they have nothing to do for it.
+	 */
+	concerns(e: BoardEntry): { waiting: string[]; told: string[] };
 }
 
 export interface BoardPage {
@@ -92,6 +125,8 @@ export class LocalBoard implements BoardBackend {
 	keys: BoardKeys | undefined;
 	/** The agents outside the run that posts may be to; without them, a post is only to the run's own. */
 	outside: OutsideNames | undefined;
+	/** The run's tasks; without them, a brief is part of no other, and an answer goes only to those it names. */
+	work: BoardWork | undefined;
 
 	constructor(
 		readonly dir: string,
@@ -187,12 +222,12 @@ export class LocalBoard implements BoardBackend {
 	}
 
 	/**
-	 * The posts of an author that the rules count. A member's briefs are not among them, since the
-	 * controller makes most of them, in the coordinator's name; those from outside the run are.
+	 * The posts of an author that the rules count. The briefs of the run's own coordinator are not among
+	 * them, since the controller makes most of them, in its name; those of every other author are.
 	 */
 	private postsOf(author: MemberId): BoardEntry[] {
-		const member = this.roster.includes(author);
-		return this.entries.filter((e) => e.from === author && !(member && e.kind === "brief"));
+		const own = author === "coordinator" && this.roster.includes(author);
+		return this.entries.filter((e) => e.from === author && !(own && e.kind === "brief"));
 	}
 
 	/** The rules that waiting does not change: how long a post may be, and how many a member has. */
@@ -230,21 +265,25 @@ export class LocalBoard implements BoardBackend {
 	/**
 	 * Whom a draft is to: those its author named, whom its signature covers (`named`), and with them
 	 * the author of a request it refuses, and one outside the run whose post it answers, who cannot read
-	 * this board (`to`). Throws when it names someone who is not there, or refuses no request, or is too
-	 * long for someone outside the run.
+	 * this board (`to`); a brief answers no one, and is for those it asks. And of a brief, what it says
+	 * of its work, and the task that it is about. Throws when it names someone who is not there, or
+	 * refuses no request, or is too long for someone outside the run, or asks for work that cannot be
+	 * asked for so.
 	 */
 	addressed(
 		author: BoardEntry["from"],
 		draft: Omit<BoardDraft, "text"> & { text?: string },
-	): { to: MemberId[]; named: MemberId[] } {
+	): { to: MemberId[]; named: MemberId[]; work: Work; task?: Held } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
 		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const away = draft.kind === "brief" ? to.find((t) => !this.roster.includes(t) && this.outside?.away(t)) : undefined;
-		if (away)
+		if (away) {
+			const join = author === USER ? "Add it with /swarm add-agent" : "Suggest it for the run";
 			throw new Error(
-				`Post not sent: @${away} is not up now, and a brief asks for work in this run. Suggest it for the run, or post it a message, which it has in its mailbox when it next joins one.`,
+				`Post not sent: @${away} is not up now, and a brief asks for work in this run. ${join}, or post it a message, which it has in its mailbox when it next joins one.`,
 			);
+		}
 		const { introduces } = draft;
 		if (introduces) {
 			if (introduces === author) throw new Error("Post not sent: a post introduces someone else, not its author.");
@@ -267,10 +306,71 @@ export class LocalBoard implements BoardBackend {
 					`Post not sent: #${asked.seq} is a ${asked.kind} post, not a request. Refuse a brief or a teammate's request.`,
 				);
 			if (!to.includes(asked.from)) to.push(asked.from);
-		} else if (asked && !this.isNotice(author) && this.isOutside(asked.from) && !to.includes(asked.from))
-			to.push(asked.from);
+		} else if (asked && draft.kind !== "brief" && !this.isNotice(author) && this.isOutside(asked.from)) {
+			if (!to.includes(asked.from)) to.push(asked.from);
+		}
 		this.checkOutside(to, draft.text ?? "");
-		return { to, named };
+		return { to, named, ...this.workOf(author, draft, named) };
+	}
+
+	/** What a draft says of the work it asks for: who had it before, whether it is all of a task, and by when. */
+	private workOf(
+		author: BoardEntry["from"],
+		draft: Pick<BoardDraft, "kind" | "ref" | "whole" | "due">,
+		named: MemberId[],
+	): { work: Work; task?: Held } {
+		const { whole } = draft;
+		if (draft.kind !== "brief") {
+			if (!whole && draft.due === undefined) return { work: {} };
+			throw new Error(
+				"Post not sent: only a post that asks for work has whole or due. Set kind to brief, or leave them out.",
+			);
+		}
+		const task = draft.ref ? this.work?.held(author, draft.ref) : undefined;
+		const asked = named.filter((id) => id !== USER);
+		if (whole && !task)
+			throw new Error(
+				"Post not sent: whole hands on a task that you have. Set ref to the number of the post that asked you for it, or leave whole out.",
+			);
+		if (whole && task?.gone)
+			throw new Error(`Post not sent: there is nothing of #${task.n} left to hand on: ${task.gone}.`);
+		if (whole && asked.length !== 1)
+			throw new Error("Post not sent: hand a task on to one agent. Name it, and no other, in to.");
+		if (task && !asked.length)
+			throw new Error(`Post not sent: name the agent that you ask for a part of #${task.n} in to.`);
+		const due = dueBy(draft.due, task?.due);
+		if (due !== undefined && !(due <= DUE_MAX))
+			throw new Error("Post not sent: due is too far off. Leave it out for no limit.");
+		if (due !== undefined && due <= this.clock())
+			throw new Error(
+				due === task?.due
+					? `Post not sent: #${task.n} was needed by ${new Date(due).toISOString()}, and that time is over.`
+					: `Post not sent: due is ${new Date(due).toISOString()}, and that time is over. Give one that is still to come.`,
+			);
+		// Nobody gets the same work twice.
+		const again = task && asked.find((id) => task.had.includes(this.keyOf(id) ?? ""));
+		if (again) {
+			const who = task.had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
+			throw new Error(
+				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. Do it yourself, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}. To ask @${again} something, post a message.`,
+			);
+		}
+		const work: Work = {
+			...(task ? { had: task.had } : {}),
+			...(whole ? { whole, ...(task?.asker ? { asker: task.asker } : {}) } : {}),
+			...(due === undefined ? {} : { due }),
+		};
+		return { work, ...(task ? { task } : {}) };
+	}
+
+	/** The public key of an author here, or of an agent outside the run. */
+	private keyOf(id: string): string | undefined {
+		return this.keys?.pubkeyOf(id) ?? this.outside?.keyOf(id);
+	}
+
+	/** Who has a public key: an author here, or an agent outside the run; undefined when it is no one known here. */
+	nameOf(key: string): string | undefined {
+		return [...this.roster, USER].find((id) => this.keys?.pubkeyOf(id) === key) ?? this.outside?.nameOf(key);
 	}
 
 	/** Throws when a post is too long for one of those it is to: an agent outside the run gets it as one message. */
@@ -282,11 +382,19 @@ export class LocalBoard implements BoardBackend {
 			);
 	}
 
+	/** What its author wrote in a draft: not the text of the task that it hands on, which is another's. */
+	wordsOf(author: BoardEntry["from"], draft: BoardDraft): string {
+		const task = draft.whole && draft.ref ? this.work?.held(author, draft.ref) : undefined;
+		return task ? ownWords(draft.text, task.text) : draft.text;
+	}
+
 	postSync(author: BoardEntry["from"], draft: BoardDraft): BoardEntry {
-		const text = draft.signed ? draft.text : cleanText(draft.text).trim();
-		if (!text.trim()) throw new Error("post_message needs some text");
-		const { to, named } = this.addressed(author, draft);
+		const given = draft.signed ? draft.text : cleanText(draft.text).trim();
+		if (!given.trim()) throw new Error("post_message needs some text");
+		const { to, named, work, task } = this.addressed(author, draft);
 		if (draft.introduces && author !== "system") checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces));
+		// Whoever gets a task handed on gets its text: a member's own process has put it there, and signed it.
+		const text = work.whole && task && !draft.signed ? withTask(given, task.text) : given;
 		const entry: BoardEntry = {
 			seq: this.last + 1,
 			ts: this.clock(),
@@ -296,13 +404,28 @@ export class LocalBoard implements BoardBackend {
 			text,
 			...(draft.ref ? { ref: draft.ref } : {}),
 			...(draft.introduces ? { introduces: draft.introduces } : {}),
+			...(work.whole ? { whole: true } : {}),
+			...(work.due === undefined ? {} : { due: work.due }),
 		};
-		if (!draft.toOnly) entry.to = this.recipients(entry);
-		this.checkOutside(entry.to, text);
+		if (!draft.toOnly) entry.to = this.recipients({ ...entry, text: this.wordsOf(author, { ...draft, text }) });
+		if (entry.kind === "brief" && !entry.to.length)
+			throw new Error("Post not sent: a brief asks an agent for work. Name the agent in to, and post again.");
 		const only = draft.toOnly || draft.mentionsOnly;
-		this.setWake(entry, draft.wake ?? (only ? this.members(entry.to) : this.wakeesFor(entry)));
-		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft);
+		const wake = draft.wake ?? (only ? this.members(entry.to) : this.wakeesFor(entry));
+		this.concern(entry, wake, this.work?.concerns(entry));
+		this.checkOutside(entry.to, text);
+		if (this.keys) entry.nostr = this.signature(this.keys, author, entry, named, work, draft);
 		return this.record(entry);
+	}
+
+	/**
+	 * Say whom a post is to and whom it wakes: `wake`, and with them those that its work concerns, of
+	 * whom it wakes those who wait for it.
+	 */
+	private concern(entry: BoardEntry, wake: MemberId[], work = { waiting: [] as string[], told: [] as string[] }): void {
+		const others = (ids: string[]) => ids.filter((id) => id !== entry.from);
+		entry.to = [...new Set([...entry.to, ...others(work.waiting), ...others(work.told)])];
+		this.setWake(entry, [...new Set([...wake, ...others(this.members(work.waiting))])]);
 	}
 
 	/**
@@ -324,9 +447,19 @@ export class LocalBoard implements BoardBackend {
 			text: e.content,
 			...(ref ? { ref } : {}),
 			...(introduces ? { introduces } : {}),
+			nostr: { id, pubkey, created_at, tags, sig },
 		};
-		this.setWake(entry, this.members(to));
-		entry.nostr = { id, pubkey, created_at, tags, sig };
+		if (entry.kind === "brief") {
+			const { whole, due } = workOf(tags);
+			if (whole) entry.whole = true;
+			if (due !== undefined) entry.due = due;
+		}
+		// Its author's board sent it to those that its work concerns too. They are only told of it, as one
+		// here would be, unless its author named them.
+		const work = this.work?.concerns(entry);
+		const named = new Set(tags.flatMap(([name, key]) => (name === "p" ? key : [])));
+		const wakes = this.members(to).filter((id) => !work?.told.includes(id) || named.has(this.keyOf(id)));
+		this.concern(entry, wakes, work);
 		return this.record(entry);
 	}
 
@@ -361,15 +494,15 @@ export class LocalBoard implements BoardBackend {
 	private signature(
 		keys: BoardKeys,
 		author: string,
-		kind: PostKind,
-		text: string,
+		{ kind, text, ref }: BoardEntry,
 		named: MemberId[],
-		{ ref, card, signed }: Pick<BoardDraft, "ref" | "card" | "signed">,
+		work: Work,
+		{ card, signed }: Pick<BoardDraft, "card" | "signed">,
 	): PostSignature {
 		const idOf = (seq: number) => this.entries.find((e) => e.seq === seq)?.nostr?.id;
 		const created_at = signed?.created_at ?? Math.floor(this.clock() / 1000);
 		const t = postTemplate(
-			{ kind, text, to: named, ...(ref ? { ref } : {}), ...(card ? { card } : {}), created_at },
+			{ kind, text, to: named, ...(ref ? { ref } : {}), ...(card ? { card } : {}), created_at, ...work },
 			(id) => keys.pubkeyOf(id),
 			idOf,
 		);

@@ -274,6 +274,20 @@ describe("a post to an agent of this host that is not up", () => {
 		expect(existsSync(join(h.dir, "mail"))).toBe(false);
 	});
 
+	it("may be the result of work it asked for, when its own run ended first", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		await a.member("worker-1").post({ to: ["tester"], kind: "brief", text: "Count the rows of big.csv" });
+		const { seq: ref } = await b.postBy("worker-1");
+		await a.end();
+		// Its author names no one: the answer goes to whoever asked.
+		const { entry, note } = await b.member("tester").post({ kind: "result", ref, text: "1200 rows" });
+		expect(entry.to).toEqual(["worker-1"]);
+		expect(note).toContain(`@worker-1 is not up now: #${entry.seq} waits in its mailbox`);
+		expect(waiting("worker-1", h.env)[0]!.message).toMatchObject({ from: "tester", kind: "result", text: "1200 rows" });
+	});
+
 	it("introduces an agent to it as well: it learns whom once it has the message", async () => {
 		const h = host("tester");
 		const a = await run(h, ["worker-1", "writer"]);

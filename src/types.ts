@@ -118,6 +118,10 @@ export interface BoardEntry {
 	ref?: number;
 	/** The agent that this post introduces to those it is for (introduction.ts), by its name on this host. */
 	introduces?: MemberId;
+	/** Of a brief: it hands the whole of its author's task on, the one its `ref` leads to (board/work.ts). */
+	whole?: true;
+	/** Of a brief: by when it is needed, in ms. */
+	due?: number;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**

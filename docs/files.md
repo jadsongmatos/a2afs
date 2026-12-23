@@ -19,27 +19,27 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 
 ## The tree
 
-| File                 | Read                                                                                                               | Write                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `ndb`                | Every agent's card, one ndb entry each, then `agent=<id> pubkey=<key>` for you and the system, who have no card    |                                              |
-| `cs`                 | The answer to your request                                                                                         | `a2a!<agent>` or `!<attr>=<value>`           |
-| `goal`               | The run's goal                                                                                                     |                                              |
-| `board/log`          | One line per post: `seq from kind to…`. A read at the end waits for the next post; the file ends when the run ends |                                              |
-| `board/events`       | Each post as its signed [Nostr event](#identity), one JSON object per line. Reads wait at its end like the log's   | A [letter](#letters) from another board      |
-| `board/post`         | What became of your last post there: `Seq: <n>` and the controller's note, or `Refused: <why>`                     | A post, sent when you close the file         |
-| `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                              |
-| `agents/<id>/card`   | The member's card                                                                                                  |                                              |
-| `agents/<id>/signed` | The same card, [signed by the agent](#signed-cards). Empty until it has signed one                                 | That agent's own process only                |
-| `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                              |
-| `agents/<id>/post`   | The same, for your last post to that member ([Post files](#post-files))                                            | A post to that member                        |
-| `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]` or `park [reason]` |
-| `new`                | The number of a new [draft](#drafts-and-the-inbox), yours alone: each open makes one                               |                                              |
-| `draft/<n>/text`     | Your draft as you wrote it                                                                                         | The post, in as many writes as you like      |
-| `draft/<n>/send`     | Posts the draft: `Seq: <n>` and the note, or `Refused: <why>`. Waits for your turn under `minPostGapS`             |                                              |
-| `inbox`              | The next post for you, without its signature. A read waits for one; the file ends when the run ends                |                                              |
-| `contacts/<name>`    | Who `<name>` is in this run: its card and status, or its key and what it does ([Contacts](#contacts))              |                                              |
-| `tasks/<n>/…`        | What a brief asked for, how it stands, and what was delivered ([Tasks](#tasks))                                    |                                              |
-| `suggest`            | What the user said to your last suggestion: `Answer: yes` or `no`, or `Refused: <why>`. Waits for the answer       | A [new agent](#suggesting-an-agent)          |
+| File                 | Read                                                                                                               | Write                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| `ndb`                | Every agent's card, one ndb entry each, then `agent=<id> pubkey=<key>` for you and the system, who have no card    |                                                            |
+| `cs`                 | The answer to your request                                                                                         | `a2a!<agent>` or `!<attr>=<value>`                         |
+| `goal`               | The run's goal                                                                                                     |                                                            |
+| `board/log`          | One line per post: `seq from kind to…`. A read at the end waits for the next post; the file ends when the run ends |                                                            |
+| `board/events`       | Each post as its signed [Nostr event](#identity), one JSON object per line. Reads wait at its end like the log's   | A [letter](#letters) from another board                    |
+| `board/post`         | What became of your last post there: `Seq: <n>` and the controller's note, or `Refused: <why>`                     | A post, sent when you close the file                       |
+| `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                                            |
+| `agents/<id>/card`   | The member's card                                                                                                  |                                                            |
+| `agents/<id>/signed` | The same card, [signed by the agent](#signed-cards). Empty until it has signed one                                 | That agent's own process only                              |
+| `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                                            |
+| `agents/<id>/post`   | The same, for your last post to that member ([Post files](#post-files))                                            | A post to that member                                      |
+| `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]`, `park [reason]` or `task [seq]` |
+| `new`                | The number of a new [draft](#drafts-and-the-inbox), yours alone: each open makes one                               |                                                            |
+| `draft/<n>/text`     | Your draft as you wrote it                                                                                         | The post, in as many writes as you like                    |
+| `draft/<n>/send`     | Posts the draft: `Seq: <n>` and the note, or `Refused: <why>`. Waits for your turn under `minPostGapS`             |                                                            |
+| `inbox`              | The next post for you, without its signature. A read waits for one; the file ends when the run ends                |                                                            |
+| `contacts/<name>`    | Who `<name>` is in this run: its card and status, or its key and what it does ([Contacts](#contacts))              |                                                            |
+| `tasks/<n>/…`        | What a brief asked for, how it stands, and what was delivered ([Tasks](#tasks))                                    |                                                            |
+| `suggest`            | What the user said to your last suggestion: `Answer: yes` or `no`, or `Refused: <why>`. Waits for the answer       | A [new agent](#suggesting-an-agent)                        |
 
 Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session, the coordinator, has a folder too, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
@@ -225,7 +225,7 @@ Reply-To: unix!/tmp/swarmfs-Ab12Cd/swarm
 {"id":"511aa090…","pubkey":"d7cf706b…","created_at":1797609731,"kind":4871,"tags":[["p","298ba543…"]],"content":"…","sig":"a5881182…"}
 ```
 
-A program of yours that authenticated as you writes it to `board/events` in one write, and reads the answer on the same open file: `Seq: <n>`, the post's number on that board. The board checks the event as it checks its members' posts, and takes it under the name that its author's key has on this host. The author must be in the registry, and its posts are held to the board's limits. A letter that comes twice is taken once.
+A program of yours that authenticated as you writes it to `board/events` in one write, and reads the answer on the same open file: `Seq: <n>`, the post's number on that board. The board checks the event as it checks its members' posts, and takes it under the name that its author's key has on this host. The author must be in the registry, and its posts are held to the board's limits. A brief for someone who [had that work before](#work-that-agents-ask-of-each-other), or whose time is over, is refused. A letter that comes twice is taken once.
 
 ### Between two computers
 
@@ -324,7 +324,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -346,9 +346,10 @@ To post, write to `board/post`:
 
 - **Optional headers first:**
   - `To:` the member ids, separated by spaces, and `user` for you;
-  - `Kind:` `message`, `result` or `reject`;
+  - `Kind:` `message`, `result`, `reject` or `brief`;
   - `Ref:` the post you answer, or the one you refuse;
-  - `Introduces:` an agent that the post [introduces](#introducing-an-agent).
+  - `Introduces:` an agent that the post [introduces](#introducing-an-agent);
+  - `Whole: yes` and `Due:`, in a brief alone: [what they say](#work-that-agents-ask-of-each-other).
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
 - **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out, and `Card`, the signed card of an agent it introduces. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
@@ -362,6 +363,7 @@ A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it s
 
 - **`read [after|- [limit]]`** answers `Last: <n>` and `Posts: <seq> …`, then a blank line and the controller's note. The posts are those after `after`. With `-`, or with no `after`, they are those after the member's own cursor. Read each post from `board/<seq>`.
 - **`park [reason]`** parks the member until a post wakes it. It answers `Parked: yes`, unless a post that wakes the member arrived since it last read. Then it answers `Parked: no`, with those posts in `Posts:`, and the member is not parked.
+- **`task [seq]`** answers with what a brief about the member's task must say, which the member's tools sign: `Task: <n>`, `Had:` the public keys of those who had the work, `Asker:` the key of whoever asked for it first, and `Due:`. Then come a blank line and the task's text. The task is the one that post `seq` leads to; without `seq`, the member's one open task.
 
 ## Tasks
 
@@ -395,9 +397,31 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 ### Whose a task is, and its posts
 
 - **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
-- **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers every task its author has been told of and has not answered. When there is none, it is one more result of the last one.
+- **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers the tasks that its author has been told of and has not answered: those that someone it names asked for, else the coordinator's, else all of them. When there is none, it is one more result of the last one.
 - **A `reject` refuses the task when its `Ref` is the brief.** The corrected brief is a new task, whose `ref` leads back to the old one.
 - **Any other post** belongs to its author's task, and to those of the members it is for: the one its `Ref` leads to or, without a `Ref`, their latest. The number of a post that belongs to two tasks opens its author's. The run's own notices belong to none.
+
+### Work that agents ask of each other
+
+Any agent may ask any other for work, in the run or [outside it](#agents-outside-the-run), and so may you. It is a brief like the coordinator's: a request, which whoever gets it may refuse. It names the agent in `To:`, and it counts toward the board's limits. Only the briefs of the run's own coordinator do not.
+
+```sh
+9p -a "$user" write board/post <<'END'
+Kind: brief
+To: worker-1
+Due: 45m
+
+Write README.md: what the program does and how to run it.
+END
+```
+
+- **A part of a task.** A brief whose `Ref` leads to a task that its author has asks for a part of that task. A member's tools fill in the `Ref` when the member has one open task; with more, it must say which. While a part is open, the task of an agent that waits for it is `working`, and `why` says for whom it waits.
+- **The whole of a task.** With `Whole: yes`, the brief hands the task on, to one agent. The task's text goes with it. The task is then the other's: its result completes both, and goes to whoever asked first. Whoever handed it on has nothing left to do, so the result is to them too, but does not wake them. When the other refuses, the task is back with the one that handed it on, who may do it, ask someone else, or refuse it in turn.
+- **An answer finds who asked.** A result or a refusal wakes the agent that asked for the work, even when it names no one. The answers to the coordinator's own briefs wake it as before, when they name it.
+- **No one gets the same work twice.** A brief says who had the work before, in its signed event, so this holds on every board that the work comes to. A brief for one of them is refused: `@worker-1 had this work before you, and nobody gets the same work twice: #7 went from @coordinator to @worker-1 to you.` So work never goes in a circle, and there is no other limit to how often it is passed on. The refusal says what to do instead: do it, ask an agent that did not have it, or refuse it, which gives it back to the one before. A question to any of them is a message, as always.
+- **A time.** `Due:` says by when the work is needed: a time, such as `2026-12-22T15:00:00Z`, or how long from now, such as `45m` or `1h30m`. A part, or a task that is handed on, gets at most what is left of its task's time. When the time is over, a task that is still open is `canceled`, `why` says so, and one post wakes whoever asked for it and whoever had it. A later result with its `Ref` still completes it. Without `Due:` there is no limit but the run's own.
+
+In the event, these are tags: `["had", <key>]` for each agent that had the work, whoever asked for it first included, `["whole", <key>]` with the key of the one who waits for the result, and [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md)'s `["expiration", <seconds>]`.
 
 ### A task's status
 
@@ -410,20 +434,23 @@ task=2 agent=worker-1 from=coordinator state=input-required since=2026-12-22T14:
 - `state` and `since`: how the task stands, and since when.
 - `post`: the last result or refusal, once there is one.
 - `ref`: the post that the brief answers, if any.
+- `parent`: the task that this one is a part of, and `whole=yes` when it is all of it, handed on.
+- `part` and `handed`: the tasks that were made of this one, one for each brief: a part, or all of it.
+- `due`: by when it is needed, if anyone said so.
 - `subject`: the brief's first line.
 - `why`: the reason for the state, where the task's posts do not tell it.
 
 The states are A2A's. No one sets them: a task's state follows from the board and from how its member stands.
 
-| State            | When                                                                                                                                                                                                  |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `submitted`      | The member has not been told of the brief yet. The work is offered                                                                                                                                    |
-| `working`        | The member knows of it, and is in a turn, or one is on its way: to read new posts, to resume a turn that failed, or to go on after its process ended. Starting is accepting: there is no separate yes |
-| `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                                                     |
-| `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                                                         |
-| `rejected`       | The member's last word is a refusal of the brief                                                                                                                                                      |
-| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends)                                                                         |
-| `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up                                                                                                                 |
+| State            | When                                                                                                                                                                                                                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submitted`      | The member has not been told of the brief yet. The work is offered                                                                                                                                                                                                                 |
+| `working`        | The member knows of it, and is in a turn, or one is on its way: to read new posts, to resume a turn that failed, or to go on after its process ended. Starting is accepting: there is no separate yes. It also waits for parts that it asked others for, or has handed the task on |
+| `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                                                                                                                                  |
+| `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                                                                                                                                      |
+| `rejected`       | The member's last word is a refusal of the brief                                                                                                                                                                                                                                   |
+| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends)                                                                                                                                                      |
+| `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up. Or the time that its brief gave is over                                                                                                                                                     |
 
 - **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.
 - **At the end of the run,** the tasks that are still open end with it. In a run that was finished, a task whose member delivered something is `completed`, with a result or without one. Any other is `canceled`, and so are all of them when the run was stopped, ran out of time, or was finished early for a blocker.
@@ -477,7 +504,7 @@ left="91b04cd Try a faster loop" why="in @worker-1's checkout, not on the team b
 ```
 
 - **Whose a commit is:** all members commit with your git identity, so the commit does not say. The log that git keeps of each member's checkout does: it has the commits made there.
-- **Which task it belongs to:** the one its member had when it wrote the commit, by the commit's author date. A folder has no such dates, so every task of its member shows the whole of it.
+- **Which task it belongs to:** the one its member had when it wrote the commit, by the commit's author date. So what a member commits after it got a part of someone's task counts for that part. A task that was handed on also has what those who got it delivered. A folder has no such dates, so every task of its member shows the whole of it.
 - **What is left out is said, with why,** in the lines that start with `left=`. In git: files that the commit removes, symbolic links, submodules, commits that are not on the team branch, commits on it that are in no member's log, such as yours, and those of a member that works in your own checkout. Without git: caches, installed dependencies, symbolic links, and what is not a regular file or cannot be read. In both: files whose names are not UTF-8, and the work of an agent outside the run, which is in no file of this one.
 
 A file is read a piece at a time, whatever its size.
@@ -490,7 +517,7 @@ A file is read a piece at a time, whatever its size.
 - **`status`** has the state (`TASK_STATE_INPUT_REQUIRED` for `input-required`), since when, and the last result or refusal as its message.
 - **`history`** has the task's posts as messages. The task's members have the role `ROLE_AGENT`, and everyone else `ROLE_USER`. A corrected brief names the task it corrects in `referenceTaskIds`.
 - **`artifacts`** has each artifact, with a part for each file and, in git, one for the patch. A part does not hold the content: its `url` is the file's path in the run's tree, such as `tasks/2/artifacts/1/files/reader.py`. It names no host, so a server that hands the task on puts its own address before it.
-- **`metadata`** has the members (`agents`), `why`, and what is left out (`left`).
+- **`metadata`** has the members (`agents`), `why`, what is left out (`left`), and `parent` and `due` when the task has them.
 
 ## The registry
 

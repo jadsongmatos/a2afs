@@ -20,6 +20,11 @@
 // posts, and how the member stands, decide a task's state (stateOf). A brief for an agent outside the
 // run (outside.ts) is a task here too, and one more on that agent's own board: here, its posts decide.
 //
+// An agent that has a task may ask others for work of its own, with a brief whose Ref leads to that
+// task (work.ts): a task that is a part of it, or, handed on, the whole of it. Both say so in status.
+// An agent that waits for a part is working all the same. Whoever has the whole now does the task for
+// the one that had it, so its result is the result of both.
+//
 // Waits are a Hoare monitor's (Condition in ../ninep/tree.ts): the post, the board read or the
 // controller's event that changes a state hands the new one to the reads that wait for it, before
 // its own answer, and they do not look again.
@@ -28,9 +33,10 @@ import { ndbText } from "../card.ts";
 import { entryToA2a } from "../message.ts";
 import { formatEntry, type Pair } from "../ndb.ts";
 import { Condition, dir, type Node, textFile } from "../ninep/tree.ts";
-import type { BoardEntry, MemberId } from "../types.ts";
+import { type BoardEntry, type MemberId, USER } from "../types.ts";
 import { artifactsDir, type Delivery, deliveryToA2a, laterFile, readFile, slice } from "./artifacts.ts";
-import type { LocalBoard } from "./store.ts";
+import type { BoardWork, Held, LocalBoard } from "./store.ts";
+import { workOf } from "./work.ts";
 
 /** How a member stands now, as far as its tasks go. */
 export interface Standing {
@@ -79,7 +85,8 @@ interface State {
 
 /** A member's part in a task. */
 interface Part {
-	id: MemberId;
+	/** Its name here: "" for one outside the run while this host knows none for it (partsOf). */
+	readonly id: MemberId;
 	/** It is an agent outside the run: how it stands is its own run's to know, and what it posts is all that this one has. */
 	outside: boolean;
 	/**
@@ -98,6 +105,14 @@ interface TaskRecord extends State {
 	brief: BoardEntry;
 	/** The members it is for: one, unless the brief's To names more. */
 	parts: Part[];
+	/** The task that its author has it from: this one is a part of that, or with `whole` all of it. */
+	parent?: TaskRecord;
+	whole: boolean;
+	/** The tasks that its own agents made of it, the same way. */
+	children: TaskRecord[];
+	/** By when it is needed, in ms, and that this time is over. */
+	due?: number;
+	late: boolean;
 	posts: BoardEntry[];
 	since: number;
 	log: Log;
@@ -152,12 +167,32 @@ function together(parts: Part[]): State {
 	return { state: end ?? "completed", why };
 }
 
-/** The last result or refusal of any of its members. */
+const isOpen = (t: TaskRecord) => !isTerminal(together(t.parts).state);
+const who = (p: Part) => (p.id ? `@${p.id}` : "an agent elsewhere");
+/** Who has a task, as others say it: its agents and its number. */
+const whoHas = (t: TaskRecord) => `${t.parts.map(who).join(" and ")} (task ${t.n})`;
+
+/** The task that `p` made of all of `t` when it handed it on, if it did: the last one. */
+const handedOn = (t: TaskRecord, p: Part): TaskRecord | undefined =>
+	t.children.filter((c) => c.whole && c.brief.from === p.id).at(-1);
+
+/** Whether another has the whole of `p`'s task now: it is at work on it, or still to start. */
+const isElsewhere = (t: TaskRecord, p: Part): boolean => {
+	const other = handedOn(t, p);
+	return other !== undefined && isOpen(other);
+};
+
+/** The last result or refusal of any of its members, or the result of those it was handed on to. */
 const lastWord = (t: TaskRecord): BoardEntry | undefined =>
-	t.parts
-		.flatMap((p) => p.word ?? [])
+	[
+		...t.parts.flatMap((p) => p.word ?? []),
+		...t.children.filter((c) => c.whole && together(c.parts).state === "completed").flatMap((c) => lastWord(c) ?? []),
+	]
 		.sort((a, b) => a.seq - b.seq)
 		.at(-1);
+
+/** A task, and those it was handed on from: what is about it is about them too. */
+const lineage = (t: TaskRecord): TaskRecord[] => [t, ...(t.whole && t.parent ? lineage(t.parent) : [])];
 
 /** The first line of a brief, short enough for a list: what mail calls the subject. */
 function subject(e: BoardEntry): string {
@@ -171,8 +206,12 @@ function statusOf(t: TaskRecord): string {
 	return formatEntry([
 		[
 			p("task", String(t.n)),
-			...t.parts.map((x) => p("agent", x.id)),
+			...t.parts.filter((x) => x.id).map((x) => p("agent", x.id)),
 			p("from", t.brief.from),
+			...(t.parent ? [p("parent", String(t.parent.n))] : []),
+			...(t.whole ? [p("whole", "yes")] : []),
+			...t.children.map((c) => p(c.whole ? "handed" : "part", String(c.n))),
+			...(t.due === undefined ? [] : [p("due", new Date(t.due).toISOString())]),
 			p("state", t.state),
 			p("since", new Date(t.since).toISOString()),
 			...(last ? [p("post", String(last.seq))] : []),
@@ -203,29 +242,43 @@ export function taskFiles(
 	let closing = false;
 	let ended = false;
 	let ending: Promise<void> | undefined;
+	/** Rings when the time of the next task to run out of it is over. */
+	let alarm: NodeJS.Timeout | undefined;
 
 	/**
 	 * The agents a brief is for, members or not: those its author named in To, whom its signature covers
 	 * (its `p` tags). The board adds to `to` whoever the text mentions, who is not asked for the work.
 	 * Only when To names no agent is it for the first one mentioned. The user, whom a post may be for
-	 * too, is no agent, and takes no task.
+	 * too, is no agent, and takes no task. A brief that hands on a task elsewhere (`parent`) also comes
+	 * here when who asked for that is here: its agent may be one that this host knows only by its key.
 	 */
-	function partsOf(e: BoardEntry): Part[] {
+	function partsOf(e: BoardEntry, parent: TaskRecord | undefined): Part[] {
 		const own = new Map(keys());
-		const named = new Set((e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" ? key : [])));
+		const named = new Set((e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" && key ? key : [])));
+		named.delete(own.get(USER) ?? "");
 		const agents = e.to.flatMap((id) => {
 			const outside = !src.standing(id);
 			const key = outside ? src.outside?.keyOf(id) : own.get(id);
 			if (outside && !key) return [];
-			return { part: { id, outside, told: false, now: { state: "submitted" as const } }, asked: named.has(key) };
+			return { part: { id, outside, told: false, now: { state: "submitted" as const } }, asked: named.has(key ?? "") };
 		});
 		const asked = agents.filter((a) => a.asked);
+		if (named.size && !asked.length)
+			return [...(e.whole && parent ? named : [])].map((key) => ({
+				get id() {
+					return board.outside?.nameOf(key) ?? "";
+				},
+				outside: true,
+				told: false,
+				now: { state: "submitted" },
+			}));
 		return (asked.length ? asked : agents.slice(0, 1)).map((a) => a.part);
 	}
 
 	/**
 	 * The tasks `id` knows it has, oldest first. A member's first is in its prompt; it is told of the
-	 * others by a wake or a read. One outside the run knows of each brief that reached it.
+	 * others by a wake or a read, as the coordinator is of all of its own. One outside the run knows of
+	 * each brief that reached it.
 	 */
 	function known(id: string): TaskRecord[] {
 		const told = src.standing(id)?.told ?? 0;
@@ -233,12 +286,25 @@ export function taskFiles(
 			.filter((t) => partOf(t, id))
 			.filter((t, i) => {
 				const p = partOf(t, id)!;
-				return p.outside ? !src.outside?.missedBy(t.n, id) : i === 0 || p.told || t.n <= told;
+				if (p.outside) return !src.outside?.missedBy(t.n, id);
+				return (i === 0 && id !== "coordinator") || p.told || t.n <= told;
 			});
 	}
 
+	/** Those of them that it still has to answer: not those that are with another, or whose time is over. */
+	const left = (id: string): TaskRecord[] =>
+		known(id).filter((t) => {
+			const p = partOf(t, id)!;
+			return !p.word && !t.late && !isElsewhere(t, p) && !isDone(t, p);
+		});
+	/** Whether the one that `p` handed the task on to has done it. */
+	const isDone = (t: TaskRecord, p: Part): boolean => {
+		const other = handedOn(t, p);
+		return other !== undefined && together(other.parts).state === "completed";
+	};
+
 	/** The task of `id`'s that a post's Ref leads to, up the chain of Refs. */
-	function referred(e: BoardEntry, id: string): TaskRecord | undefined {
+	function referred(e: Pick<BoardEntry, "ref">, id: string): TaskRecord | undefined {
 		const seen = new Set<number>();
 		let ref = e.ref;
 		while (ref && !seen.has(ref)) {
@@ -251,16 +317,107 @@ export function taskFiles(
 	}
 
 	/**
-	 * What a member's result answers: the task its Ref leads to. Members often leave the Ref out, and
-	 * a result then stands for all that its author knows it was asked and has not answered. With
-	 * nothing left to answer, it is a further result of the last one.
+	 * Who asked for the work of a task, and waits for its result: its brief's author, or, once it is
+	 * handed on, whoever asked for it first; and those who handed it on, who have nothing left to do.
+	 * When that began on another board, whoever asked first is not one of the run's own.
+	 */
+	function askers(t: TaskRecord): { first?: string; between: string[] } {
+		if (!t.whole) return { first: t.brief.from, between: [] };
+		const all = lineage(t);
+		const top = all.at(-1)!;
+		const key = workOf(t.brief.nostr?.tags ?? []).asker;
+		const first = top.whole ? key && board.outside?.nameOf(key) : top.brief.from;
+		return { ...(first ? { first } : {}), between: all.flatMap((x) => (x.whole ? x.brief.from : [])) };
+	}
+
+	/**
+	 * What each result answers, by its post. It is worked out before the post is made, to tell those who
+	 * wait for it, and holds from then on.
+	 */
+	const answers = new WeakMap<BoardEntry, TaskRecord[]>();
+
+	/**
+	 * What a member's result answers: the task its Ref leads to. Members often leave the Ref out. A
+	 * result then stands for all that its author still has to answer: to those it names, if they asked it
+	 * for something; else to the coordinator; else to anyone. With nothing left to answer, it is a
+	 * further result of the last one. A member's does not answer a task that another has now: that one
+	 * will. The coordinator ends the run with a result, which is its summary: one of its own answers a
+	 * task only by its Ref.
 	 */
 	function answered(e: BoardEntry): TaskRecord[] {
-		const t = referred(e, e.from);
-		if (t) return [t];
-		const mine = known(e.from);
-		const open = mine.filter((x) => !partOf(x, e.from)!.word);
-		return open.length ? open : mine.slice(-1);
+		const had = answers.get(e);
+		if (had) return had;
+		const mine = left(e.from);
+		const askedBy = (is: (id: string) => boolean) =>
+			mine.filter((x) => [askers(x).first ?? "", ...askers(x).between].some(is));
+		const one = referred(e, e.from);
+		const some = one
+			? [one]
+			: e.from === "coordinator"
+				? []
+				: ([askedBy((id) => e.to.includes(id)), askedBy((id) => id === "coordinator"), mine].find((x) => x.length) ??
+					known(e.from).slice(-1));
+		const got = some.filter((t) => {
+			const p = partOf(t, e.from)!;
+			return p.outside || !isElsewhere(t, p);
+		});
+		answers.set(e, got);
+		return got;
+	}
+
+	/** Whom a post about work concerns, whether it names them or not (BoardWork in store.ts). */
+	function concerns(e: BoardEntry): { waiting: string[]; told: string[] } {
+		const waiting = new Set<string>();
+		const told = new Set<string>();
+		if (e.kind === "result")
+			for (const t of answered(e)) {
+				const { first, between } = askers(t);
+				for (const id of between) told.add(id);
+				// The coordinator reads the answers to its own briefs when they name it, or it is woken: a
+				// verifier's result that does not name it is no sign-off.
+				if (first && (first !== "coordinator" || t.parent || t.whole)) waiting.add(first);
+			}
+		// Whoever asked for a task hears who has it now, or that it is back with the one that had it.
+		const from = e.kind === "brief" && e.whole ? referred(e, e.from) : undefined;
+		const back = e.kind === "reject" ? tasks.find((t) => t.n === e.ref && t.whole)?.parent : undefined;
+		for (const t of [from ?? [], back ?? []].flat()) {
+			const { first, between } = askers(t);
+			for (const id of [...between, ...(first ? [first] : [])]) told.add(id);
+		}
+		return { waiting: [...waiting], told: [...told].filter((id) => !waiting.has(id)) };
+	}
+
+	/**
+	 * The task of `id`'s that a post leads to, for a brief about it (Held in store.ts). Without a post, it
+	 * is the one task that `id` has to answer; with more than one, whoever asks must say which.
+	 */
+	function held(id: string, ref?: number): Held | undefined {
+		const mine = ref ? [] : left(id);
+		if (mine.length > 1)
+			throw new Error(
+				`you have ${mine.length} open tasks, ${mine.map((t) => `#${t.n}`).join(" and ")}: set ref to the number of the one that this is about`,
+			);
+		const t = ref ? referred({ ref }, id) : mine[0];
+		const p = t && partOf(t, id);
+		if (!t || !p) return undefined;
+		const { had = [], asker } = workOf(t.brief.nostr?.tags ?? []);
+		const from = t.brief.nostr?.pubkey;
+		const gone =
+			p.word?.kind === "result"
+				? `you answered it in #${p.word.seq}`
+				: isElsewhere(t, p)
+					? `${whoHas(handedOn(t, p)!)} has it now`
+					: isDone(t, p)
+						? `${whoHas(handedOn(t, p)!)} has done it`
+						: undefined;
+		return {
+			n: t.n,
+			text: t.brief.text,
+			had: [...had, ...(from ? [from] : [])],
+			...((asker ?? from) ? { asker: asker ?? from! } : {}),
+			...(t.due === undefined ? {} : { due: t.due }),
+			...(gone ? { gone } : {}),
+		};
 	}
 
 	function say(t: TaskRecord, line: string): void {
@@ -277,9 +434,10 @@ export function taskFiles(
 	/** File a post that is not a brief: with its author's task, and with those of the members it is for. */
 	function file(e: BoardEntry): void {
 		const about = (id: string) => referred(e, id) ?? known(id).at(-1) ?? [];
-		const mine = e.kind === "result" ? answered(e) : [about(e.from)].flat();
-		for (const t of new Set([...mine, ...e.to.flatMap(about)])) keep(t, e);
-		for (const t of mine) {
+		const answer = e.kind === "result" ? answered(e) : [];
+		const mine = answer.length ? answer : [about(e.from)].flat();
+		for (const t of new Set([...mine, ...mine.flatMap(lineage), ...e.to.flatMap(about)])) keep(t, e);
+		for (const t of e.kind === "result" ? answer : mine) {
 			const p = partOf(t, e.from)!;
 			if (p.outside) p.told = true;
 			if (e.kind === "result" || (e.kind === "reject" && e.ref === t.n)) p.word = e;
@@ -288,8 +446,17 @@ export function taskFiles(
 
 	/** Where an agent's part in a task stands: the first of these that holds. */
 	function stateOf(t: TaskRecord, p: Part, s: Standing | undefined): State {
-		if (p.word) return { state: p.word.kind === "reject" ? "rejected" : "completed" };
+		const other = handedOn(t, p);
+		if (p.word && !(other && other.n > p.word.seq))
+			return { state: p.word.kind === "reject" ? "rejected" : "completed" };
+		if (isDone(t, p)) return { state: "completed" };
 		if (closing) return p.now;
+		if (t.late)
+			return {
+				state: "canceled",
+				why: `it was needed by ${new Date(t.due!).toISOString()}, and no result came by then`,
+			};
+		if (isElsewhere(t, p)) return { state: "working", why: `${who(p)} handed it on to ${whoHas(other!)}` };
 		if (p.outside) {
 			const missed = src.outside?.missedBy(t.n, p.id);
 			if (missed) return { state: "failed", why: `the brief did not reach @${p.id}: ${missed}` };
@@ -300,6 +467,8 @@ export function taskFiles(
 			return { state: "failed", why: `@${p.id}'s ${s.activity}: a post that names it gives it one more try` };
 		if (!s || !p.told) return { state: "submitted" };
 		if (s.busy) return { state: "working" };
+		const waits = t.children.filter((c) => c.brief.from === p.id && !c.whole && isOpen(c));
+		if (waits.length) return { state: "working", why: `@${p.id} waits for ${waits.map(whoHas).join(", ")}` };
 		return {
 			state: "input-required",
 			why: `@${p.id}'s turn ended with no result and no refusal (${s.activity}): a post that names it wakes it`,
@@ -326,27 +495,68 @@ export function taskFiles(
 			if (!asked.has(id)) asked.set(id, src.standing(id));
 			return asked.get(id);
 		};
-		for (const t of tasks) {
+		// A task depends on those its agents made of it, which are younger: the youngest first.
+		for (const t of [...tasks].reverse())
 			for (const p of t.parts) {
 				const s = p.outside ? undefined : standing(p.id);
 				p.told ||= s !== undefined && s.told >= t.n;
 				p.now = stateOf(t, p, s);
 			}
+		for (const t of tasks) {
 			settle(t, at);
 			t.log.hand();
 		}
 		all.hand();
 	}
 
+	/** Set the alarm for the next task whose time will be over. */
+	function setAlarm(): void {
+		clearTimeout(alarm);
+		const next = Math.min(...tasks.map((t) => (t.late ? undefined : t.due) ?? Number.POSITIVE_INFINITY));
+		if (closing || ended || !Number.isFinite(next)) return;
+		// A timer holds at most 2^31 - 1 ms: for a later time, it is set again when it rings.
+		alarm = setTimeout(timeUp, Math.min(Math.max(1, next - src.now()), 2 ** 31 - 1));
+		alarm.unref();
+	}
+
+	/**
+	 * The time of one or more tasks is over. Those still open are canceled, and one post tells who asked
+	 * for them and who had them. That post itself changes the states (onPost), once it has woken those it
+	 * is for: else the task of the one that asked would look, for a moment, as if that one stood still.
+	 */
+	function timeUp(): void {
+		const now = src.now();
+		const over = tasks.filter((t) => !t.late && t.due !== undefined && t.due <= now);
+		const open = over.filter((t) => !isTerminal(t.state));
+		for (const t of over) t.late = true;
+		setAlarm();
+		if (!open.length) return;
+		const here = (id: string) => id === USER || board.roster.includes(id);
+		const said = open.map((t) => `#${t.n}, which @${t.brief.from} asked of ${t.parts.map(who).join(" and ")}`);
+		board.postSync("system", {
+			kind: "system",
+			to: [...new Set(open.flatMap((t) => [t.brief.from, ...t.parts.map((p) => p.id)]))].filter(here),
+			ref: open[0]!.n,
+			mentionsOnly: true,
+			text: `Time is up, with no result, for ${said.join(", and for ")}. ${open.length > 1 ? "They are" : "It is"} canceled: whoever was doing it can stop, and whoever asked for it does without it, or asks again with more time.`,
+		});
+	}
+
 	function onPost(e: BoardEntry): void {
 		if (ended) return;
 		// A brief for no one asks no one: it is a post like the others.
-		const parts = e.kind === "brief" ? partsOf(e) : [];
+		const parent = e.kind === "brief" ? referred(e, e.from) : undefined;
+		const parts = e.kind === "brief" ? partsOf(e, parent) : [];
 		if (parts.length) {
 			const t: TaskRecord = {
 				n: e.seq,
 				brief: e,
 				parts,
+				...(parent ? { parent } : {}),
+				whole: e.whole === true,
+				children: [],
+				...(e.due === undefined ? {} : { due: e.due }),
+				late: false,
 				posts: [],
 				state: "submitted",
 				since: e.ts,
@@ -355,7 +565,14 @@ export function taskFiles(
 			};
 			tasks.push(t);
 			keep(t, e);
+			if (parent) {
+				parent.children.push(t);
+				keep(parent, e);
+				const p = partOf(parent, e.from)!;
+				if (p.outside) p.told = true;
+			}
 			say(t, "state submitted");
+			if (t.due !== undefined) setAlarm();
 		} else if (e.kind !== "system" && e.kind !== "alert") file(e);
 		check(e.ts);
 	}
@@ -369,11 +586,34 @@ export function taskFiles(
 		const i = mine.indexOf(t);
 		return { id, from: i > 0 ? t.brief.ts : 0, until: mine[i + 1]?.brief.ts ?? Number.POSITIVE_INFINITY };
 	}
-	async function deliveryOf(t: TaskRecord): Promise<Delivery> {
-		const got = await src.delivered(t.parts.filter((p) => !p.outside).map((p) => share(t, p.id)));
-		const far = t.parts.filter((p) => p.outside);
+	/**
+	 * The members that wait for work that `id` was asked for, as a sentence to add to a notice that it
+	 * does not go on. The coordinator, who is told of its members, is not among them.
+	 */
+	function waitingFor(id: string): string {
+		const open = tasks.filter((t) => {
+			const p = partOf(t, id);
+			const { from } = t.brief;
+			return p && !isTerminal(p.now.state) && !handedOn(t, p) && from !== "coordinator" && board.roster.includes(from);
+		});
+		const said = [...new Set(open.map((t) => t.brief.from))].map((from) => {
+			const its = open.filter((t) => t.brief.from === from).map((t) => `#${t.n}`);
+			return `@${from} waits for its result of ${its.join(" and ")}`;
+		});
+		return said.length ? ` ${said.join(", ")}: go on without it, or ask another agent.` : "";
+	}
+
+	/** The agents of a task and, once it was handed on, those who had it then. */
+	const doers = (t: TaskRecord): { t: TaskRecord; p: Part }[] => [
+		...t.parts.map((p) => ({ t, p })),
+		...t.children.filter((c) => c.whole).flatMap(doers),
+	];
+	async function deliveryOf(task: TaskRecord): Promise<Delivery> {
+		const all = doers(task);
+		const got = await src.delivered(all.filter(({ p }) => !p.outside).map(({ t, p }) => share(t, p.id)));
+		const far = all.filter(({ p }) => p.outside);
 		const why = "it works outside this run, whose files do not have it";
-		return { ...got, left: [...far.map((p) => ({ what: `@${p.id}'s work`, why })), ...got.left] };
+		return { ...got, left: [...far.map(({ p }) => ({ what: `${who(p)}'s work`, why })), ...got.left] };
 	}
 
 	/**
@@ -391,11 +631,15 @@ export function taskFiles(
 				const got = await src.delivered([share(t, p.id)]).catch(() => undefined);
 				if (got?.artifacts.length) done.add(p);
 			}
-		for (const { p } of open)
-			if (!p.word)
+		// The youngest first: one that was handed on ends as the task it became.
+		for (const { t, p } of open.reverse()) {
+			if (p.word) continue;
+			if (isDone(t, p)) p.now = together(handedOn(t, p)!.parts);
+			else
 				p.now = done.has(p)
-					? { state: "completed", why: `the run was finished with @${p.id}'s work in it` }
-					: { state: "canceled", why: `the run ended with no result from @${p.id}` };
+					? { state: "completed", why: `the run was finished with ${who(p)}'s work in it` }
+					: { state: "canceled", why: `the run ended with no result from ${who(p)}` };
+		}
 		ended = true;
 		const at = src.now();
 		for (const t of tasks) {
@@ -412,7 +656,7 @@ export function taskFiles(
 		const earlier = e === t.brief && e.ref ? holding.get(e.ref)?.[0] : undefined;
 		return {
 			...entryToA2a(e, src.run),
-			role: partOf(t, e.from) ? "ROLE_AGENT" : "ROLE_USER",
+			role: doers(t).some(({ p }) => p.id === e.from) ? "ROLE_AGENT" : "ROLE_USER",
 			taskId: idOf(t),
 			...(earlier ? { referenceTaskIds: [idOf(earlier)] } : {}),
 		};
@@ -432,7 +676,9 @@ export function taskFiles(
 			artifacts: deliveryToA2a(got, `tasks/${t.n}/artifacts`),
 			history: t.posts.map((e) => message(t, e)),
 			metadata: {
-				agents: t.parts.map((p) => p.id),
+				agents: t.parts.flatMap((p) => p.id || []),
+				...(t.parent ? { parent: idOf(t.parent) } : {}),
+				...(t.due === undefined ? {} : { due: new Date(t.due).toISOString() }),
 				...(t.why ? { why: t.why } : {}),
 				...(got.left.length ? { left: got.left } : {}),
 			},
@@ -492,17 +738,23 @@ export function taskFiles(
 	};
 
 	for (const e of board.entries) onPost(e);
+	const close = () => {
+		closing = true;
+		clearTimeout(alarm);
+	};
 	return {
 		node,
 		onPost,
 		check,
+		held,
+		waitingFor,
+		/** What the board asks of the tasks. */
+		work: { held, concerns } satisfies BoardWork,
 		/** The run is being shut down: from here on only a result or a refusal changes a task, until end(). */
-		closing(): void {
-			closing = true;
-		},
+		closing: close,
 		/** The run is over: `finished`, or stopped, or finished early for a blocker. */
 		end(finished: boolean): Promise<void> {
-			closing = true;
+			close();
 			ending ??= endAll(finished);
 			return ending;
 		},

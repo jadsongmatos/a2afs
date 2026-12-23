@@ -496,6 +496,16 @@ describe("SWARM.md: starting and finishing reliably", () => {
 		expect(() => gap.checkRules("worker-1", "sign-off")).toThrow(/^Post not sent: wait 10s; /);
 	});
 
+	it("tells every member when to ask for a part of its task or hand it on, in one short rule", () => {
+		for (const p of both()) {
+			const rule = p.sections.team!.split("\n").find((l) => l.includes("kind brief"))!;
+			expect(rule).toMatch(/^- A task you can do well alone needs no one else\. /);
+			// By the names that the tools have (src/asking.ts, src/member.ts).
+			expect(rule).toMatch(/post_message with kind brief and ref .*`whole`.*whois with a skill/);
+			expect(rule.length).toBeLessThan(330);
+		}
+	});
+
 	it("members read the board once more before swarm_wait", () => {
 		for (const p of both())
 			expect(p.sections.board).toMatch(

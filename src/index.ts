@@ -18,6 +18,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import type { Acceptance, ComputerAsk } from "./controller/introductions.ts";
@@ -188,6 +189,8 @@ export interface LiveSwarm extends SwarmSource {
 		kind?: "message" | "result" | "reject" | "brief";
 		ref?: number;
 		introduces?: string;
+		whole?: boolean;
+		due?: number;
 	}): BoardEntry;
 	/** A post with the signed card of the agent that it introduces, if it does, which that agent's own run gives. */
 	withCard?<T extends { introduces?: string }>(draft: T): Promise<T>;
@@ -213,8 +216,9 @@ export interface LiveSwarm extends SwarmSource {
 	recordCoordinatorUsage(delta: Usage): void;
 	/** What the author of a post is to know about it: that it waits in someone's mailbox. */
 	noteOn?(seq: number): string | undefined;
-	/** The coordinator's whois: who a name on the board is, from the run and its contacts. */
+	/** The coordinator's whois: who a name on the board is, from the run and its contacts, and who has a skill. */
 	whois?(name: string): string;
+	whoCan?(skill: string): string;
 	/** The coordinator's SWARM.md prompt (team and board). Its soul comes in a section of its own. */
 	coordinatorPrompt?(): string;
 	/** SWARM.md's `wake: coordinator` (the finish rule and the next action), sent with its board posts. */
@@ -319,7 +323,7 @@ export const defaultFactory: SwarmFactory = (opts) => {
 		read: (since: number | undefined, limit?: number) =>
 			c.board.readSync(since ?? c.board.cursors.get("coordinator") ?? 0, "coordinator", limit),
 		postAsUser: (text: string, to?: string[]) =>
-			c.board.postSync("user", { text, ...(to ? { to, toOnly: true } : {}) }),
+			c.board.postSync("user", to ? { text, to, toOnly: true } : userDraft(text)),
 	});
 };
 
@@ -1105,6 +1109,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				),
 				ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
 				introduces: Type.Optional(Type.String({ description: INTRODUCES })),
+				...ASK_FIELDS,
 			}),
 			executionMode: "sequential",
 			async execute(_id, params) {
@@ -1112,7 +1117,15 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				let said: string;
 				let failed: string | undefined;
 				try {
-					const entry = swarm.post(params.introduces && swarm.withCard ? await swarm.withCard(params) : params);
+					const { text, to, ref, introduces } = params;
+					const draft = {
+						text,
+						...(to ? { to } : {}),
+						...(ref ? { ref } : {}),
+						...(introduces ? { introduces } : {}),
+						...asked(params),
+					};
+					const entry = swarm.post(introduces && swarm.withCard ? await swarm.withCard(draft) : draft);
 					const note = swarm.noteOn?.(entry.seq);
 					said = note ? `${postedText(entry)}\n\n${note}` : postedText(entry);
 				} catch (err) {
@@ -1167,9 +1180,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			promptSnippet: WHOIS.snippet,
 			promptGuidelines: [...WHOIS.guidelines],
 			defaultActive: false,
-			parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
+			parameters: Type.Object({
+				name: Type.Optional(Type.String({ description: WHOIS.name })),
+				skill: Type.Optional(Type.String({ description: WHOIS.skill })),
+			}),
 			async execute(_id, params) {
 				const swarm = needLive();
+				if (params.skill && swarm.whoCan) return { content: text(swarm.whoCan(params.skill)), details: {} };
+				if (!params.name?.trim()) throw new Error(WHOIS.neither);
 				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
 				return { content: text(swarm.whois(params.name)), details: {} };
 			},
@@ -1318,7 +1336,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (!action || action.type === "close") return;
 			const swarm = running();
 			if (action.type === "post") {
-				const msg = await ctx.ui.input("Post to the board as you", "@worker-1 …");
+				const msg = await ctx.ui.input("Post to the board as you", "@worker-1 …, or brief: @worker-1 … for work");
 				if (!msg?.trim()) return;
 				if (swarm) {
 					const { seq } = swarm.postAsUser(msg);

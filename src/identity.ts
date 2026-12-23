@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { type Work, workTags } from "./board/work.ts";
 import { homeOf, KEY_FILE, PUBKEY_FILE } from "./home.ts";
 import type { BoardEntry, PostKind } from "./types.ts";
 
@@ -180,10 +181,10 @@ export function postTags(recipients: readonly string[], ref?: string, card?: str
 /**
  * The event a post is, before it is signed: what its author signs, and what the board rebuilds to
  * check it. `to` is the recipients the author named (To), each once, by key (`keyOf`); `idOf` gives
- * the event id of the post it refs, if that post is signed.
+ * the event id of the post it refs, if that post is signed. A brief also says what board/work.ts has.
  */
 export function postTemplate(
-	post: { kind: PostKind; text: string; to: readonly string[]; ref?: number; card?: string; created_at: number },
+	post: { kind: PostKind; text: string; to: readonly string[]; ref?: number; card?: string; created_at: number } & Work,
 	keyOf: (id: string) => string | undefined,
 	idOf: (seq: number) => string | undefined,
 ): EventTemplate {
@@ -196,7 +197,7 @@ export function postTemplate(
 	return {
 		kind: POST_KINDS[post.kind],
 		created_at: post.created_at,
-		tags: postTags(keys, post.ref ? idOf(post.ref) : undefined, post.card),
+		tags: [...postTags(keys, post.ref ? idOf(post.ref) : undefined, post.card), ...workTags(post)],
 		content: post.text,
 	};
 }

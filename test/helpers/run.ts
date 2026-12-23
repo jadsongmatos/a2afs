@@ -15,6 +15,7 @@ import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
 import { cardContent, signCard, thisComputer, withCard } from "../../src/introduction.ts";
 import { mailboxes } from "../../src/mail/maildir.ts";
+import { parseNdb } from "../../src/ndb.ts";
 import { Client } from "../../src/ninep/client.ts";
 import { NONE, Server } from "../../src/ninep/server.ts";
 import type { BoardRules } from "../../src/policy.ts";
@@ -156,6 +157,15 @@ export async function startRun(
 		},
 		outside,
 		take: (letter) => outside.take(letter),
+		// Its members do no work here: they are in no turn, and deliver nothing.
+		tasks: {
+			run: "run",
+			now: Date.now,
+			standing: (id) =>
+				ids.includes(id) ? { told: board.cursors.get(id) ?? 0, busy: false, activity: "parked" } : undefined,
+			outside,
+			delivered: async () => ({ artifacts: [], left: [] }),
+		},
 	});
 	board.subscribe((e) => outside.onPost(e));
 	const server = new Server({
@@ -210,6 +220,16 @@ export async function startRun(
 			);
 			open.push(c);
 			return c;
+		},
+		/** What the status of a task on this board says, by name. */
+		async status(n: number): Promise<Record<string, string>> {
+			const c = await Client.dial(addr, { uname: NONE });
+			try {
+				const pairs = parseNdb(await c.readText(`tasks/${n}/status`))[0]!.flat();
+				return Object.fromEntries(pairs.map((p) => [p.attr, p.val]));
+			} finally {
+				c.close();
+			}
 		},
 		/** Wait for a post by `from` on this board. */
 		postBy: (from: string, text?: string): Promise<BoardEntry> =>

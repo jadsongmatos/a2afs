@@ -250,9 +250,9 @@ Feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal
 - **Esperar é ler:** `wait` dá o próximo estado, e `events`, todos. Numa pasta montada, um `grep -r` ou um `find -exec cat` para neles, como no `inbox`.
 - **Os artefatos** são os commits do membro na branch da equipe ou, sem git, os arquivos da pasta dele. O que fica de fora aparece em `artifacts/ndb`, com o motivo.
 - **Escolhas que dá para mudar:**
-  - Um `result` sem `Ref` responde a todas as tarefas abertas que o autor conhece.
+  - Um `result` sem `Ref` responde às tarefas de quem ele cita; senão, às do coordenador; senão, a todas as abertas que o autor conhece.
   - `completed` quer dizer entregue, não conferido.
-  - Os prompts não falam das tarefas: os agentes continuam trabalhando só pelo quadro.
+  - Uma regra curta nos prompts diz quando dividir ou encaminhar uma tarefa. Fora isso, os agentes trabalham pelo quadro.
 - **De um agente de fora da execução,** a tarefa mostra menos: `submitted` até ele escrever sobre ela, depois `working`, e `completed` ou `rejected` pela última palavra dele. `failed` quer dizer que o pedido não chegou. O que ele fez fica do lado dele.
 - **Limites:** as pastas somem com a execução, e não dá para cancelar uma tarefa por um arquivo.
 
@@ -489,6 +489,35 @@ Falta:
 - **Testar com duas máquinas de verdade,** e no macOS.
 - **Um membro de uma execução daqui que rode no outro computador.** É bem maior. Precisa do sim do usuário de lá para iniciar um processo, de iniciar, parar e medir esse processo de longe, da chave do membro abrindo de lá a conexão com o quadro daqui, de um checkout do git lá com o transporte dos commits, do modelo de lá e das conferências do controlador, que hoje leem a pasta de cada membro neste disco.
 
+## Dividir e encaminhar tarefas
+
+Feito em 23 de dezembro de 2026 por um subagente e revisado na sessão principal (`src/board/work.ts`, `src/asking.ts`, `src/board/tasks.ts`). Referência: [docs/files.md](docs/files.md#work-that-agents-ask-of-each-other).
+
+- **Qualquer agente pede trabalho a outro, e o usuário também:** `Kind: brief` num post, ou `brief: @worker-1 …` no `/swarm board`. Quem recebe pode recusar.
+- **Parte de uma tarefa:** enquanto está aberta, a tarefa de quem pediu fica `working`. A resposta acorda quem pediu.
+- **Tarefa inteira (`Whole: yes`):** o resultado conclui as duas e vai para quem pediu primeiro. Uma recusa a devolve.
+- **Sem voltas:** ninguém recebe duas vezes o mesmo trabalho, também entre computadores. Por isso não há limite de profundidade.
+- **Prazo opcional (`Due:`):** vencido, a tarefa vira `canceled` e os dois lados são avisados.
+- **O `whois` com `skill`** diz quem sabe fazer algo, na execução e fora dela.
+- **Se quem pediu já não está em nenhuma execução,** o resultado espera na [caixa postal](#caixa-postal) dele. Um pedido novo não vai para a caixa.
+
+Escolhas que dá para mudar:
+
+- Um brief sem `Ref` é sobre a única tarefa aberta de quem pede. Com mais de uma, ele precisa dizer qual.
+- Quem encaminhou uma tarefa é avisado do resultado, mas não acordado.
+- Os briefs do próprio coordenador não contam nos limites de posts, e as respostas a eles só o acordam quando o citam.
+- O prazo de uma parte não passa do prazo da tarefa.
+- Um resultado atrasado, com o `Ref`, ainda conclui uma tarefa `canceled`.
+- As skills são os papéis do cartão: `worker`, `verifier` e `spec`.
+
+Limites:
+
+- Se o agente a quem se pediu estaciona sem responder, quem pediu não é acordado, a não ser que haja prazo.
+- Um resultado não segue para um terceiro computador.
+- Os commits feitos depois de receber uma parte contam para ela pelo horário.
+- O resultado de um verificador numa tarefa encaminhada também chega ao coordenador e pode contar como aval.
+- Falta testar com um modelo de verdade e entre duas máquinas.
+
 ## Um agente apresenta outro
 
 Feito em 23 de dezembro de 2026 por um subagente e revisado na sessão principal (`src/introduction.ts`, `src/controller/introductions.ts`). Referência: [docs/files.md](docs/files.md#signed-cards).
@@ -518,13 +547,13 @@ Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas 
 
 - **Fase 2, caixa postal local:** feita. Cada post é gravado antes de avisar os outros, há o `inbox` e os rascunhos, e cada agente tem uma [caixa postal](#caixa-postal) que continua existindo depois da execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
 - **Fase 3, outras máquinas e A2A:** quase toda. Agentes de computadores diferentes trocam posts e tarefas, com conexões cifradas e autenticadas, e as tarefas são arquivos. Falta falar A2A por HTTP com agentes que não são o Pi (item 10).
-- **Fase 4, delegação entre agentes:** em parte. Qualquer membro pede e recusa. Não há aceite, prazo por tarefa nem subtarefas.
+- **Fase 4, delegação entre agentes:** quase toda. Qualquer membro pede, recusa, [divide e encaminha](#dividir-e-encaminhar-tarefas), com prazo opcional. Falta orçamento por tarefa.
 - **Fase 5, recuperação e confiança:** em parte. Há um [painel de todas as execuções](#painel-de-todas-as-execuções), assinaturas, retomada depois de uma falha da API, o vigia do modelo que para de responder e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 
 O que falta, em ordem:
 
 1. ~~Um membro que morre volta sozinho~~: feito em 22 de dezembro de 2026.
-2. Dividir e encaminhar tarefas, com limites de profundidade e de prazo (média).
+2. ~~Dividir e encaminhar tarefas, com limites de profundidade e de prazo~~: feito em 23 de dezembro de 2026.
 3. Reabrir uma execução depois de fechar o Pi (grande; depende da 1).
 4. ~~Um agente apresenta outro, com o cartão assinado e a confirmação do usuário~~: feito em 23 de dezembro de 2026.
 5. Revogar e trocar chaves (pequena).

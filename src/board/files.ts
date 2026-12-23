@@ -19,7 +19,8 @@
 //	                   Only the agent's own process writes it, whole, in one write
 //	agents/<id>/status what it is doing now, one ndb line
 //	agents/<id>/post   the same, for a post to that agent: the path is the address
-//	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]" and "park [reason]"
+//	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]", "park [reason]" and
+//	                   "task [seq]"
 //	new                read: a new draft of yours, its number n
 //	draft/<n>/text     your post: headers, a blank line and the text, in as many writes as it takes
 //	draft/<n>/send     read: posts the draft and answers "Seq: k" and the controller's note, or
@@ -46,7 +47,7 @@
 // the run authenticated with the user's key (USER_SOCKET): the user's shell posts there.
 import { dirname, join } from "node:path";
 import { type AgentCard, isAgentId } from "../a2a.ts";
-import { cardText, cardToNdb, ndbText } from "../card.ts";
+import { cardFromNdb, cardText, cardToNdb, ndbText } from "../card.ts";
 import type { Introduced } from "../contacts.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
 import { type Computer, cardContent, checkCard, introducedTo, signCard, withCard } from "../introduction.ts";
@@ -68,8 +69,9 @@ import {
 	textFile,
 } from "../ninep/tree.ts";
 import { type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
-import type { BoardDraft, BoardPage, LocalBoard } from "./store.ts";
+import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
 import { type TaskSource, taskFiles } from "./tasks.ts";
+import { dueBy, withTask } from "./work.ts";
 
 export type BoardRequest =
 	/**
@@ -223,6 +225,8 @@ function postRequest(text: string, agent?: MemberId): Extract<BoardRequest, { op
 	if (d.ref) draft.ref = d.ref;
 	if (d.introduces) draft.introduces = d.introduces;
 	if (d.card) draft.card = d.card;
+	if (d.whole) draft.whole = true;
+	if (d.due !== undefined) draft.due = d.due;
 	if (d.signed) draft.signed = d.signed;
 	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
 }
@@ -526,6 +530,10 @@ export function swarmFiles(src: SwarmFilesSource): {
 	changed(): void;
 	closing(): void;
 	end(finished?: boolean): Promise<void>;
+	/** The agents in agents/, with their cards: the run's own, and those outside it. */
+	agents(): { id: string; card: AgentCard }[];
+	/** Who waits for work that `id` was asked for, in words, for a notice that it does not go on; "" when no member does. */
+	waitingFor(id: MemberId): string;
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
 	contact(id: string): string | undefined;
 	/** The signed card of an agent of the run, or of one outside it that is up; empty when it has none. */
@@ -552,6 +560,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 	const postFile = (e: BoardEntry) =>
 		textFile(`/board/${e.seq}`, () => entryText(e), { mtime: () => Math.floor(e.ts / 1000) });
 	const tasks = src.tasks && taskFiles(src.board, src.tasks, () => src.keys?.() ?? [], postFile);
+	src.board.work = tasks?.work;
 	const logNode = logFile("/board/log", { bytes: () => log, change, ended: () => ended });
 	const eventsLog = logFile("/board/events", { bytes: () => events, change, ended: () => ended });
 	const { take } = src;
@@ -644,7 +653,15 @@ export function swarmFiles(src: SwarmFilesSource): {
 					reply.note,
 				);
 			}
-			throw new Error(`unknown request ${JSON.stringify(cmd)}: use read [after|- [limit]] or park [reason]`);
+			if (cmd === "task") {
+				// What the member's own process signs into a brief about its task (work.ts).
+				const [n, ...extra] = rest;
+				if (extra.length || (n !== undefined && !/^[1-9]\d{0,14}$/.test(n))) throw new Error("usage: task [seq]");
+				return heldText(tasks?.held(id, n === undefined ? undefined : Number(n)));
+			}
+			throw new Error(
+				`unknown request ${JSON.stringify(cmd)}: use read [after|- [limit]], park [reason] or task [seq]`,
+			);
 		});
 		return dir(`/agents/${id}`, () => {
 			const card = src.card(id);
@@ -790,6 +807,14 @@ export function swarmFiles(src: SwarmFilesSource): {
 			office.end();
 			await tasks?.end(finished);
 		},
+		agents: () => [
+			...agents().flatMap((v) => {
+				const card = src.card(v.id);
+				return card ? [{ id: v.id, card }] : [];
+			}),
+			...outside(),
+		],
+		waitingFor: (id) => tasks?.waitingFor(id) ?? "",
 		contact(id) {
 			const far = outside().find((a) => a.id === id);
 			if (far) return outsideText(far);
@@ -848,19 +873,37 @@ export async function signDraft(
 		: undefined;
 	const e = signer.sign(
 		postTemplate(
-			{
-				kind: d.kind ?? "message",
-				text,
-				to,
-				...(d.ref ? { ref: d.ref } : {}),
-				...(d.card ? { card: d.card } : {}),
-				created_at: Math.floor(now / 1000),
-			},
+			{ ...d, kind: d.kind ?? "message", text, to, created_at: Math.floor(now / 1000) },
 			(id) => keys.get(id),
 			() => refId,
 		),
 	);
 	return { ...d, text, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } };
+}
+
+/** A task of an agent's, as its ctl gives it: its number and what a brief about it says of the work, then its text. */
+const heldText = (t: Held | undefined): string =>
+	answer(
+		[
+			["Task", String(t?.n ?? "")],
+			["Had", t?.had.join(" ") ?? ""],
+			["Asker", t?.asker ?? ""],
+			["Due", t?.due === undefined ? "" : new Date(t.due).toISOString()],
+		],
+		t?.text,
+	);
+
+function parseHeld(text: string): Held | undefined {
+	const { headers, body } = splitMessage(text, ["task", "had", "asker", "due"]);
+	const [task, had = "", asker, due] = ["task", "had", "asker", "due"].map((h) => headers.get(h)?.trim());
+	if (!task) return undefined;
+	return {
+		n: Number(task),
+		text: body,
+		had: had.split(/\s+/).filter(Boolean),
+		...(asker ? { asker } : {}),
+		...(due ? { due: Date.parse(due) } : {}),
+	};
 }
 
 /** How a client authenticates to the run's files as `signer`: NIP-42's answer for the address it dials. */
@@ -929,7 +972,8 @@ export class BoardFiles {
 	async post(post: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
 		const draft = await withCard(post, (id) => this.signedCard(c, id));
-		const signed = this.signer ? await signDraft(c, this.signer, draft, (id) => this.keyOf(c, id)) : draft;
+		const d = draft.kind === "brief" ? await this.aboutTask(c, draft) : draft;
+		const signed = this.signer ? await signDraft(c, this.signer, d, (id) => this.keyOf(c, id)) : d;
 		const n = (await c.readText("new")).trim();
 		await c.writeFile(`draft/${n}/text`, draftText(signed));
 		const said = await c.readText(`draft/${n}/send`);
@@ -960,11 +1004,38 @@ export class BoardFiles {
 		});
 	}
 
+	/**
+	 * A brief about a task that the member has, with what it says of that work (work.ts): the board works
+	 * the same out, to check the signature. Without a ref, it is about the member's one open task.
+	 */
+	private async aboutTask(c: Client, d: Draft): Promise<Draft> {
+		const t = parseHeld(await c.ask(`agents/${this.member}/ctl`, `task${d.ref ? ` ${d.ref}` : ""}`));
+		if (!t) return d;
+		const due = dueBy(d.due, t.due);
+		return {
+			...d,
+			ref: d.ref ?? t.n,
+			text: d.whole ? withTask(cleanText(d.text).trim(), t.text) : d.text,
+			had: t.had,
+			...(t.asker ? { asker: t.asker } : {}),
+			...(due === undefined ? {} : { due }),
+		};
+	}
+
 	/** Who `name` is in the run: its contacts/<name> file, or undefined when the run has no one by that name. */
 	async contact(name: string): Promise<string | undefined> {
 		if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return undefined;
 		const c = await this.client();
 		return c.readText(`contacts/${name}`).catch(() => undefined);
+	}
+
+	/** The agents in the run's files, with their cards: the run's own, and those outside it. */
+	async agents(): Promise<{ id: string; card: AgentCard }[]> {
+		const c = await this.client();
+		const names = (await c.readdir("agents")).map((d) => d.name);
+		// One may be gone since: then it has no card, and cannot be asked.
+		const cards = names.map((id) => c.readText(`agents/${id}/card`).then((t) => cardFromNdb(parseNdb(t)[0]!)));
+		return (await Promise.allSettled(cards)).flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
 	}
 
 	/** The run's authors and their public keys, from its ndb. */

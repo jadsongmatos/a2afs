@@ -46,6 +46,7 @@ import type { Registry } from "../registry.ts";
 import { type BoardEntry, type PostKind, USER } from "../types.ts";
 import { authFor } from "./files.ts";
 import { type LocalBoard, OUTSIDE_MAX, type OutsideNames } from "./store.ts";
+import { workOf } from "./work.ts";
 
 /** How long the board of an agent outside may take to take a letter, and to give a status line. */
 const LETTER_MS = 20_000;
@@ -159,6 +160,15 @@ export function parseLetter(text: string, now = Date.now()): Letter {
 	if (Math.abs(v.created_at - now / 1000) > SKEW_S)
 		throw new Error("the post's date is more than 10 minutes from this clock: set both computers' clocks right");
 	introducedIn(v);
+	if (kind === "brief") {
+		// Its author's board checked this too. It holds wherever the work came from.
+		const { had = [], due } = workOf(v.tags);
+		const asked = v.tags.flatMap(([name, key]) => (name === "p" && key ? key : []));
+		if (to.some((key) => asked.includes(key) && [...had, v.pubkey].includes(key)))
+			throw new Error("it asks an agent that had this work before, and nobody gets the same work twice");
+		if (due !== undefined && due <= now)
+			throw new Error(`it asks for work by ${new Date(due).toISOString()}, and that time is over`);
+	}
 	const replyTo = headers.get("reply-to");
 	const from = headers.get("from");
 	return { event: v, to, ...(replyTo ? { replyTo } : {}), ...(from ? { from } : {}) };
@@ -285,6 +295,10 @@ export class Outside implements OutsideNames {
 		return { ...(kept ?? unknownCard(id)), pubkey: this.o.mail!.keyOf(id)! };
 	}
 
+	nameOf(key: string): string | undefined {
+		return [...this.guests].find(([, k]) => k === key)?.[0] ?? this.list().find((a) => a.pubkey === key)?.id;
+	}
+
 	private find(id: string): AgentUp {
 		const a = this.list().find((x) => x.id === id);
 		if (!a) throw new Error(`${id} is not up now`);
@@ -339,10 +353,15 @@ export class Outside implements OutsideNames {
 		if (!far.length || !event || !user || this.ended) return;
 		const up = new Map(this.list().map((a) => [a.id, a]));
 		const at = new Map<string, AgentUp[]>();
+		// A post from outside goes on from here when it is about work that someone else outside asked for.
+		const from = board.roster.includes(e.from) || e.from === USER ? undefined : up.get(e.from);
 		for (const id of far) {
 			const a = up.get(id);
-			if (a) at.set(a.addr, [...(at.get(a.addr) ?? []), a]);
-			else this.leave(e, [id], "it is not up now");
+			if (!a) this.leave(e, [id], "it is not up now");
+			// Only from its author's own computer does it go to another: to one there, it went at once.
+			else if (from && a.sys) {
+				if (a.sys !== from.sys) this.lost(e, [id], "only its author's own computer can send it there");
+			} else at.set(a.addr, [...(at.get(a.addr) ?? []), a]);
 		}
 		for (const [addr, agents] of at) {
 			const letter = { event, to: agents.map((a) => a.pubkey), replyTo: this.o.addr() };
@@ -395,22 +414,33 @@ export class Outside implements OutsideNames {
 		return `${ids.map((id) => `@${id}`).join(", ")} ${are} not up now: #${seq} waits in ${their} until ${they} a run. Do not wait for an answer in this one.`;
 	}
 
-	/** Tell a post's author that it did not reach someone it is for. */
+	/**
+	 * Tell a post's author that it did not reach someone it is for. When it is the result of work that
+	 * was handed on, tell those who did that too: who asked for it knows them, and hears it from them.
+	 */
 	private lost(e: BoardEntry, ids: string[], why: string): void {
 		if (this.ended) return;
 		for (const id of ids) this.missed.set(`${e.seq} ${id}`, why);
-		this.tell(e, `#${e.seq} did not reach ${ids.map((id) => `@${id}`).join(", ")}: ${why}`);
+		const between =
+			e.kind === "result" ? (this.o.board.work?.concerns(e).told ?? []).filter((id) => this.isOwn(id)) : [];
+		const names = (who: string[]) => who.map((id) => `@${id}`).join(", ");
+		const pass = between.length ? `. ${names(between)} had that work first: post its result to ${names(ids)}` : "";
+		this.tell(e, `#${e.seq} did not reach ${names(ids)}: ${why}${pass}`, between);
 	}
 
-	/** Tell a post's author what became of it. */
-	private tell(e: BoardEntry, text: string): void {
+	private isOwn(id: string): boolean {
+		return id === USER || this.o.board.roster.includes(id);
+	}
+
+	/** Tell a post's author what became of it, and `others` with it. */
+	private tell(e: BoardEntry, text: string, others: string[] = []): void {
 		const { board } = this.o;
 		// Not inside the post it is about, whose other listeners have not heard of it yet.
 		queueMicrotask(() => {
 			if (this.ended) return;
 			board.postSync("system", {
 				kind: "system",
-				...(board.roster.includes(e.from) || e.from === USER ? { to: [e.from] } : {}),
+				to: [e.from, ...others].filter((id) => this.isOwn(id)),
 				ref: e.seq,
 				mentionsOnly: true,
 				text,

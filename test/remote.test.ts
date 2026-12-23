@@ -234,6 +234,83 @@ describe("the agents of an accepted computer", () => {
 		expect(here.board.entries.filter((e) => e.from === "system")).toEqual([]);
 	});
 
+	it("take work on and hand it on there, and who asked first has the result, from one it is not offered", async () => {
+		const [home, lab] = [computer(), computer()];
+		const there = await lab.run(["tester", "helper"]);
+		await connected(home, lab, "\toffer=tester\n");
+		const run = await home.run(["coordinator", "worker-1"]);
+		const task = run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Test the parser" }).seq;
+		const worker = run.member("worker-1");
+		await worker.post({ to: ["tester"], kind: "brief", whole: true, ref: task, text: "You have a Mac" });
+		const got = await there.postBy("worker-1");
+		expect(got.text).toContain("Test the parser");
+		await there.member("tester").post({ to: ["helper"], kind: "brief", whole: true, ref: got.seq, text: "You do it" });
+		// Who has it now is not among the agents that home may write to, and has no name there yet.
+		const on = await run.postBy("tester");
+		expect(await run.status(on.seq)).toMatchObject({ parent: "2", whole: "yes", state: "submitted" });
+		expect((await run.status(2)).why).toBe(`@tester handed it on to an agent elsewhere (task ${on.seq})`);
+
+		await there.member("helper").post({ kind: "result", text: "It passes" });
+		const back = await run.postBy("helper");
+		expect(back).toMatchObject({ text: "It passes", kind: "result" });
+		expect(run.board.unreadFor("coordinator")).toEqual([back.seq]);
+		for (const n of [task, 2, on.seq])
+			expect(await run.status(n)).toMatchObject({ state: "completed", post: String(back.seq) });
+		await nextTurns();
+		expect(run.board.entries.filter((e) => e.from === "system")).toEqual([]);
+	});
+
+	it("have their result passed on by whoever handed the work on, to a third computer that asked for it", async () => {
+		const [home, lab, far] = [computer(), computer(), computer()];
+		const [run, there, first] = [await home.run(["worker-1"]), await lab.run(["tester"]), await far.run(["lead"])];
+		for (const c of [lab, far]) {
+			c.accept(`listen=tcp!127.0.0.1!0\n\nsys=home pubkey=${home.key}\n\toffer=*\n`);
+			await c.remote.start();
+		}
+		const hosts = [`sys=lab pubkey=${lab.key} addr=${lab.remote.listening}`];
+		hosts.push(`sys=far pubkey=${far.key} addr=${far.remote.listening}\n\toffer=worker-1`);
+		home.accept(`${hosts.join("\n\n")}\n`);
+		await home.remote.start();
+		await until(() => ["tester", "lead"].every((id) => home.names().includes(id)) && far.names().includes("worker-1"));
+
+		await first.member("lead").post({ to: ["worker-1"], kind: "brief", text: "Test the parser" });
+		const got = await run.postBy("lead");
+		const worker = run.member("worker-1");
+		await worker.post({ to: ["tester"], kind: "brief", whole: true, ref: got.seq, text: "You do it" });
+		const on = await there.postBy("worker-1");
+		await there.member("tester").post({ kind: "result", ref: on.seq, text: "It passes" });
+		// home takes tester's post for its own run. To far it sends the posts of its own agents alone.
+		const back = await run.postBy("tester");
+		expect(await run.status(got.seq)).toMatchObject({ state: "completed", post: String(back.seq) });
+		expect(await run.postBy("system")).toMatchObject({
+			to: ["worker-1"],
+			text: `#${back.seq} did not reach @lead: only its author's own computer can send it there. @worker-1 had that work first: post its result to @lead`,
+		});
+		await worker.post({ to: ["lead"], kind: "result", ref: got.seq, text: "tester says it passes" });
+		await first.postBy("worker-1", "tester says it passes");
+		expect(await first.status(1)).toMatchObject({ state: "completed" });
+	});
+
+	it("cannot give work back to one here that had it, and are told so on their own board", async () => {
+		const [home, lab] = [computer(), computer()];
+		const there = await lab.run(["tester", "helper"]);
+		await connected(home, lab);
+		const run = await home.run(["coordinator", "worker-1"]);
+		run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Write the parser" });
+		await run.member("worker-1").post({ to: ["tester"], kind: "brief", ref: 1, text: "Test it" });
+		const got = await there.postBy("worker-1");
+		const tester = there.member("tester");
+		// The part is for the one it asks alone: whoever asked for the whole is not asked for it.
+		const part = await tester.post({ to: ["helper"], kind: "brief", ref: got.seq, text: "Test the errors" });
+		expect(part.entry.to).toEqual(["helper"]);
+		// helper never heard of worker-1's task, and is still held to who had the work before.
+		await expect(
+			there.member("helper").post({ to: ["worker-1"], kind: "brief", ref: 2, text: "Test this for me" }),
+		).rejects.toThrow(
+			"@worker-1 had this work before you, and nobody gets the same work twice: #2 went from an agent elsewhere to @worker-1 to @tester to you.",
+		);
+	});
+
 	it("take the user's posts through their post file, in a run and at their own address, and answer them there", async () => {
 		const [a, b] = [computer(), computer()];
 		const there = await b.run(["tester"]);
