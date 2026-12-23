@@ -41,7 +41,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `tasks/<n>/…`        | What a brief asked for, how it stands, and what was delivered ([Tasks](#tasks))                                    |                                                            |
 | `suggest`            | What the user said to your last suggestion: `Answer: yes` or `no`, or `Refused: <why>`. Waits for the answer       | A [new agent](#suggesting-an-agent)                        |
 
-Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session, the coordinator, has a folder too, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
+Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session has a folder too when it coordinates the run, as `coordinator`, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
 ### Request files
 
@@ -397,7 +397,8 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 ### Whose a task is, and its posts
 
 - **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
-- **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers the tasks that its author has been told of and has not answered: those that someone it names asked for, else the coordinator's, else all of them. When there is none, it is one more result of the last one.
+- **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers the tasks that its author has been told of and has not answered: those that someone it names asked for, else the coordinator's (yours, in [a run without one](swarm-md.md#a-run-without-a-coordinator)), else all of them. When there is none, it is one more result of the last one.
+- **An agent can do the task of another,** one that is gone, say. It posts a `result` whose `Ref` is the number of that brief. The result is in that task's `history/` and goes to whoever asked for it, and is no answer to its author's own tasks. The task's state still says how its own agent stands.
 - **A `reject` refuses the task when its `Ref` is the brief.** The corrected brief is a new task, whose `ref` leads back to the old one.
 - **Any other post** belongs to its author's task, and to those of the members it is for: the one its `Ref` leads to or, without a `Ref`, their latest. The number of a post that belongs to two tasks opens its author's. The run's own notices belong to none.
 
