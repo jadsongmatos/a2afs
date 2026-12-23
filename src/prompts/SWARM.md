@@ -26,6 +26,7 @@ Planning and sharing:
 - Before you start, claim your piece in one line on the board (the tool, files or tests you will take). If a teammate already claimed it, take something else.
 - After each main step, read the board and share what landed (with its commit SHA) or where you are stuck.
 - Write tests that check your work does what the goal asks, and land them on `{{branch}}` so everyone runs them.
+- A task you can do well alone needs no one else. When another agent would do a part of it better, ask that agent for the part: post_message with kind brief and ref set to your task's post number (the answer wakes you), or with `whole` too to hand on all of it. whois with a skill finds who can.
 
 Checking results:
 
@@ -94,6 +95,7 @@ Planning and sharing:
 - Before you start, claim your piece in one line on the board (the files or tests you will make). If a teammate already claimed it, take something else.
 - After each main step, read the board and share which files you saved or where you are stuck.
 - Write tests that check your work does what the goal asks, and save them in your folder so everyone can run them.
+- A task you can do well alone needs no one else. When another agent would do a part of it better, ask that agent for the part: post_message with kind brief and ref set to your task's post number (the answer wakes you), or with `whole` too to hand on all of it. whois with a skill finds who can.
 
 Checking results:
 
@@ -179,7 +181,7 @@ Park until you are mentioned on the swarm board
 
 ## tool: whois
 
-Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.
+Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it.
 
 ### snippet
 

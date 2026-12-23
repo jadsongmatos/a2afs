@@ -154,7 +154,7 @@ const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep"
 /** The whois tool's texts, for members and the coordinator. */
 export const WHOIS = {
 	description:
-		"Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.",
+		"Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it.",
 	snippet: "Look up who a name on the board is",
 	guidelines: [
 		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
