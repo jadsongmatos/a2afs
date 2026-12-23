@@ -79,7 +79,7 @@ export const LINKS_MAX = 4;
 const WRITERS_MAX = 32;
 const SENT_MAX = 500;
 /** The most changes of key that are kept here of one computer's agents. */
-const CHANGES_PER_HOST = 512;
+const CHANGES_PER_HOST = 128;
 /** The most text of one card from another computer, and of an answer to one question. */
 const CARD_MAX = 8 * 1024;
 const ANSWER_MAX = 16 * 1024;
@@ -367,8 +367,10 @@ export class Peer {
 			for (let x = said.get(pubkey); x && !chain.has(x); x = said.get(x.was)) chain.add(x);
 			for (const x of chain) {
 				if (kept.has(x.was)) continue;
-				if (changeProblem(x) || registry.revoked.why(x.was) || this.o.otherwise(x.was)) break;
+				if (registry.revoked.why(x.was) || this.o.otherwise(x.was)) break;
 				if (kept.countOf(this.sys) >= CHANGES_PER_HOST) return;
+				// A forged one says enough of the rest of this list: each takes a while to check.
+				if (changeProblem(x)) return;
 				kept.keep({ ...x, name: agent, sys: this.sys });
 			}
 		}

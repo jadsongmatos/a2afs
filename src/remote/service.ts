@@ -11,8 +11,7 @@
 // a new key of its own, every connection begins again, and the other computers have to accept that one.
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { agentsDir, homeOf, PUBKEY_FILE } from "../home.ts";
+import { agentsDir } from "../home.ts";
 import { makeKey, publicKeyOf, type Signer, signerOf } from "../identity.ts";
 import { attrValue } from "../ndb.ts";
 import { shellPath } from "../paths.ts";
@@ -50,21 +49,13 @@ function stampOf(path: string): string {
 	}
 }
 
-interface OwnKeys {
-	user: Signer;
-	system: Signer;
-}
-
-const sameKeys = (a: OwnKeys, b: OwnKeys): boolean =>
-	a.user.pubkey === b.user.pubkey && a.system.pubkey === b.system.pubkey;
-
 export class Remote {
 	/** The hosts file. */
 	readonly path: string;
 	private env: NodeJS.ProcessEnv;
 	private registry: Registry;
 	private times: Times;
-	private keys: OwnKeys | undefined;
+	private keys: { user: Signer; system: Signer } | undefined;
 	private names: Names | undefined;
 	/** What the hosts file says; and the stamp of all that it depends on, when it was read and at the last look. */
 	private hosts: Hosts | undefined;
@@ -103,6 +94,10 @@ export class Remote {
 		clearInterval(this.timer);
 		this.timer = undefined;
 		await this.looking;
+		await this.forget();
+	}
+
+	private async forget(): Promise<void> {
 		await this.drop();
 		this.hosts = undefined;
 		this.read = "";
@@ -136,21 +131,25 @@ export class Remote {
 	}
 
 	private stamp(): string {
-		const keys = [USER, "system"].map((id) => join(homeOf(id, this.env), PUBKEY_FILE));
-		return [this.path, this.registry.revoked.path, ...keys].map(stampOf).join("\n");
+		return [this.path, this.registry.revoked.path].map(stampOf).join("\n");
+	}
+
+	/** Whether this computer's user or system has another key by now than the one in use here (/swarm new-key). */
+	private rekeyed(): boolean {
+		const own = Object.entries(this.keys ?? {}) as [string, Signer][];
+		return own.some(([id, { pubkey }]) => (publicKeyOf(id, this.env) ?? pubkey) !== pubkey);
 	}
 
 	private async once(): Promise<void> {
+		// What is open proved a key that this computer has no more: all of it begins again.
+		if (this.hosts && this.rekeyed()) await this.forget();
 		// An editor may be half way through writing the file: it is read once a look finds it unchanged.
 		const stamp = this.stamp();
 		const changed = stamp !== this.read && stamp === this.seen;
 		this.seen = stamp;
 		if (changed) {
 			this.read = stamp;
-			const had = this.keys;
 			this.load();
-			// What is open proved a key that this computer has no more.
-			if (had && this.hosts && !sameKeys(had, this.keys!)) await this.drop();
 		}
 		if (!this.hosts) return this.drop();
 		let mine = changed;

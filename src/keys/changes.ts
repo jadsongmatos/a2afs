@@ -111,6 +111,8 @@ export class KeyChanges {
 	/** The statements that check, by the key that signed each: the first one of a key is the one that counts. */
 	private byOld = new Map<string, KeyChange>();
 	private byNew = new Map<string, KeyChange>();
+	/** The lines whose signature was checked, and is good: that takes a while, and the file is read again and again. */
+	private good = new Set<string>();
 	private readonly revoked: RevokedKeys;
 
 	private constructor(readonly path: string) {
@@ -164,10 +166,16 @@ export class KeyChanges {
 		}
 		for (const e of parseNdb(text)) {
 			const c = changeFrom(e);
-			if (!c || this.byOld.has(c.was) || changeProblem(c)) continue;
+			if (!c || this.byOld.has(c.was) || !this.checks(c)) continue;
 			this.byOld.set(c.was, c);
 			this.byNew.set(c.pubkey, c);
 		}
+	}
+
+	private checks({ was, pubkey, at, sig }: KeyChange): boolean {
+		const line = `${was} ${pubkey} ${at} ${sig}`;
+		if (!this.good.has(line) && !changeProblem({ was, pubkey, at, sig })) this.good.add(line);
+		return this.good.has(line);
 	}
 
 	/** What the holder of a key said of its next one, if it did, and the user has not revoked it. */
