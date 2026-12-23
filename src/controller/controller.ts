@@ -2257,8 +2257,9 @@ export class SwarmController implements SwarmSource {
 					who: [id],
 				});
 			else {
-				const free = up.filter((m) => m.id !== id && !open.some((x) => x.id === m.id));
-				const next = free.find((m) => m.role === "worker") ?? up.find((m) => m.id !== id);
+				// Not to a verifier, whose checkout is not one to work in.
+				const others = up.filter((m) => m.id !== id && m.role === "worker");
+				const next = others.find((m) => !open.some((x) => x.id === m.id)) ?? others[0];
 				gaps.push({
 					text: `@${id} is not running any more, and #${n} has no result${next ? `: @${next.id} takes it on, and posts what came of it with kind result and ref ${n}` : ""}.`,
 					who: [next?.id ?? id],

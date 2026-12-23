@@ -1299,6 +1299,7 @@ describe("SwarmController with real Pi children", () => {
 				const n = taskOf(c, "worker-1");
 				await until(() => parked(c, "worker-1"), 30_000, "worker-1 waiting for the part");
 				const part = first(c, "worker-1", "brief")!.seq;
+				await until(() => (c.board.cursors.get("verifier") ?? 0) >= part, 30_000, "the verifier told of its part");
 				expect(await shellRead(c, `tasks/${part}/status`)).toMatch(
 					new RegExp(`^task=${part} agent=verifier from=worker-1 parent=${n} state=working `),
 				);

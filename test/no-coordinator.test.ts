@@ -293,6 +293,17 @@ describe("a run without a coordinator, with real Pi members", () => {
 		);
 	}, 90_000);
 
+	it("ends, saying what it lacks, when no worker is left to take the task of one that is gone", async () => {
+		const r = run(["worker-1", "verifier"], { policy: { resumeDelaysS: [] } });
+		todo = { "worker-1": [r.land(), { call: { tool: "bash", args: { command: "kill -9 $PPID" } } }] };
+		await r.c.start();
+		await until(() => r.ends.length > 0);
+		// The verifier is asked for nothing of worker-1's: it only checks.
+		expect(r.asked().every((e) => !e.text.includes("takes it on"))).toBe(true);
+		expect(r.ends[0]).toMatchObject({ outcome: "stopped" });
+		expect(r.ends[0]!.summary).toContain("- @worker-1 is not running any more, and #1 has no result.");
+	}, 90_000);
+
 	it("outside a repository, ends with the members' files collected, and at its time limit says what is missing", async () => {
 		const done = run(["worker-1"], { git: false });
 		todo = {
