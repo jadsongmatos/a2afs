@@ -27,6 +27,7 @@ import {
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
+import type { Acceptance, ComputerAsk } from "../src/controller/introductions.ts";
 import {
 	cleanText,
 	eventOf,
@@ -46,7 +47,7 @@ import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { Registry } from "../src/registry.ts";
 import { dialTls } from "../src/remote/channel.ts";
-import { hostsPath, namesPath } from "../src/remote/hosts.ts";
+import { acceptHost, hostsPath, namesPath } from "../src/remote/hosts.ts";
 import { Remote } from "../src/remote/service.ts";
 import {
 	type BoardEntry,
@@ -1072,6 +1073,84 @@ describe("SwarmController with real Pi children", () => {
 			hook = undefined;
 			await c.stop();
 			await lab.close();
+		}
+	}, 120_000);
+
+	it("asks the user before an agent of a computer they have not accepted can be written to", async () => {
+		const lab = await otherComputer();
+		// A third computer, which lab's user accepts and the tests' user does not. Its own user accepts both.
+		const far = newHost();
+		const theirs = new Remote({ env: far.env });
+		const env = { ...process.env, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		const file = hostsPath(env.PI_CODING_AGENT_DIR);
+		const key = (e: NodeJS.ProcessEnv) => publicKeyOf("user", e)!;
+		const asks: ComputerAsk[] = [];
+		let answer: (a: Acceptance) => void = () => {};
+		const c = controller(repo(), {}, [], undefined, undefined, {
+			onIntroduction: (ask) => {
+				asks.push(ask);
+				return new Promise((r) => {
+					answer = r;
+				});
+			},
+		});
+		const does: Call[] = [
+			{ tool: "whois", args: { name: "mac" } },
+			{ tool: "post_message", args: { text: "@mac which macOS is it?" } },
+		];
+		hook = (r) => {
+			const up = r.member === "worker-1" && JSON.stringify(r.messages).includes("mac is up: write to it");
+			return (up ? does.shift() : undefined) ?? { tool: r.step === 0 ? "read_board" : "swarm_wait" };
+		};
+		const from = stub.requests.length;
+		const read = (text: string) =>
+			stub.requests.slice(from).some((r) => r.member === "worker-1" && JSON.stringify(r.messages).includes(text));
+		const beyond = await startRun(far, ["mac"]);
+		try {
+			const user = `sys=home pubkey=${key(env)}\n\toffer=mac\n`;
+			const accepts = `listen=tcp!127.0.0.1!0\n\nsys=lab pubkey=${key(lab.env)}\n\toffer=mac\n\n${user}`;
+			writeFileSync(hostsPath(far.dir), accepts, { mode: 0o600 });
+			await theirs.start();
+			const at = { pubkey: key(far.env), addr: theirs.listening! };
+			acceptHost(hostsPath(lab.env.PI_CODING_AGENT_DIR!), { sys: "far", ...at }, "the tests' own", key(lab.env));
+			// A card leaves out an address on 127.0.0.1, so mac signs one with it here.
+			await beyond.member("mac").signCard(at);
+			await c.start();
+			await until(() => parked(c, "worker-1"), 30_000, "worker-1 parked");
+			const tester = lab.run.member("tester");
+			const introduced = () =>
+				tester
+					.post({ to: ["worker-1"], text: "@worker-1, @mac knows macOS", introduces: "mac" })
+					.catch(() => undefined);
+			await eventually(introduced, "mac on lab");
+
+			const asked = await eventually(() => asks[0]);
+			expect(asked).toMatchObject({ by: "tester", on: "lab", agent: "mac", ...at });
+			const before = readFileSync(file, "utf8");
+			// worker-1 has the post by now. It cannot write to mac, and nothing was said of whose it is.
+			await until(() => read("The user decides, and until then no one here can write to mac"), 30_000, "the note");
+			expect(before).not.toContain(at.pubkey);
+			expect(c.whois("mac")).toContain("No one is called @mac in this run");
+			answer({ accept: true, sys: "far" });
+
+			const got = await eventually(() => beyond.board.entries[0]);
+			expect(got).toMatchObject({ from: "worker-1", to: ["mac"], text: "@mac which macOS is it?" });
+			expect(read("You have not worked with @mac yet. @tester introduced it to you on")).toBe(true);
+			expect(readFileSync(file, "utf8").slice(before.length)).toMatch(
+				new RegExp(`^\\n# tester introduced mac.*\\nsys=far pubkey=${at.pubkey} addr=${at.addr}\\n$`),
+			);
+			// Its answer comes back as a local agent's does.
+			await beyond.member("mac").post({ ref: got.seq, text: "macOS 27" });
+			await until(() => read("macOS 27"), 30_000, "worker-1 reads the answer");
+			for (const secret of [at.pubkey, at.addr])
+				expect(JSON.stringify(stub.requests.slice(from)), secret).not.toContain(secret);
+		} finally {
+			hook = undefined;
+			await c.stop();
+			await beyond.end();
+			await theirs.stop();
+			await lab.close();
+			far.remove();
 		}
 	}, 120_000);
 
