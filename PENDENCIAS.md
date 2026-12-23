@@ -40,13 +40,15 @@ As duas partes pararam no limite de uso, partindo do commit `2d4cffe`.
 **1. Revogar e trocar chaves** (`wip/chaves.patch`)
 
 - Feito: chave revogada não posta nem conecta (`ndb/revoked`); chave nova assinada pela velha (`ndb/keys`), que os contatos, a caixa e os outros computadores seguem; o membro revogado é parado durante a execução; `/swarm revoke` e `/swarm new-key`; `test/keys.test.ts`.
-- Estado: compila e passa no lint. Sem o `controller.test.ts`: 745 passam e 1 falha, porque a lista de renderizadores em `test/extension.test.ts`, linha 405, precisa do `swarm-keys`.
+- Estado: compila e passa no lint. Fora do `controller.test.ts`, 745 passam e 1 falha, porque a lista de renderizadores em `test/extension.test.ts`, linha 405, precisa do `swarm-keys`. No `controller.test.ts`, 90 de 92 passam:
+  - o da pasta montada falha só porque a branch saiu antes de um conserto que já está na `pi-swarm`; com ele, passa;
+  - o da chave revogada durante a execução falhou uma vez com a máquina ocupada (o membro parado aparecia como `parked`) e passou 4 vezes sozinho. Ver se um evento atrasado sobrescreve a atividade depois da parada (linha 751).
 - Falta: essa correção; usar os dois comandos num Pi de verdade; documentar (`docs/files.md`, `docs/computers.md` e a tabela de comandos do README); resolver os conflitos em `src/home.ts` e `src/index.ts`.
 
 **2. Revisão e conclusão como tarefas** (`wip/revisao.patch`)
 
 - Feito: o cabeçalho `Review`; a revisão como tarefa (`src/board/review.ts`); quem pode pedir e responder (`src/controller/reviews.ts`); a decisão de terminar num lugar só, `stillMissing` (`src/controller/ending.ts`); `test/review.test.ts`.
-- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Sem o `controller.test.ts`: 729 passam.
+- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Fora do `controller.test.ts`, 729 passam. No `controller.test.ts`, 89 de 90 passam: falha só o da pasta montada, pelo mesmo motivo, e o conserto vem com o `git merge pi-swarm`.
 - Falta: os testes com o Pi de verdade (um worker revisa depois que o verificador sai; a revisão do próprio autor é recusada; uma falha achada segura o fim até uma nova revisão); documentar (`docs/swarm-md.md` e `docs/files.md`); somar ao `stillMissing` as regras de `endGaps()` da execução sem coordenador; resolver os conflitos em `src/board/files.ts`, `src/board/tasks.ts` e `src/controller/controller.ts`.
 
 Para abrir uma delas (troque `chaves` por `revisao` para a outra):
