@@ -104,11 +104,13 @@ describe("a review as a task", () => {
 		const run = await team("worker-1", "worker-2");
 		run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Write the parser" });
 		const [one, two] = [run.member("worker-1"), run.member("worker-2")];
+		await one.read();
 		// The author of the work asks. The review is a task of its own, and a part of the author's.
 		const { entry: ask } = await one.post({ kind: "brief", to: ["worker-2"], text: "Check it, please", review: "1" });
 		expect(ask).toMatchObject({ seq: 2, ref: 1, review: "1" });
 		expect(await run.status(2)).toMatchObject({ agent: "worker-2", parent: "1", review: "1", state: "submitted" });
 		await two.read();
+		expect(await run.status(1)).toMatchObject({ state: "working", why: "@worker-1 waits for @worker-2 (task 2)" });
 
 		// A plain result says nothing of it.
 		await two.post({ kind: "result", text: "I have looked", ref: 2, to: ["worker-1"] });
