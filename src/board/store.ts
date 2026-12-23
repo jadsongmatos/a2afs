@@ -237,7 +237,7 @@ export class LocalBoard implements BoardBackend {
 		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const { introduces } = draft;
-		if (introduces !== undefined) {
+		if (introduces) {
 			if (introduces === author) throw new Error("Post not sent: a post introduces someone else, not its author.");
 			// The run itself says so of one that the user has just accepted (controller/introductions.ts), not up yet.
 			if (author !== "system" && !this.roster.includes(introduces) && !this.isOutside(introduces))

@@ -237,6 +237,9 @@ describe("a post that introduces an agent", () => {
 		const both = await me.post({ to: ["worker-2", "verifier"], text: "you two should talk", introduces: "verifier" });
 		expect(both.entry.to).toEqual(["worker-2", "verifier"]);
 		expect(r.board.unreadFor("verifier")).toEqual([both.entry.seq]);
+		// A model may send an empty text for a field that it does not use.
+		const plain = r.board.postSync("coordinator", { to: ["worker-1"], text: "hi", introduces: "" });
+		expect(plain).not.toHaveProperty("introduces");
 		// The coordinator's card is signed by the process that has its key.
 		const { entry } = await me.post({ to: ["worker-2"], text: "@coordinator plans", introduces: "coordinator" });
 		expect(entry).toMatchObject({ to: ["worker-2"], introduces: "coordinator" });
