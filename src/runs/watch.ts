@@ -15,7 +15,7 @@ import { OREAD } from "../ninep/fcall.ts";
 import { NONE } from "../ninep/server.ts";
 import type { Registry } from "../registry.ts";
 import { plainText } from "../suggestion.ts";
-import type { BoardEntry } from "../types.ts";
+import type { BoardEntry, PostKind } from "../types.ts";
 
 /** How an agent stands, by its status file. */
 export interface Standing {
@@ -123,7 +123,7 @@ export const plainPost = ({ seq, ts, from, to, kind, text, ref }: BoardEntry): B
 	ts,
 	from: inLine(from),
 	to: to.map(inLine),
-	kind,
+	kind: inLine(kind) as PostKind,
 	text: plainText(text),
 	...(ref ? { ref } : {}),
 });
