@@ -48,6 +48,7 @@ import { Registry } from "../src/registry.ts";
 import { dialTls } from "../src/remote/channel.ts";
 import { hostsPath, namesPath } from "../src/remote/hosts.ts";
 import { Remote } from "../src/remote/service.ts";
+import { RunsFeed } from "../src/runs/session.ts";
 import {
 	type BoardEntry,
 	type HostedModel,
@@ -671,6 +672,76 @@ describe("SwarmController with real Pi children", () => {
 			await c.finish("All done");
 		}
 		expect(existsSync(c.userSocket!)).toBe(false);
+	}, 120_000);
+
+	it("is in /swarm runs beside another run and another computer's agents, and then among the finished", async () => {
+		const lab = await otherComputer();
+		const [cwd, elsewhere] = [repo(), repo()];
+		const c = controller(cwd);
+		const { members, ...rest } = plan();
+		const docs = { ...rest, id: "docs", goal: "Document it", members: members.filter((m) => m.id !== "verifier") };
+		const d = controller(elsewhere, {}, [], undefined, undefined, { plan: docs });
+		const env = { PATH: process.env.PATH, HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		const feed = new RunsFeed(Registry.forAgentDir(env.PI_CODING_AGENT_DIR), cwd, () => {});
+		const run = (of: SwarmController) => feed.now().runs.find((r) => r.id === of.runId);
+		try {
+			await Promise.all([c.start(), d.start()]);
+			await eventually(() => run(c)?.read && run(d)?.read);
+			feed.open(c.runId);
+			// The members work, and nobody asks for anything again.
+			await until(() => parked(c, "worker-1") && parked(c, "verifier") && parked(d, "worker-1"), 30_000, "all parked");
+			await eventually(() => [run(c)!, run(d)!].every((r) => r.agents.every((a) => a.standing?.state === "waiting")));
+			const mine = run(c)!;
+			expect(mine).toMatchObject({ goal: "test goal", pid: process.pid, posts: c.board.last });
+			expect(mine.agents.map((a) => [a.id, a.role, a.about])).toEqual([
+				["coordinator", "coordinator", "coordinate"],
+				["worker-1", "worker", "Build reader.py"],
+				["verifier", "verifier", "Verify worker-1"],
+			]);
+			expect(mine.agents[1]!.standing!.cost).toBeGreaterThan(0);
+			expect(mine.tasks).toMatchObject([
+				{ n: taskOf(c, "worker-1"), agents: ["worker-1"], state: "completed", subject: "Build reader.py" },
+				{ n: taskOf(c, "verifier"), agents: ["verifier"], state: "input-required", subject: "Verify worker-1" },
+			]);
+			const { seq } = memberPost(c, "worker-1", { text: "One more thing.\n\n- a list" });
+			await eventually(() => mine.texts.get(seq)?.text === "One more thing.\n\n- a list");
+
+			// A Pi with no screen has the same list, and writes it to its standard output.
+			const pi = promisify(execFile)(
+				process.execPath,
+				[
+					...[CLI, "--no-extensions", "-e", resolve("src/index.ts")],
+					...["--provider", "huggingface", "--model", "Qwen/Qwen3.8-27B:wafer", "-p", "/swarm runs"],
+				],
+				{ cwd, env: { ...env, HF_TOKEN: "stub-token", PI_OFFLINE: "1" }, timeout: 60_000 },
+			);
+			pi.child.stdin?.end();
+			const [here, there, past] = (await pi).stdout.split("\n\n");
+			expect(here).toMatch(/^Up on this host · 2 runs\n/);
+			const line = (id: string, facts: string) => new RegExp(`\\n  ○ ${id} · \\d+s · ${facts} · \\$0\\.\\d+\\n    `);
+			expect(here).toMatch(new RegExp(`${line(c.runId, "3 waiting · 1 task open").source}test goal(\\n|$)`));
+			expect(here).toMatch(new RegExp(`${line(d.runId, "2 waiting · no tasks open").source}Document it(\\n|$)`));
+			expect(there).toBe("On lab · 1 agent\n  ○ tester · worker · waiting · parked\n    brief of tester");
+			expect(past).toBe("Finished in this project · none yet\n");
+
+			// Its end, by its files and then by what it left. The last states of its tasks are in no file.
+			await c.stop();
+			const { roles, posts } = await eventually(() => feed.now().leftover);
+			expect(feed.now().finished).toMatchObject([
+				{ id: c.runId, goal: "test goal", outcome: "stopped", posts: c.board.last, dir: c.runDir },
+			]);
+			expect(feed.now().finished[0]!.members.map((m) => m.id)).toEqual(["coordinator", "worker-1", "verifier"]);
+			expect([...roles]).toContainEqual(["worker-1", "worker"]);
+			expect(posts.at(-1)).toMatchObject({ seq: c.board.last, from: "system" });
+			expect(mine.tasks.map((t) => t.state)).toEqual(["completed", "canceled"]);
+			// Not why it waited before, and the run's own reason only if that was read in time.
+			expect(mine.tasks[1]!.why ?? "the run ended").toMatch(/^the run ended/);
+			expect([run(d)!.down, run(d)!.endedAt]).toEqual([undefined, undefined]);
+		} finally {
+			await feed.close();
+			await Promise.all([c.stop(), d.stop()]);
+			await lab.close();
+		}
 	}, 120_000);
 
 	it("serves each brief as a task, from its post to the commits that deliver it", async () => {

@@ -465,7 +465,11 @@ class RunFollower extends Follower {
 		// What a run's tasks came to as it ended is in these lines alone: the run closes its files at once.
 		for (const [, n, state] of lines.map((l) => /^(\d+) state (\S+)/.exec(l)).filter((m) => m !== null)) {
 			const task = this.run.tasks.find((t) => t.n === Number(n));
-			if (task) task.state = inLine(state!);
+			if (!task || task.state === state) continue;
+			task.state = inLine(state!);
+			task.since = Date.now();
+			// It was why the task was in the state it has left.
+			delete task.why;
 		}
 		await this.readTasks(c);
 		if (this.isOpen) await this.readTexts(c);
