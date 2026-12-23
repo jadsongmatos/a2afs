@@ -512,8 +512,15 @@ O que falta, em ordem:
 10. A2A por HTTP, com agentes que não são o Pi (grande).
 11. Uma execução sem o coordenador (grande; depende da 3 e da 6).
 
-O usuário decide:
+O usuário decidiu, em 23 de dezembro de 2026:
 
-- **A 3 ou a 11.** Recomendação: a 3. A 11 contraria o "centralizado em coordenador" de 18 de dezembro.
+- **A 11, no lugar da 3:** permitir uma execução sem o coordenador. Passa a valer no lugar do "centralizado em coordenador" de 18 de dezembro. A 11 precisa de uma parte da 3, que é guardar em disco o estado dos membros e a posição de leitura de cada um.
+- **O template de agente padrão vai para a pasta em que o Pi abre.** Toda vez que o Pi abre numa pasta, o swarmfs copia o template para lá.
+- **O que se digita no Pi sem `@` de um agente vai para o geral.**
+- **Sem PR da `pi-swarm` para a `main`.** O trabalho fica na `pi-swarm`.
+
+O usuário ainda decide:
+
+- **O geral e o template:** quem responde no geral, e que arquivos o template tem.
 - **A 8 e a 9.** Recomendação: fazer a 8, e a 9 só quando houver duas máquinas em uso.
 - **A 10.** Recomendação: esperar até haver um agente que não seja o Pi.
