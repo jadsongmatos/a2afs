@@ -203,6 +203,12 @@ export interface SwarmPlan {
 	 * every editing member gets one (there is no shared checkout to land work from).
 	 */
 	snapshot?: boolean;
+	/**
+	 * No agent coordinates the run, and the plan has no coordinator among its members. Its briefs are
+	 * the user's, who starts it; the members share the work out among themselves; and it ends by itself
+	 * once that is done and checked. The user's session is no part of it, and reads its board.
+	 */
+	noCoordinator?: boolean;
 }
 
 export interface SwarmSnapshot {

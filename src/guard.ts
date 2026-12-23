@@ -773,7 +773,7 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 			if (has("--all", "--mirror", "--branches", "--prune", "--prune-tags", "-p"))
 				return `Refused: git ${sub} with --all, --mirror or --prune changes branches outside this run. Name the branch: git push . HEAD:${team}.`;
 			if (sub === "push" && !ctx.own)
-				return `Refused: you check commits; you do not land them. Post failing cases to the commit's owner, or sign off to the coordinator naming the SHA you tested. ${branchRule()}.`;
+				return `Refused: you check commits; you do not land them. Post failing cases to the commit's owner, or sign off naming the SHA you tested. ${branchRule()}.`;
 			const forced = has("-f", "--force", "--force-with-lease", "--force-with-lease=", "--force-if-includes");
 			const deleting = has("--delete", "-d");
 			for (const spec of ops.slice(1)) {
