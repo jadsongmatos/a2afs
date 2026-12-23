@@ -14,7 +14,16 @@ export const BUNDLED_SWARM_MD = join(dirname(fileURLToPath(import.meta.url)), "p
  */
 export const SWARM_MD_ENV = "SWARMFS_MD";
 
-export const SECTIONS = ["team", "board", "wake", "wake: coordinator", "keep-going", "time-warning", "final"] as const;
+export const SECTIONS = [
+	"team",
+	"no coordinator",
+	"board",
+	"wake",
+	"wake: coordinator",
+	"keep-going",
+	"time-warning",
+	"final",
+] as const;
 export type Section = (typeof SECTIONS)[number];
 /**
  * A section's variant for a folder that is not in a git repository, where members work in
@@ -176,7 +185,11 @@ export function section(p: SwarmPrompts, name: Section, vars: Vars): string | un
 	return body ? render(body, vars) : undefined;
 }
 
-/** A member's appended system prompt: the team and board sections. Its soul comes in a section of its own. */
-export function memberSystemPrompt(p: SwarmPrompts, vars: Vars): string {
-	return [section(p, "team", vars), section(p, "board", vars)].filter(Boolean).join("\n\n");
+/**
+ * A member's appended system prompt: the team and board sections and, in a run that has none, the one
+ * about the coordinator. Its soul comes in a section of its own.
+ */
+export function memberSystemPrompt(p: SwarmPrompts, vars: Vars, noCoordinator = false): string {
+	const names: Section[] = ["team", ...(noCoordinator ? (["no coordinator"] as const) : []), "board"];
+	return names.flatMap((name) => section(p, name, vars) || []).join("\n\n");
 }

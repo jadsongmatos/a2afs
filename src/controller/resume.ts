@@ -1,6 +1,8 @@
 // Turns the model's API cut short. Pi retries a failed request a few times by itself (about 14 s
 // in all); once it gives up, the turn ends with the error. The controller then resumes the turn in
 // the same session after growing waits (policy resumeDelaysS), unless waiting cannot fix the error.
+// A member whose Pi process ends by itself comes back the same way: after the wait, the controller
+// starts the process again in the same session, and its turn goes on.
 
 /** Why an error will not go away by waiting: the API refused the key, or the account has nothing left. */
 export type LastingError = "auth" | "quota";
@@ -48,6 +50,24 @@ export function shortError(error: string, max = 100): string {
 	const text = message ? `${status ?? ""} ${message}` : error.replace(/<[^>]*>/g, " ");
 	const line = text.replace(/\s+/g, " ").trim() || "model error";
 	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** How the text of every process that ended by itself starts, which tells it from an API's error. */
+export const ENDED = "its process ended";
+
+/**
+ * What became of a member's process, where an API error would give its text: how it ended (its exit
+ * code, or the signal that ended it), and the error it wrote last, if it wrote one.
+ */
+export function endedText(how: number | string | null, stderr: string): string {
+	const lines = stderr
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
+	// Node ends what it writes with a stack or its version: the line that starts with the error says more.
+	const why = lines.findLast((l) => /^(?:fatal )?\w*error\b/i.test(l)) ?? (how === null ? lines.at(-1) : undefined);
+	const text = `${ENDED} (${typeof how === "number" ? `code ${how}` : (how ?? "it did not start")}`;
+	return why ? `${text}: ${shortError(why, 97 - text.length)})` : `${text})`;
 }
 
 /** A wait in plain words: "30 s", "1 min", "1 min 30 s"; under a second, in ms. */

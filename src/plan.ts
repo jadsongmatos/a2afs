@@ -1,5 +1,5 @@
 // Turning the coordinator's swarm_plan call into a SwarmPlan bound to the session's model.
-import type { HostedModel, PlanMember, SwarmPlan } from "./types.ts";
+import { type HostedModel, type MemberId, type PlanMember, type SwarmPlan, USER } from "./types.ts";
 
 /** The parts of Pi's model object the swarm needs. */
 export interface SessionModel {
@@ -10,10 +10,18 @@ export interface SessionModel {
 	cost?: { input?: number; output?: number };
 }
 
+/** What is asked of one member, before it has an entry in a plan. */
+export interface MemberInput {
+	id: string;
+	role: "worker" | "verifier";
+	brief: string;
+	workspace?: "worktree" | "shared" | "readonly";
+}
+
 export interface PlanInput {
 	id: string;
 	goal: string;
-	members: { id: string; role: "worker" | "verifier"; brief: string; workspace?: "worktree" | "shared" | "readonly" }[];
+	members: MemberInput[];
 }
 
 const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -38,51 +46,89 @@ export const slug = (s: string): string =>
 	s
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
-		.slice(0, 32) || "swarm";
+		.replace(/^-+/, "")
+		.slice(0, 32)
+		.replace(/-+$/, "") || "swarm";
 
 /** Rough planning estimate: ~60k input and ~8k output tokens per member over a run, at uncached rates. */
 export function estimateCost(model: HostedModel, members: number): number {
 	return (members * (60_000 * model.price.input + 8_000 * model.price.output)) / 1e6;
 }
 
+/** Where a run's members can work: whether in a git repository, and whether that has no commits yet. */
+export interface GitState {
+	git?: boolean;
+	snapshot?: boolean;
+}
+
 /**
- * Bind a swarm_plan call to the session's model. With git false (the folder is not in a git
- * repository) every member gets a subfolder of its own, whatever the plan asked for: worktrees need
- * a repository. With snapshot (a repository with no commits) shared members get worktrees: the
+ * Names no member may have: the board's other authors, each with a key of its own (identity.ts); default,
+ * the agent of the folder that Pi is open in (default-agent.ts); none, who reads the run's files without
+ * a key; and main, the last part of the team branch's name.
+ */
+export const RESERVED: ReadonlySet<string> = new Set([
+	"coordinator",
+	"default",
+	"monitor",
+	"user",
+	"system",
+	"none",
+	"main",
+]);
+
+/**
+ * A member's entry in a plan, from what is asked of it, for the members a run starts with and for one
+ * that joins it later. `team` are the members the plan has already. With git false (the folder is not
+ * in a git repository) it gets a subfolder of its own, whatever was asked for: worktrees need a
+ * repository. With snapshot (a repository with no commits) a shared member gets a worktree: the
  * user's checkout has no history to land work on.
+ */
+export function planMember(input: MemberInput, team: readonly PlanMember[], opts: GitState = {}): PlanMember {
+	if (!/[a-z0-9]/i.test(input.id)) throw new Error("A member's id needs letters or digits, such as docs-writer");
+	const id = slug(input.id);
+	if (RESERVED.has(id)) throw new Error(`@${id} is a name swarmfs uses itself: give the member another id`);
+	if (team.some((m) => m.id === id)) throw new Error(`@${id} is taken: give the member an id of its own`);
+	const brief = input.brief.trim();
+	if (!brief) throw new Error(`@${id} needs a brief: what it is to do, and what done looks like`);
+	const asked = input.workspace ?? (input.role === "verifier" ? "readonly" : "worktree");
+	const kind = opts.git === false ? "folder" : opts.snapshot && asked === "shared" ? "worktree" : asked;
+	return {
+		id,
+		role: input.role,
+		workspace: kind === "worktree" ? { kind, branch: `swarm/${id}` } : { kind },
+		brief,
+	};
+}
+
+/**
+ * Who gives out a plan's work and gets its sign-off: the coordinator or, in a run without one, the
+ * user who starts it.
+ */
+export const leadOf = (plan: Pick<SwarmPlan, "noCoordinator">): MemberId => (plan.noCoordinator ? USER : "coordinator");
+
+/** The coordinator's own entry in a plan: the session that the run is started from. */
+const coordinatorEntry = (git: boolean): PlanMember => ({
+	id: "coordinator",
+	role: "coordinator",
+	workspace: { kind: "session" },
+	brief: git
+		? "Relays the user's instructions, answers questions and proposes the merge when @verifier signs off."
+		: "Relays the user's instructions, answers questions and finishes the run when @verifier signs off.",
+});
+
+/**
+ * Bind a swarm_plan call to the session's model (see planMember for where each member works). With
+ * `coordinator` false, no agent coordinates the run (withoutCoordinator).
  */
 export function buildPlan(
 	input: PlanInput,
 	model: HostedModel,
-	opts: { git?: boolean; snapshot?: boolean } = {},
+	opts: GitState & { coordinator?: boolean } = {},
 ): SwarmPlan {
 	const git = opts.git ?? true;
 	const id = slug(input.id || input.goal);
-	const seen = new Set(["coordinator", "monitor"]);
-	const members: PlanMember[] = [
-		{
-			id: "coordinator",
-			role: "coordinator",
-			workspace: { kind: "session" },
-			brief: git
-				? "Relays the user's instructions, answers questions and proposes the merge when @verifier signs off."
-				: "Relays the user's instructions, answers questions and finishes the run when @verifier signs off.",
-		},
-	];
-	for (const m of input.members) {
-		const mid = slug(m.id);
-		if (seen.has(mid)) throw new Error(`Duplicate or reserved member id @${mid}`);
-		seen.add(mid);
-		const asked = m.workspace ?? (m.role === "verifier" ? "readonly" : "worktree");
-		const kind = !git ? "folder" : opts.snapshot && asked === "shared" ? "worktree" : asked;
-		members.push({
-			id: mid,
-			role: m.role,
-			workspace: kind === "worktree" ? { kind, branch: `swarm/${mid}` } : { kind },
-			brief: m.brief.trim(),
-		});
-	}
+	const members: PlanMember[] = [coordinatorEntry(git)];
+	for (const m of input.members) members.push(planMember(m, members, opts));
 	if (!members.some((m) => m.role === "worker")) throw new Error("A swarm needs at least one worker");
 	members.push({
 		id: "monitor",
@@ -90,17 +136,45 @@ export function buildPlan(
 		workspace: { kind: "none" },
 		brief: "Rule-based checks for stalls and missed wakes; no model calls.",
 	});
-	const children = members.filter((m) => m.role === "worker" || m.role === "verifier").length;
-	return {
+	const plan: SwarmPlan = {
 		id,
 		goal: input.goal.trim(),
 		model,
 		members,
 		boardPath: `.pi/swarms/${id}-…/`,
-		estimatedCostUsd: estimateCost(model, children + 1),
+		estimatedCostUsd: estimateCost(model, withModel(members)),
 		...(git ? {} : { noGit: true }),
 		...(git && opts.snapshot ? { snapshot: true } : {}),
 	};
+	return opts.coordinator === false ? withoutCoordinator(plan) : plan;
+}
+
+/** How many of a plan's members run a model. */
+const withModel = (members: readonly PlanMember[]): number => members.filter((m) => m.role !== "monitor").length;
+
+/** A plan with these members, and what it costs with them. */
+const having = (plan: SwarmPlan, members: PlanMember[]): SwarmPlan => ({
+	...plan,
+	members,
+	...(plan.estimatedCostUsd === undefined ? {} : { estimatedCostUsd: estimateCost(plan.model, withModel(members)) }),
+});
+
+/**
+ * The same plan with no coordinator (SwarmPlan.noCoordinator). Its briefs are the user's then, so one
+ * that says to report to @coordinator says @user.
+ */
+export function withoutCoordinator(plan: SwarmPlan): SwarmPlan {
+	const members = plan.members
+		.filter((m) => m.role !== "coordinator")
+		.map((m) => ({ ...m, brief: m.brief.replace(/@coordinator\b/g, `@${USER}`) }));
+	return { ...having(plan, members), noCoordinator: true };
+}
+
+/** The same plan with the session it is started from as its coordinator. */
+export function withCoordinator(plan: SwarmPlan): SwarmPlan {
+	const { noCoordinator: _, ...rest } = plan;
+	if (plan.members.some((m) => m.role === "coordinator")) return rest;
+	return having(rest, [coordinatorEntry(!plan.noGit), ...plan.members]);
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -111,13 +185,9 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * checkout instead. Returns the plan and the ids of the members whose briefs changed.
  */
 export function relativeBriefs(plan: SwarmPlan, root: string): { plan: SwarmPlan; changed: string[] } {
-	const base = root.replace(/\/+$/, "");
-	if (!base) return { plan, changed: [] };
-	const under = new RegExp(`${escapeRe(base)}/+`, "g");
-	const bare = new RegExp(`${escapeRe(base)}(?![\\w./-])`, "g");
 	const changed: string[] = [];
 	const members = plan.members.map((m) => {
-		const brief = m.brief.replace(under, "").replace(bare, "the repository root");
+		const brief = relativeBrief(m.brief, root);
 		if (brief === m.brief) return m;
 		changed.push(m.id);
 		return { ...m, brief };
@@ -125,8 +195,17 @@ export function relativeBriefs(plan: SwarmPlan, root: string): { plan: SwarmPlan
 	return { plan: changed.length ? { ...plan, members } : plan, changed };
 }
 
+/** One brief, with its paths under `root` relative, as relativeBriefs makes them. */
+export function relativeBrief(brief: string, root: string): string {
+	const base = root.replace(/\/+$/, "");
+	if (!base) return brief;
+	return brief
+		.replace(new RegExp(`${escapeRe(base)}/+`, "g"), "")
+		.replace(new RegExp(`${escapeRe(base)}(?![\\w./-])`, "g"), "the repository root");
+}
+
 /** A compact swarm_plan call for the planning prompt, so a small model sees the arguments' shape. */
-const planExample = (git: boolean): string =>
+const planExample = (git: boolean, lead: string): string =>
 	JSON.stringify({
 		id: "fix-parser",
 		goal: "…",
@@ -142,13 +221,13 @@ const planExample = (git: boolean): string =>
 				id: "verifier",
 				role: "verifier",
 				brief: git
-					? "Runs the committed tests as they are on each handed-off commit, then runs the program on a real input for each requirement of the goal; signs off to @coordinator naming the SHA only if all pass."
-					: "Runs the workers' tests as they are on each handoff, then runs the program on a real input for each requirement of the goal; signs off to @coordinator naming the files only if all pass.",
+					? `Runs the committed tests as they are on each handed-off commit, then runs the program on a real input for each requirement of the goal; signs off to @${lead} naming the SHA only if all pass.`
+					: `Runs the workers' tests as they are on each handoff, then runs the program on a real input for each requirement of the goal; signs off to @${lead} naming the files only if all pass.`,
 			},
 		],
 	});
 
-export const planningPrompt = (goal: string, opts: { git?: boolean } = {}): string =>
+export const planningPrompt = (goal: string, opts: { git?: boolean; coordinator?: boolean } = {}): string =>
 	[
 		`Plan a swarm for this goal: ${goal}`,
 		"",
@@ -156,7 +235,14 @@ export const planningPrompt = (goal: string, opts: { git?: boolean } = {}): stri
 		"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
 		"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished.",
 		'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
-		`Example arguments: ${planExample(opts.git !== false)}`,
+		`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator")}`,
+		...(opts.coordinator === false
+			? [
+					"The run will have no coordinator: once it starts, nobody hands out more work, and it ends by itself",
+					"when every member is done and the work is checked. So each brief must stand on its own: say whose",
+					"part the member needs, who needs its part, and what to do when a part is late or wrong.",
+				]
+			: []),
 		...(opts.git === false
 			? [
 					"This folder is not a git repository: each member will work in a subfolder of its own, with no",

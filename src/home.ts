@@ -5,18 +5,33 @@
 //	memory.md  notes the agent kept in earlier runs, one per line, added with the remember tool.
 //	key        its secret key, and pubkey its public key (identity.ts): every post it makes is signed.
 //
+// The default agent, which answers the user in their own Pi session, has its files in the folder where
+// Pi was opened instead (default-agent.ts).
+//
 // Only the agent reads and changes them, and no tool reads its key, the agent's own included. Its
 // own process loads them when it starts; the controller only makes the folder and the key, once the
-// user has started a plan that names the agent; and the guards refuse other agents' tool calls that
-// name them. The user and the system have a folder with a key too (agents/user, agents/system),
-// and the monitor (agents/monitor). The agents run as the same user, so this is a guardrail
-// against model mistakes, not a sandbox.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+// user has started a plan that names the agent, or said yes to it for a run that is going; and the
+// guards refuse other agents' tool calls that name them. The user and the system have a folder with
+// a key too (agents/user, agents/system), and the monitor (agents/monitor). The agents run as the
+// same user, so this is a guardrail against model mistakes, not a sandbox.
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isAgentId } from "./a2a.ts";
+import { foldersOf } from "./mount.ts";
 import { inside, landsAt } from "./paths.ts";
 import { agentDir } from "./registry.ts";
-import type { MemberId, MemberRole } from "./types.ts";
+import { hostsPath, namesPath } from "./remote/hosts.ts";
+import { type MemberId, type MemberRole, USER } from "./types.ts";
 
 export const SOUL_FILE = "SOUL.md";
 export const MEMORY_FILE = "memory.md";
@@ -41,8 +56,29 @@ export function homeOf(id: MemberId, env: NodeJS.ProcessEnv = process.env): stri
 	return join(agentsDir(env), id);
 }
 
+/** The own folder of the default agent of the folder `dir` (default-agent.ts). */
+export const defaultHome = (dir: string): string => join(dir, ".pi", "agents", "default");
+/** That folder, of whichever folder's default agent, or a path in it. */
+const DEFAULT_HOME = /\/\.pi\/agents\/default(\/|$)/;
+
+/** The folder that holds every mailbox: the agents', and the user's (mail/maildir.ts). */
+export const mailDir = (env: NodeJS.ProcessEnv = process.env): string => join(agentDir(env), "mail");
+
+/** An agent's mailbox, or the user's. It is not in the agent's own folder: others put messages in it. */
+export const mailboxOf = (id: MemberId, env: NodeJS.ProcessEnv = process.env): string =>
+	join(mailDir(env), basename(homeOf(id, env)));
+
 /** Whether the agent exists on this host: it has its own folder. */
 export const hasHome = (id: MemberId, env: NodeJS.ProcessEnv = process.env): boolean => existsSync(homeOf(id, env));
+
+/** The names that have a folder here: the agents, and the other authors that each have a key. */
+export function homesHere(env: NodeJS.ProcessEnv = process.env): string[] {
+	try {
+		return readdirSync(agentsDir(env)).sort();
+	} catch {
+		return [];
+	}
+}
 
 /** Make the agent's folder and an empty memory.md, keeping what is there. Only its owner may enter it. */
 export function makeHome(id: MemberId, env: NodeJS.ProcessEnv = process.env): string {
@@ -51,6 +87,18 @@ export function makeHome(id: MemberId, env: NodeJS.ProcessEnv = process.env): st
 	const memory = join(home, MEMORY_FILE);
 	if (!existsSync(memory)) writeFileSync(memory, "", { mode: 0o600, flag: "wx" });
 	return home;
+}
+
+/**
+ * Take away the folder just made for an agent that did not come to be after all: an empty memory.md and
+ * its key. A folder with anything more in it is an agent's own, and stays.
+ */
+export function unmakeHome(id: MemberId, env: NodeJS.ProcessEnv = process.env): void {
+	const home = homeOf(id, env);
+	const made: readonly string[] = [MEMORY_FILE, KEY_FILE, PUBKEY_FILE];
+	if (!existsSync(home) || readdirSync(home).some((f) => !made.includes(f))) return;
+	if (statSync(join(home, MEMORY_FILE), { throwIfNoEntry: false })?.size) return;
+	rmSync(home, { recursive: true });
 }
 
 /** The role's default soul. */
@@ -82,8 +130,11 @@ export interface Memory {
 }
 
 /** The agent's memory.md, its newest notes first cut to MEMORY_MAX; undefined without a folder. */
-export function loadMemory(id: MemberId, env: NodeJS.ProcessEnv = process.env): Memory | undefined {
-	const home = homeOf(id, env);
+export const loadMemory = (id: MemberId, env: NodeJS.ProcessEnv = process.env): Memory | undefined =>
+	memoryIn(homeOf(id, env));
+
+/** The memory.md in an agent's own folder `home`, as loadMemory gives it. */
+export function memoryIn(home: string): Memory | undefined {
 	if (!existsSync(home)) return undefined;
 	const path = join(home, MEMORY_FILE);
 	const all = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
@@ -103,14 +154,17 @@ export function loadMemory(id: MemberId, env: NodeJS.ProcessEnv = process.env): 
  * Add a note to the agent's memory.md, as `- <date>: <note>` on one line. Throws when the agent has
  * no folder, which is made only once the user starts a plan that names it.
  */
-export function remember(id: MemberId, note: string, env: NodeJS.ProcessEnv = process.env, now = new Date()): string {
+export const remember = (id: MemberId, note: string, env: NodeJS.ProcessEnv = process.env, now = new Date()): string =>
+	rememberIn(homeOf(id, env), note, now);
+
+/** Add a note to the memory.md in an agent's own folder `home`, as remember does. */
+export function rememberIn(home: string, note: string, now = new Date()): string {
 	const one = note.replace(/\s+/g, " ").trim();
 	if (!one) throw new Error("remember needs a note");
 	if (one.length > NOTE_MAX)
 		throw new Error(
 			`The note is ${one.length} characters; keep it to ${NOTE_MAX} at most, and say only what will help later.`,
 		);
-	const home = homeOf(id, env);
 	if (!existsSync(home)) throw new Error(`You have no folder at ${home} yet, so there is nowhere to keep the note.`);
 	const line = `- ${now.toISOString().slice(0, 10)}: ${one}`;
 	appendFileSync(join(home, MEMORY_FILE), `${line}\n`, { mode: 0o600 });
@@ -125,9 +179,9 @@ export function soulSection(soul: Soul): string {
 	return `${whose}. It says who you are and what your duty is, in any team and any project, and it is yours alone: no other agent reads it.\n\n${soul.text}`;
 }
 
-/** The memory as the system prompt's `memory` section. */
-export function memorySection(memory: Memory): string {
-	const head = `This is your memory.md, at ${memory.path}: notes you kept in earlier runs, oldest first. It is yours alone: no other agent reads it. To keep a note for later runs, use the remember tool.`;
+/** The memory as the system prompt's `memory` section. `from`: what the notes in it were kept in. */
+export function memorySection(memory: Memory, from = "runs"): string {
+	const head = `This is your memory.md, at ${memory.path}: notes you kept in earlier ${from}, oldest first. It is yours alone: no other agent reads it. To keep a note for later, use the remember tool.`;
 	if (!memory.text) return `${head}\n\nNo notes yet.`;
 	return `${head}${memory.cut ? " Older notes are left out here; read the file for them." : ""}\n\n${memory.text}`;
 }
@@ -141,18 +195,55 @@ export interface OthersOpts {
 	sessions?: { root: string; own?: string };
 	/** Also Pi's own sessions folder, where the coordinator's session is (for a member). */
 	piSessions?: boolean;
-	/** The user's socket for the shell (board/files.ts USER_SOCKET): what comes through it is the user's. */
+	/**
+	 * The user's socket for the shell (board/files.ts USER_SOCKET): what comes through it, or through
+	 * the folder it is mounted in (mount.ts), is the user's.
+	 */
 	userSocket?: string;
+	/** For the session's agent: its own folder as the default agent of the folder that Pi is open in (defaultHome). */
+	defaultHome?: string;
+}
+
+const real = (p: string) => landsAt(p) ?? p;
+
+/** The user's socket (board/files.ts USER_SOCKET) of any run, or of another computer's agents (remote/import.ts). */
+const USERS_SOCKET = /\/swarmfs-[^/]+\/user$/;
+
+/**
+ * Why a path is the user's alone, whichever agent asks, or undefined when it is not:
+ *
+ *	- the files that say which other computers the user accepts, and what name each of their agents
+ *	  has here (remote/), and the folder they are in, where a file can be put without naming it;
+ *	- the socket of any run through which the user posts.
+ *
+ * Like the rest here, this keeps an agent from a mistake, or from doing what a text it read told it
+ * to. It is no wall: an agent's programs run as the user.
+ */
+export function usersFiles(env: NodeJS.ProcessEnv = process.env): (abs: string) => string | undefined {
+	const dir = agentDir(env);
+	const files = [hostsPath(dir), namesPath(dir)].map(real);
+	const folder = real(dirname(hostsPath(dir)));
+	return (abs) => {
+		const p = real(abs);
+		if (files.some((f) => inside(f, p)))
+			return `${abs} says which other computers the user accepts, and their agents' names here: only the user reads or changes it. To them, /swarm hosts explains it.`;
+		if (p === folder)
+			return `${abs} has the file that says which other computers the user accepts, so no agent uses the folder itself. Name the file you need in it: \`agents\` is the registry that ndbquery reads.`;
+		if (USERS_SOCKET.test(p))
+			return `${abs} is a socket of the user's for the shell: what comes through it is posted as @user, so only the user uses it.`;
+		return undefined;
+	};
 }
 
 /**
- * For agent `self`: why a path is another agent's alone, or undefined when it is not. That is
- * another agent's own folder (or the folder of them all), a teammate's session in the run, and,
- * for a member, Pi's own sessions folder. Symbolic links are followed, so a link does not hide one.
+ * For agent `self`: why a path is another agent's alone, or the user's, or undefined when it is
+ * neither. That is another agent's own folder (or the folder of them all), another's mailbox, a teammate's
+ * session in the run, for a member, Pi's own sessions folder, and the user's files (usersFiles). Symbolic links are
+ * followed, so a link does not hide one.
  */
 export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string) => string | undefined {
 	const env = opts.env ?? process.env;
-	const real = (p: string) => landsAt(p) ?? p;
+	const users = usersFiles(env);
 	const agents = real(agentsDir(env));
 	const own = real(homeOf(self, env));
 	const sessions = opts.sessions && {
@@ -161,15 +252,36 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 	};
 	const pi = opts.piSessions ? real(join(agentDir(env), "sessions")) : undefined;
 	const userSocket = opts.userSocket && real(opts.userSocket);
+	const ownDefault = opts.defaultHome && real(opts.defaultHome);
 	const key = join(own, KEY_FILE);
+	const mail = real(mailDir(env));
+	// The coordinator is the agent of the user's own session, which is shown what is written to the user.
+	const box = join(mail, self === "coordinator" ? USER : self);
+	const mounted = (p: string) => opts.userSocket && foldersOf(opts.userSocket).some((f) => inside(f, p));
+	const usersFolder = (abs: string) =>
+		`${abs} is in the folder where the user reads and posts, as @user, to this swarm: only the user uses it. You have read_board and post_message.`;
 	return (abs) => {
+		// Before anything asks the folder itself: for the coordinator, whose process serves the files in
+		// it, that would be a wait without an end (mount.ts).
+		if (mounted(abs)) return usersFolder(abs);
 		const p = real(abs);
+		if (mounted(p)) return usersFolder(abs);
 		if (inside(agents, p) && !inside(own, p)) {
-			const who = relative(agents, p).split(sep)[0];
-			return who
-				? `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md, and only its process uses its key.`
-				: `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${own}.`;
+			const who = relative(agents, p).split(sep)[0]!;
+			if (!who) return `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${own}.`;
+			// What no agent can be called is no agent's: other extensions keep files of theirs there.
+			if (isAgentId(who))
+				return `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md, and only its process uses its key.`;
 		}
+		if (!(ownDefault && inside(ownDefault, p))) {
+			if (DEFAULT_HOME.test(p))
+				return `${abs} is a default agent's own, the one that answers the user in Pi: only that agent reads or changes its SOUL.md and memory.md.`;
+			// Its folder would be read with the one it is in.
+			if (p.endsWith("/.pi/agents") && existsSync(join(p, "default")) && !(ownDefault && inside(p, ownDefault)))
+				return `${abs} holds a default agent's own folder, which only that agent reads. Name the file you need in it.`;
+		}
+		if (inside(mail, p) && !inside(box, p))
+			return `${abs} is not your mailbox, which is ${box}: only its owner reads it. To write to an agent, post to it.`;
 		if (p === key)
 			return `${abs} is your secret key: your process signs your posts with it, and no tool reads or changes it.`;
 		if (sessions && inside(sessions.root, p) && !(sessions.own && inside(sessions.own, p)))
@@ -178,6 +290,6 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 			return `${abs} is the user's socket for the shell: what comes through it is posted as @user, so only the user uses it.`;
 		if (pi && inside(pi, p))
 			return `${abs} holds the user's Pi sessions, the coordinator's among them, with its SOUL.md and memory.md: only the coordinator reads it.`;
-		return undefined;
+		return users(abs);
 	};
 }

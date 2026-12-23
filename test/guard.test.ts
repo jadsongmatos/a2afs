@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bashRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
-import { othersFiles } from "../src/home.ts";
+import { othersFiles, usersFiles } from "../src/home.ts";
 import { loadPrompts } from "../src/prompts.ts";
 
 const root = mkdtempSync(join(tmpdir(), "swarm-guard-"));
@@ -440,6 +440,28 @@ describe("other agents' files", () => {
 		expect(othersRefusal(`9p -a unix!${socket} write board/post`, root, others, env)).toContain("is the user's socket");
 	});
 
+	it("refuse any agent's command that would change which computers the user accepts", () => {
+		const ndb = join(host, "agent", "ndb");
+		const file = join(ndb, "hosts");
+		const line = `sys=evil pubkey=${"a".repeat(64)} addr=tcp!evil.example!5640`;
+		const commands = [
+			`echo '${line}' >> ${file}`,
+			`printf 'x' | tee -a ${file}`,
+			`cp hosts ${ndb}/`,
+			`cd ${ndb} && echo '${line}' > hosts`,
+			`bash -c "sed -i 1d ${file}"`,
+			`ln -s ${file} here`,
+			`cat <<EOF > ${join(ndb, "names")}\nname=x\nEOF`,
+		];
+		for (const others of [othersFiles("coordinator", { env }), usersFiles(env)])
+			for (const c of commands) expect(othersRefusal(c, root, others, env), c).toContain("computers the user accepts");
+		for (const c of commands) expect(bashRefusal(c, ctx), c).toMatch(/^Refused/);
+		// The registry itself is for every agent to ask.
+		const ask = `ndbquery -f ${join(ndb, "agents")} skill verifier agent`;
+		expect(othersRefusal(ask, root, usersFiles(env), env)).toBeUndefined();
+		expect(bashRefusal(ask, ctx)).toBeUndefined();
+	});
+
 	it("refuse the coordinator's commands that name a member's files, in a shell script too", () => {
 		const sessions = join(runDir, "sessions");
 		const others = othersFiles("coordinator", { env, sessions: { root: sessions } });
@@ -451,5 +473,16 @@ describe("other agents' files", () => {
 		);
 		expect(othersRefusal(`cat ${join(agents, "coordinator", "memory.md")}`, root, others, env)).toBeUndefined();
 		expect(othersRefusal("git log --oneline && cat src/app.py", root, others, env)).toBeUndefined();
+	});
+
+	it("take a script on the command line, too long for the name of a file", () => {
+		// What a coordinator ran in a real run: the guard's lstat failed, and the command with it.
+		const script = `\nfrom itertools import combinations\n${"c = 0  # how many\n".repeat(20)}print(c)\n`;
+		const others = othersFiles("coordinator", { env });
+		expect(othersRefusal(`python3 -c "${script}"`, root, others, env)).toBeUndefined();
+		expect(bashRefusal(`python3 -c "${script}"`, ctx)).toBeUndefined();
+		const long = "x".repeat(300);
+		expect(bashRefusal(`cat ${agents}/verifier/${long}`, ctx)).toContain("is @verifier's own");
+		expect(bashRefusal(`touch ${join(host, long)}`, ctx)).toMatch(/^Refused/);
 	});
 });

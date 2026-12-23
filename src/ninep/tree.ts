@@ -29,7 +29,13 @@ export interface Node {
 	open?(fid: Fid, mode: number): void | Promise<void>;
 	read?(fid: Fid, offset: number, count: number, signal: AbortSignal): Uint8Array | Promise<Uint8Array>;
 	write?(fid: Fid, offset: number, data: Uint8Array, signal: AbortSignal): number | Promise<number>;
-	clunk?(fid: Fid): void;
+	/**
+	 * The client is done with the fid. Closing may act, as a post file sends what was written to it:
+	 * the close is answered once it has, with its error if it throws. `dropped` says the client did
+	 * not close it: its connection went away, or it removed the file. What it left unfinished is
+	 * then thrown away.
+	 */
+	clunk?(fid: Fid, dropped?: boolean): void | Promise<void>;
 }
 
 /** A qid path for a file by its full path in the tree: the same file always gets the same one. */
@@ -67,6 +73,21 @@ export function textFile(path: string, render: (fid: Fid) => string, opts: { mti
 		...(opts.mtime ? { mtime: opts.mtime } : {}),
 		open(fid) {
 			fid.aux = Buffer.from(render(fid), "utf8");
+		},
+		read(fid, offset, count) {
+			return slice(fid.aux as Buffer, offset, count);
+		},
+	};
+}
+
+/** A read-only text file whose content is somewhere else: it is asked for when the file is opened, and the open waits for it. */
+export function askedFile(path: string, text: () => Promise<string>): Node {
+	return {
+		name: base(path),
+		qid: { type: QTFILE, vers: 0, path: qidPath(path) },
+		mode: 0o444,
+		async open(fid) {
+			fid.aux = Buffer.from(await text(), "utf8");
 		},
 		read(fid, offset, count) {
 			return slice(fid.aux as Buffer, offset, count);

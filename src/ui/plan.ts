@@ -1,6 +1,7 @@
 // 7a: the plan card shown before anything runs.
 
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { withCoordinator, withoutCoordinator } from "../plan.ts";
 import type { SwarmPolicy } from "../policy.ts";
 import { fullModelId, type PlanMember, type SwarmPlan } from "../types.ts";
 import { cell, clip, type RenderKit, tokens, usd } from "./format.ts";
@@ -32,13 +33,18 @@ export function workspaceLabel(m: PlanMember): string {
 export function memberCount(plan: SwarmPlan): string {
 	const spawned = plan.members.filter((m) => m.role === "worker" || m.role === "verifier").length;
 	const monitor = plan.members.some((m) => m.role === "monitor") ? " + monitor" : "";
-	return `coordinator + ${spawned} members${monitor}`;
+	return plan.noCoordinator
+		? `${spawned} members${monitor}, no coordinator`
+		: `coordinator + ${spawned} members${monitor}`;
 }
 
-export const mergeLabel = (policy: SwarmPolicy): string =>
-	policy.merge === "user"
+export function mergeLabel(policy: SwarmPolicy, plan: SwarmPlan): string {
+	if (plan.noCoordinator)
+		return "you merge the team's branch; the run ends by itself once the work is done and checked";
+	return policy.merge === "user"
 		? "you merge verified branches; the coordinator proposes the merge"
 		: "the coordinator merges verified branches after you approve";
+}
 
 export interface PlanCardOptions {
 	expanded: boolean;
@@ -90,7 +96,7 @@ export function planLines(
 					t.fg("muted", ` · board ${plan.boardPath}`),
 	);
 	if (plan.snapshot) lines.push(" ".repeat(11) + t.fg("warning", SNAPSHOT_NOTICE));
-	if (!plan.noGit) lines.push(label("merge") + mergeLabel(policy));
+	if (!plan.noGit) lines.push(label("merge") + mergeLabel(policy, plan));
 	const cap = policy.budgetUsd ? ` · stops at ${usd(policy.budgetUsd)}` : "";
 	// A local model has no per-token price, so there is no cost to estimate.
 	if (plan.estimatedCostUsd !== undefined && (m.price.input > 0 || m.price.output > 0)) {
@@ -130,18 +136,29 @@ export function planLines(
 export function startChoices(plan: SwarmPlan, newAgents: readonly string[] = []): string[] {
 	const spawned = plan.members.filter((m) => m.role === "worker" || m.role === "verifier").length;
 	const worktrees = plan.members.filter((m) => m.workspace.kind === "worktree").length;
-	const shared = plan.members.some((m) => m.workspace.kind === "shared");
 	const agents = newAgents.length
 		? `, makes ${newAgents.length === 1 ? "a new agent" : `${newAgents.length} new agents`} (${newAgents.map((id) => `@${id}`).join(", ")})`
 		: "";
 	return [
 		`Start  · spawns ${spawned} Pi members (pi --mode rpc) on ${fullModelId(plan.model)}${worktrees ? `, creates ${worktrees} worktrees` : ""}${agents}`,
-		"Edit a brief",
-		// Without git there are no worktrees to switch from; without a commit, no checkout to share.
-		...(plan.noGit || plan.snapshot
-			? []
-			: [shared ? "Use a git worktree per editing worker" : "Use one shared checkout instead of worktrees"]),
+		EDIT_BRIEF,
+		...planChanges(plan).map(([words]) => words),
 		"Cancel",
+	];
+}
+
+export const EDIT_BRIEF = "Edit a brief";
+
+/** What the dialog can change about a plan in one step: each choice's words, and the plan it leads to. */
+export function planChanges(plan: SwarmPlan): [words: string, plan: SwarmPlan][] {
+	const shared = plan.members.some((m) => m.workspace.kind === "shared");
+	const where = shared ? "Use a git worktree per editing worker" : "Use one shared checkout instead of worktrees";
+	return [
+		// Without git there are no worktrees to switch from; without a commit, no checkout to share.
+		...(plan.noGit || plan.snapshot ? [] : [[where, toggleWorkspaces(plan)] as [string, SwarmPlan]]),
+		plan.noCoordinator
+			? ["Coordinate it from this session", withCoordinator(plan)]
+			: ["Run it without a coordinator  · members share out the work, and it ends by itself", withoutCoordinator(plan)],
 	];
 }
 

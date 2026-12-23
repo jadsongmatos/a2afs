@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { BoardFiles, type BoardHandler, swarmFiles } from "../src/board/files.ts";
 import { parseMentions } from "../src/board/mentions.ts";
 import { LocalBoard } from "../src/board/store.ts";
+import { type Work, withTask } from "../src/board/work.ts";
 import { memberCard } from "../src/card.ts";
 import { eventOf, POST_KINDS, postTemplate, Signer, verifyEvent } from "../src/identity.ts";
 import { draftText, entryText, parseDraft, parseEntry } from "../src/message.ts";
@@ -37,6 +38,21 @@ describe("parseMentions", () => {
 });
 
 describe("LocalBoard", () => {
+	it("holds an author to its number of posts, without the briefs made in the coordinator's name", async () => {
+		let now = 0;
+		const board = new LocalBoard(tmp(), ROSTER, () => now, { wake: ["mention"], maxPosts: 1, minPostGapS: 5 });
+		for (const id of ["worker-1", "worker-2"])
+			board.postSync("coordinator", { to: [id], kind: "brief", text: "Build it" });
+		expect([board.postsLeft("coordinator"), board.gapLeft("coordinator")]).toEqual([1, 0]);
+		await board.post("coordinator", { text: "Both have work" });
+		expect(board.postsLeft("coordinator")).toBe(0);
+		expect(() => board.checkLimits("coordinator", "More")).toThrow("you have used all 1 of your posts");
+		// The work that a member asks for is a post of its own.
+		board.postSync("worker-1", { to: ["worker-2"], kind: "brief", text: "Take the docs" });
+		now = 1000;
+		expect([board.postsLeft("worker-1"), board.gapLeft("worker-1")]).toEqual([0, 4000]);
+	});
+
 	it("appends numbered posts to board.jsonl and reloads them", () => {
 		const dir = tmp();
 		const board = new LocalBoard(dir, ROSTER, () => 1000);
@@ -69,6 +85,47 @@ describe("LocalBoard", () => {
 		expect([told.wake, told.to]).toEqual([undefined, ["coordinator"]]);
 		expect(board.unreadFor("worker-2")).toEqual([1]);
 		expect(board.unreadFor("coordinator")).toEqual([1, 3]);
+	});
+
+	it("sends a toOnly post to those in `to` alone: an @name in its text is only a name", () => {
+		const board = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["channel"] });
+		const text = "@worker-1 ask @verifier, or @worker-2";
+		const typed = board.postSync("user", { to: ["worker-1"], text, toOnly: true });
+		expect([typed.to, typed.wake]).toEqual([["worker-1"], undefined]);
+		expect(["worker-1", "verifier", "worker-2"].map((id) => board.unreadFor(id))).toEqual([[1], [], []]);
+	});
+
+	it("wakes exactly those a post of the run's own says, whoever its text mentions", () => {
+		const board = new LocalBoard(tmp(), [...ROSTER], () => 0, { wake: ["channel"] });
+		const brief = board.postSync("coordinator", {
+			to: ["worker-1"],
+			wake: ["worker-1"],
+			text: "then @verifier checks",
+		});
+		expect([brief.to, brief.wake]).toEqual([["worker-1", "verifier"], ["worker-1"]]);
+		expect([board.unreadFor("worker-1"), board.unreadFor("verifier"), board.unreadFor("worker-2")]).toEqual([
+			[1],
+			[],
+			[],
+		]);
+		const notice = board.postSync("system", { wake: [], text: "for @worker-2's next read" });
+		expect(board.unreadFor("worker-2")).toEqual([]);
+		expect(parseEntry(entryText(notice))).toMatchObject({ to: ["worker-2"], wake: [] });
+	});
+
+	it("takes a member that joins later, from the next post on", () => {
+		const board = new LocalBoard(tmp(), [...ROSTER, "monitor"]);
+		board.postSync("worker-1", { text: "ask @docs about it" });
+		expect(() => board.postSync("worker-1", { to: ["docs"], text: "hello" })).toThrow("Unknown member @docs");
+		board.join("docs", board.last);
+		expect(board.roster).toEqual([...ROSTER, "docs", "monitor"]);
+		// What was said before it joined is no mention of it.
+		expect(board.unreadFor("docs")).toEqual([]);
+		expect(board.postSync("worker-1", { text: "@docs, please write it down" }).to).toEqual(["docs"]);
+		expect(board.unreadFor("docs")).toEqual([2]);
+		// Joining twice changes nothing.
+		board.join("docs");
+		expect([board.roster.length, board.cursors.get("docs")]).toEqual([6, 1]);
 	});
 
 	it("tracks read cursors and unread mentions", () => {
@@ -107,9 +164,34 @@ describe("LocalBoard", () => {
 		expect(board.postSync("coordinator", { kind: "reject", ref: ask.seq, text: "Say which file" }).to).toEqual([
 			"worker-2",
 		]);
-		// The user's posts are not on the roster: the refusal goes on the board for everyone.
+		// The user's request is refused to the user, and wakes no one.
 		const user = board.postSync("user", { text: "make it better" });
-		expect(board.postSync("worker-1", { kind: "reject", ref: user.seq, text: "Better how?" }).to).toEqual([]);
+		const how = board.postSync("worker-1", { kind: "reject", ref: user.seq, text: "Better how?" });
+		expect([how.to, how.wake]).toEqual([["user"], []]);
+	});
+
+	it("takes the user as a recipient, named in To or in the text, whom no post wakes", () => {
+		const board = new LocalBoard(tmp(), ROSTER);
+		expect(board.postSync("worker-1", { to: ["user"], text: "Which Python?" })).toMatchObject({
+			to: ["user"],
+			wake: [],
+		});
+		const both = board.postSync("coordinator", { text: "@User it is done; @verifier signed off" });
+		expect([both.to, both.wake]).toEqual([["user", "verifier"], ["verifier"]]);
+		expect(board.postSync("system", { text: "@user: the run ends", mentionsOnly: true })).toMatchObject({
+			to: ["user"],
+			wake: [],
+		});
+		expect(board.postSync("user", { text: "@user is me, @worker-1" }).to).toEqual(["worker-1"]);
+		expect(board.unreadFor("verifier")).toEqual([both.seq]);
+		const loud = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["channel"] });
+		expect(loud.postSync("worker-1", { text: "@user hello" }).wake).toEqual(["coordinator", "worker-2", "verifier"]);
+		// As many woken as named, and not the same ones: the post says whom it wakes.
+		const thread = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["thread"] });
+		const asked = thread.postSync("verifier", { text: "Which Python?" });
+		const passed = thread.postSync("worker-1", { text: "@user which Python?", ref: asked.seq });
+		expect(passed).toMatchObject({ to: ["user"], wake: ["verifier"] });
+		expect(thread.unreadFor("verifier")).toEqual([passed.seq]);
 	});
 
 	it("refuses a refusal of nothing, of your own post, or of the system's", () => {
@@ -203,11 +285,11 @@ describe("signed posts", () => {
 		/** What a member's process sends: the draft, signed with its key. */
 		const signed = (
 			id: string,
-			d: { text: string; to?: string[]; ref?: number },
+			d: { text: string; to?: string[]; ref?: number; kind?: "brief" } & Work,
 			at = Math.floor(Date.now() / 1000),
 		) => {
 			const t = postTemplate(
-				{ kind: "message", text: d.text, to: d.to ?? [], ...(d.ref ? { ref: d.ref } : {}), created_at: at },
+				{ kind: "message", to: [], ...d, created_at: at },
 				(x) => signers.get(x)?.pubkey,
 				(seq) => board.readSync(seq - 1, undefined, 1).entries[0]?.nostr?.id,
 			);
@@ -216,6 +298,33 @@ describe("signed posts", () => {
 		};
 		return { board, signers, signed };
 	}
+
+	it("takes a brief about a task only with all that its signature has to say of the work", () => {
+		const { board, signers, signed } = signedBoard();
+		const had = [signers.get("coordinator")!.pubkey];
+		const due = (Math.floor(Date.now() / 1000) + 60) * 1000;
+		const task = "Write the parser, and ask @verifier to test it";
+		board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: task, due });
+		board.work = {
+			held: (id, ref) => (id === "worker-1" && ref === 1 ? { n: 1, text: task, had, asker: had[0]!, due } : undefined),
+			concerns: () => ({ waiting: [], told: [] }),
+		};
+		const part = { kind: "brief" as const, to: ["worker-2"], ref: 1 };
+		const post = (d: Parameters<typeof signed>[1]) => () => board.postSync("worker-1", signed("worker-1", d));
+		// Who had it, or the time that is left, is not left out.
+		expect(post({ ...part, text: "The docs", due })).toThrow("its signature does not check");
+		expect(post({ ...part, text: "The docs", had })).toThrow("its signature does not check");
+		expect(post({ ...part, text: "The docs", had, due })()).toMatchObject({ due, to: ["worker-2"] });
+		expect(post({ ...part, to: ["coordinator"], text: "The docs", had, due })).toThrow("@coordinator had this work");
+
+		// One that hands it on has the task's text too, which is not its author's: neither the length nor
+		// the names in it are.
+		const whole = { ...part, whole: true, had, asker: had[0]!, due };
+		const text = withTask("You do it", task);
+		expect(board.wordsOf("worker-1", { ...whole, text })).toBe("You do it");
+		expect(board.wordsOf("worker-1", { ...part, text })).toBe(text);
+		expect(post({ ...whole, text })()).toMatchObject({ whole: true, text, to: ["worker-2"] });
+	});
 
 	it("signs a post with its author's key when the board holds it, and checks a member's own signature", () => {
 		const { board, signers, signed } = signedBoard();
@@ -238,6 +347,10 @@ describe("signed posts", () => {
 			["p", signers.get("coordinator")!.pubkey],
 			["e", e.id, "", "reply"],
 		]);
+		// The user has a key like the others: a post to them is tagged with it.
+		signers.set("user", Signer.generate());
+		const told = eventOf(board.postSync("worker-1", signed("worker-1", { text: "Done", to: ["user"] })))!;
+		expect(told.tags).toEqual([["p", signers.get("user")!.pubkey]]);
 		// The headers carry the event, and the board's file keeps it.
 		expect(parseEntry(entryText(reply))).toEqual(reply);
 		expect(new LocalBoard(board.dir, ROSTER).readSync(0).entries[1]).toEqual(reply);
@@ -331,10 +444,11 @@ describe("board files", () => {
 			);
 			expect((await c.readText("ndb")).match(/^agent=/gm)).toHaveLength(ROSTER.length);
 			await expect(c.ask("agents/worker-1/ctl", "read")).rejects.toThrow(/only @worker-1/);
-			await expect(c.ask("board/post", "hello")).rejects.toThrow(/not a member/);
+			expect(await c.ask("board/post", "hello")).toBe("Refused: @jadson is not a member of this swarm\n");
+			expect(await c.ask("agents/worker-1/post", "hello")).toBe("Refused: @jadson is not a member of this swarm\n");
 			const own = await Client.dial(addr, { uname: "worker-1", aname: "worker-1" });
 			try {
-				expect((await own.readdir("/")).map((d) => d.name)).toEqual(["card", "status", "ctl"]);
+				expect((await own.readdir("/")).map((d) => d.name)).toEqual(["card", "signed", "status", "post", "ctl"]);
 				expect(await own.ask("ctl", "read - 10")).toBe("Last: 1\nPosts: 1\n\n");
 				await expect(own.ask("ctl", "read x")).rejects.toThrow(/usage/);
 				await expect(own.ask("ctl", "jump")).rejects.toThrow(/unknown request/);

@@ -21,6 +21,7 @@ Each `## name` heading starts a section. Text before the first heading is a comm
 | Section                                                                     | Used for                                                                                                              |
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `team`                                                                      | Every member's prompt: who it is, its brief, the team, its workspace, the shared branch, and how each role works      |
+| `no coordinator`                                                            | Every member's prompt in [a run without a coordinator](#a-run-without-a-coordinator), after `team`                    |
 | `board`                                                                     | Every member's prompt: how to use the board tools                                                                     |
 | `wake`                                                                      | Sent with the post numbers each time a post wakes a member                                                            |
 | `wake: coordinator`                                                         | Sent after the board posts that wake the coordinator: the finish rule (`{{finish}}`) and what to do next              |
@@ -31,7 +32,7 @@ Each `## name` heading starts a section. Text before the first heading is a comm
 
 Outside a git repository, members work in subfolders of their own, with no branches. Keeping each member to its folder is a guardrail against model mistakes, not a sandbox: write and edit calls outside the member's folder and its scratch folder (`$TMPDIR`) are refused, and so are bash commands that `cd` or write outside them, as far as the command's own words show (a script or program bash runs is not checked), and a path changed between the check and the write is not caught. In a git repository, each member's git is also pinned to its own worktree (`GIT_DIR` and `GIT_WORK_TREE`; a `git` wrapper first on the member's `PATH` lifts the pin inside a submodule or other repository nested in its worktree or scratch folder). Git commands that put a member's checkout on any branch but its own, create, reset or delete the team branch, a teammate's branch or one outside `swarm/<run-id>/`, push anything but a fast-forward to the team branch, write the shared config (`git config`, remotes, upstreams, submodule init), use the stash or change worktrees are refused. The verifier's checkout stays detached: each time it is woken, or swarm_wait hands it new posts within a turn, the controller moves it to the team branch's latest commit and says which commit that is. At the end of a run, a change to your own checkout (its branch, commit, files, index or config, or other local branches and tags) is reported on the board. There, a section's `(no git)` variant, such as `## team (no git)`, replaces the section; the bundled file has one for each section that mentions branches or commits. A project that overrides a section for git repositories can override its variant the same way.
 
-A member's prompt is `team` and `board`, in that order, appended to Pi's system prompt. Who the member is comes from its SOUL.md (see [Agents](#agents-soulmd-and-memorymd)). The coordinator's prompt, sent when the swarm starts, is the same two sections followed by its finish rule (`{{finish}}`). A `## role: <role>` section, which earlier versions had, is refused with a note on where its text goes now: the role's duty into a SOUL.md, and what the run needs from that role into `team`. Tool sections apply to members' tools; the coordinator's tools keep their built-in text.
+A member's prompt is `team` and `board`, in that order, with `no coordinator` between them in a run that has none. It is appended to Pi's system prompt. Who the member is comes from its SOUL.md (see [Agents](#agents-soulmd-and-memorymd)). The coordinator's prompt, sent when the swarm starts, is the same two sections followed by its finish rule (`{{finish}}`). A `## role: <role>` section, which earlier versions had, is refused with a note on where its text goes now: the role's duty into a SOUL.md, and what the run needs from that role into `team`. Tool sections apply to members' tools; the coordinator's tools keep their built-in text.
 
 Placeholders, written `{{name}}`:
 
@@ -42,7 +43,7 @@ Placeholders, written `{{name}}`:
 | `goal`                               | The swarm's goal                                                                                                              |
 | `workspace`                          | Where the member works, generated from its workspace kind                                                                     |
 | `branch`, `own_branch`               | The run's shared branch, and the member's own worktree branch                                                                 |
-| `coordinator`, `verifier`, `workers` | Those members' ids (`workers` as `@a, @b`)                                                                                    |
+| `coordinator`, `verifier`, `workers` | Those members' ids (`workers` as `@a, @b`). In a run without a coordinator, `coordinator` is `user`                           |
 | `minutes`                            | Minutes left, in `time-warning`                                                                                               |
 | `finish`                             | The coordinator's rule for `swarm_finish` (see below)                                                                         |
 | `finish_now`                         | What the coordinator does on a sign-off: finish now, or in a timed run not yet (see below)                                    |
@@ -61,9 +62,28 @@ SWARM.md is the run's script. Who each agent is lives apart from it, in a folder
 
 - Each agent's own process loads both when it starts and adds them to its system prompt, each as a section of its own, next to the project's instructions. A SOUL.md of your own replaces the role's default whole, so it should say the duty too. memory.md goes in whole up to 16 KiB, and past that its newest notes; a note is at most 1000 characters. A note kept during a run is in the prompt from the next run on.
 - The project's instructions are its AGENTS.md files, the same for every agent. Members read only AGENTS.md, never a CLAUDE.md.
-- The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt, and its `remember` tool is active, while a swarm runs.
-- Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. While a swarm runs, the coordinator is held to the same for the members' folders and sessions. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script that bash runs is not checked.
-- An id with no folder yet is a new agent. The plan's Start choice names the new agents it makes, and their folders, each with an empty memory.md and a new key, are made only when you choose Start. You and the system have a folder with a key too, `agents/user/` and `agents/system/`, and so does the monitor, `agents/monitor/`, which has no SOUL.md or memory.md: it is not an agent.
+- The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt while a swarm runs, after those of the folder's [default agent](#the-default-agent-of-a-folder), which your session's agent is at any time.
+- Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. Your session's own agent is held to the same, with a swarm or without one. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script that bash runs is not checked.
+- An id with no folder yet is a new agent. The plan's Start choice names the new agents it makes, and their folders, each with an empty memory.md and a new key, are made only when you choose Start. An agent that joins a run later is made only when you [say yes to it](#new-agents-while-a-run-goes). You and the system have a folder with a key too, `agents/user/` and `agents/system/`, and so does the monitor, `agents/monitor/`, which has no SOUL.md or memory.md: it is not an agent.
+- What is written to an agent while it is in no run waits in its [mailbox](files.md#mailboxes), `~/.pi/agent/mail/<id>/`. That is not in the agent's own folder, since others put messages in it, and only the agent reads it.
+
+### The default agent of a folder
+
+What you type in Pi without naming an agent goes to your session's own agent. That is the default agent of the folder Pi is open in, and its files are in that folder. When you open Pi in a folder, swarmfs copies the default agent's template there, and says which files those were:
+
+| File                           | Holds                                                                                                               |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `AGENTS.md`                    | What every agent that works in the folder should know. It has headings only: fill them in                           |
+| `.pi/agents/default/SOUL.md`   | Who the default agent is, and what its duty is                                                                      |
+| `.pi/agents/default/memory.md` | Its notes, empty at first. Its `remember` tool adds to them, and every later session in the folder starts with them |
+
+- This happens each time you open Pi, and copies only what is missing. A file that is there is never changed.
+- A folder that has instructions already gets no `AGENTS.md`: one of its own, a `CLAUDE.md`, or in a repository, those of a folder above. Pi reads one such file of each folder, so a new one could hide yours.
+- Your home folder and those above it get nothing, since an `AGENTS.md` there would hold for every project below. Neither does a folder of Pi's own, nor one that you told Pi not to trust. `pi -p` copies nothing either, but uses what is there.
+- **A template of your own:** put any of `AGENTS.md`, `SOUL.md` and `memory.md` in `~/.pi/agent/template/`. That folder is then copied in place of swarmfs's: what it lacks is not copied, so an empty one turns this off.
+- The agent's own files are not in git: `.pi/agents/default/.gitignore` keeps them out. Delete that file if you want to commit them. `AGENTS.md` is yours to commit, and members read it either way.
+- Only the default agent reads its SOUL.md and memory.md. It may change its SOUL.md when you tell it how you want it to be. Without a memory.md it has no `remember` tool outside a run.
+- While a swarm runs, the same agent coordinates it: the coordinator's duty comes first then, and what it notes still goes in the folder's memory.md.
 
 ## Settings
 
@@ -78,25 +98,74 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 	"warnMinutes": 10,
 	"finalMinutes": 3,
 	"keepGoing": true,
-	"resumeDelaysS": [30, 60, 120, 240]
+	"resumeDelaysS": [30, 60, 120, 240],
+	"modelSilenceS": 240,
+	"suggestAgents": 3
 }
 ```
 
-| Setting                                           | Default           | Does                                                                                                                     |
-| ------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `maxActiveTurns`                                  | 2                 | Member turns in flight at once, the coordinator's included; other wakes queue                                            |
-| `budgetUsd`                                       | none              | No new turn starts once the spend so far, plus a reserve for each turn in flight, would reach it                         |
-| `merge`                                           | `user`            | `user`: the coordinator proposes the merge and you run it. `coordinator`: it merges after you approve                    |
-| `userPosts`                                       | `via-coordinator` | `via-coordinator`: you talk to the coordinator, which relays. `direct`: the board also lets you post                     |
-| `stallTriage`                                     | `shortcut`        | On a stall, show an alert and `alt+t` (`shortcut`), or open triage (`auto-open`)                                         |
-| `board`                                           | `wake: mention`   | Post limits that `post_message` enforces, and who a post wakes (below)                                                   |
-| `timeLimitMinutes`, `warnMinutes`, `finalMinutes` | none, 10, 3       | A timed run warns everyone `warnMinutes` before the end, then sends a final round and stops after `finalMinutes`         |
-| `keepGoing`                                       | false             | Sends the coordinator back to work when every member is parked and time is left                                          |
-| `resumeDelaysS`                                   | 30, 60, 120, 240  | The waits, in seconds, before each resume of a turn that the model's API cut short ([below](#when-the-models-api-fails)) |
+| Setting                                           | Default          | Does                                                                                                                                                                                                             |
+| ------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coordinator`                                     | true             | `true`: your session coordinates the run. `false`: [no agent does](#a-run-without-a-coordinator). When you start a run, you can still choose the other                                                           |
+| `maxActiveTurns`                                  | 2                | Member turns in flight at once, the coordinator's included; other wakes queue                                                                                                                                    |
+| `budgetUsd`                                       | none             | No new turn starts once the spend so far, plus a reserve for each turn in flight, would reach it                                                                                                                 |
+| `merge`                                           | `user`           | `user`: the coordinator proposes the merge and you run it. `coordinator`: it merges after you approve                                                                                                            |
+| `userPosts`                                       | `direct`         | `direct`: what you say to one agent, as `@worker-1 …`, on the board or from a shell, is a post of yours. `via-coordinator`: only the coordinator hears you, and relays                                           |
+| `stallTriage`                                     | `shortcut`       | On a stall, show an alert and `alt+t` (`shortcut`), or open triage (`auto-open`)                                                                                                                                 |
+| `board`                                           | `wake: mention`  | Post limits that `post_message` enforces, and who a post wakes (below)                                                                                                                                           |
+| `timeLimitMinutes`, `warnMinutes`, `finalMinutes` | none, 10, 3      | A timed run warns everyone `warnMinutes` before the end, then sends a final round and stops after `finalMinutes`                                                                                                 |
+| `keepGoing`                                       | false            | Sends the coordinator back to work when every member is parked and time is left                                                                                                                                  |
+| `resumeDelaysS`                                   | 30, 60, 120, 240 | The waits, in seconds, before each resume of a turn that the model's API cut short, or each new start of a member's process that ended ([below](#when-the-models-api-fails))                                     |
+| `modelSilenceS`                                   | 240              | The longest silence, in seconds, in the middle of a model's reply before its turn is ended and resumed later; 0 turns it off ([below](#when-the-model-stops-answering))                                          |
+| `suggestAgents`                                   | 3                | How many times the agents of one run may ask you for a new agent, or for the computer of one that was introduced; nothing happens without your yes, and 0 turns this off ([below](#new-agents-while-a-run-goes)) |
 
 `swarm_finish` is refused until the work is done: no member's turn is in progress or waits to resume, the workers have landed work (commits on the team branch, or files in each worker's folder outside git), and the verifier has signed off on the latest of it with a `result` post to @coordinator (in git, naming the branch's latest commit, posted while the verifier's checkout was at it, with its last bash command run there too: the controller records both with each sign-off, and a checkout the controller moved after the verifier's last command does not count as tested). Outside git, a sign-off counts when the verifier's own folder holds every worker's files, unchanged (content and execute bits) and at the same paths, they were all there unchanged both before its last bash command started and after it ended (so files copied in by that command are not counted as tested; its own files, such as test output, do not matter), and the workers' files have not changed since; two workers with different files at one path cannot be signed off, and generated files such as `__pycache__` do not count. Who handed off to whom does not matter. A member's refusal of a coordinator's request (a post of kind `reject`, see [the run as files](files.md#posts)) must be answered first: with a corrected request that refs the refusal, a later brief to that member, or a post that refs it and says why the work is dropped. The refusal lists what is missing. In a timed run it is also refused before the last `warnMinutes`, and the coordinator's prompt and wake messages (`{{finish}}`, `{{finish_now}}`) state the minutes left. The coordinator can finish early only by naming a blocker (`swarm_finish`'s `blocker`), which goes on the board. A run that cannot go on ends by itself, as `stopped`, and says why, what a finish still lacks, the budget left and what you can do: when the budget has no room for another member turn and no member is mid-turn (once the coordinator is idle, or at its next post or refused `swarm_finish`), when no worker or verifier is running, or after `swarm_finish` is refused three times in a row with no member posting or landing anything in between. When `swarm_finish` was refused and then every member stopped with no wake pending, the monitor (on its next round) wakes whoever can act on what the refusal lacked, with its reason: the members it names, or the coordinator once members have acted since. With `keepGoing`, no keep-going message is sent while this is pending. It sends at most two such wakes in a run, never the same one twice with nothing changed, and ends the run the next time it finds it stuck. The coordinator's turn also ends after its fifth post (or refused attempt) in a turn with no member posting, since members read posts only once its turn ends, and when it has no posts left. Waiting is bounded too: a `read_board` that returns an empty page, or the same page it already read in this turn with nothing posted since (the page is still returned; paging through history is not a wait), or a bash command that runs `sleep` (by the commands it runs, not its text; refused while a swarm runs), is a wait, and the third wait in a turn ends it. Once a turn ends this way, every later tool call in it is refused; a reply that still has calls Pi ran or refused on its own (malformed arguments, say) aborts the turn. Messages you queued meanwhile are kept: Pi's abort puts them back in the editor, and swarmfs takes them out again and sends them once the turn has settled.
 
 `post_message` refuses a post over `maxLen`, a second post within `minPostGapS` seconds, or a post past `maxPosts`. It returns a tool error that says what to do, for example `Post not sent: wait 3s; the board allows one post every 5s per member.` `wake` sets who a post wakes: `mention` (the default) wakes the members it @mentions, `thread` also wakes everyone in the thread of the post it replies to (`ref`), and `channel` wakes every member.
+
+### A run without a coordinator
+
+Your session coordinates a run unless you say otherwise: its model hands out the work, answers the members and ends the run. A run can do without that. When Pi shows the plan, choose **Run it without a coordinator**, then start it. With the setting `coordinator` at `false`, runs begin that way, and the same place has **Coordinate it from this session**.
+
+- **The briefs are yours.** They are posted as `@user`, with your signature. The members know from their prompt that nobody hands out work, passes messages on or says when the run is over, and they share out the work themselves.
+- **Your session stays free.** Its agent is not a member: it can read the board, and has no other tool of a coordinator's. The members' posts do not start its turns, and its turns cost the run nothing. What the members write to `@user` shows there, and you write to one of them by its name, `@worker-1 …`.
+- **It ends by itself.** The monitor looks every 30 seconds. When nobody is at work, every task has a result, and all that `swarm_finish` asks for is there, the run ends as `done`. Your session then shows what came of each task and which branch to merge. The merge is yours, whatever `merge` says.
+- **When something is missing,** swarmfs wakes whoever can do it and says what it is. It asks for the same thing twice at most, and not again when nothing came of the first time, unless the work or your word has changed since. When a member is gone for good, another gets its task. If that does not help either, the run ends as `stopped` and says what it lacks.
+- **When only you can go on, the run waits.** That is so when a member refused a brief of yours, or ended its turn on a question to `@user`. Pi tells you once. Write to that member by its name, or end the run with `/swarm stop`.
+- **A time limit is only a limit.** The run ends before it when the work is done, and `keepGoing` does nothing, since there is nobody to look for more to do. When the time is up, the run ends as `done` if nothing is missing, and otherwise as `stopped`.
+
+It is still your Pi that runs it: when you close Pi, the run ends. Its `plan.json` says that it has no coordinator, so `/swarm plan <file>` starts it again the same way. Where this page says that something wakes the coordinator, you are told instead.
+
+### Work between agents
+
+The coordinator plans the work, but it is not the only one who may ask for it. Any member can ask another agent for work, split a task that it has, or hand the whole of it on, without going through the coordinator. The section `team` tells members when: a task that one does well alone needs neither. The tools are the board's own:
+
+- **`post_message` with `kind` `brief`** asks the agents in `to` for work. With `ref` set to the post that gave the member its task, it is a part of that task. The answer wakes the member.
+- **`whole`** hands on all of the task, to one agent. Its result goes to whoever asked for the task, and the member is done with it.
+- **`due`** says in how many minutes the result is needed. Work that is not there by then is canceled, and both sides are told.
+- **`whois` with `skill`** lists the agents that can do something, all in the same form: those of the run, of other runs on this computer, and of [other computers](computers.md). An agent's skill is its role, such as `worker` or `verifier`; whoever writes specs, as the coordinator does, also has `spec`.
+
+It stays a request, whoever asks: the agent that gets it may refuse it, and work never goes back to someone who had it before. These briefs count toward `maxPosts` and the other limits of the board. [Files: tasks](files.md#work-that-agents-ask-of-each-other) has the rules, and what the run's files show of it.
+
+You can ask any agent too. On the board (`/swarm board`), write a post that starts with `brief:` and the agents it is for, such as `brief: @worker-1 write README.md`. From a shell, write a post with `Kind: brief`. Either needs `userPosts` set to `direct`, or your yes when `/swarm mount` asks, as every post of yours does.
+
+### New agents while a run goes
+
+The team is not fixed when the run starts. Any agent in it, the coordinator included, may suggest a new one with its tool `suggest_agent`: an id, a role (`worker` or `verifier`), why the team needs it, and the brief it would get. Only you can add it. Until you say yes, all there is of it is a post on the board that says it was suggested: no folder, no key and no process.
+
+Pi asks you as soon as an agent suggests one. The question says who suggests it, whether this host knows the agent from earlier runs (it then keeps its SOUL.md and memory.md), why the team needs it, and the whole brief, which you can edit first.
+
+- **You can put it off.** The run does not wait for your answer, and Pi's footer reminds you. `/swarm suggestions` shows the question again. While the board or `/swarm runs` is open, or while you type, the question does not open by itself.
+- **A no reaches the agent that suggested it,** with your reason if you give one. The same work is not asked about again, under any name.
+- **There are limits.** One suggestion waits for you at a time, and the agents of one run may make 3 in all (`suggestAgents`; with 0 they don't have the tool). `/swarm suggestions off` stops them in this run, and `on` lets them make as many again. When an agent is introduced whose computer you have not accepted, [the question about that](computers.md#when-an-agent-introduces-one-you-cannot-reach) counts as one of them.
+- **You can add one yourself:** `/swarm add-agent docs worker Write README.md: what the program does and how to run it`. You see the same question, and it does not count toward the limit.
+- **Without a screen to ask you on, the answer is no,** and the agent that suggests is told so.
+
+An agent that joins is a member like the others. It has its own folder and key, its own worktree from the team's latest commit (outside git, a subfolder), and its place on the board, in the run's files and in the registry. Its brief is posted for it alone. The others see that it joined the next time they read the board, and nobody is woken for it but the agent that suggested it.
+
+`swarm_finish` waits for an agent that is joining, as for any member at work, but not for a suggestion that you have not answered. A run with no member left would end by itself; with a suggestion open, it waits for your answer first. `swarm_finish` needs the sign-off of every verifier that is running, so a verifier that joins signs off too, and can take over from one that is gone.
+
+No agent joins once the run is ending: when it is stopped or finished, in the final round of a timed run, or when the budget has no room for another turn. A question that is still open then goes away. When an agent you said yes to does not start, nothing of it is left, and you and the agent that suggested it are told why.
 
 ### When the model's API fails
 
@@ -108,6 +177,7 @@ Pi first tries the failed request again by itself. For a 429, a 5xx, or a connec
 - **In a timed run,** a turn is not resumed when its wait would end after the time limit. The final round gives everyone a fresh start: a turn that fails there is resumed within its `finalMinutes`.
 - **The board and your screen** say who failed, with what error, and when the turn resumes or why it does not. These posts wake no one, whatever `wake` says, except when a member is not resumed any more: that wakes the coordinator, which can give the member one more try with a mention, or give its work to someone else. The board says so once.
 - **Meanwhile,** an agent that waits to resume is still at work: `swarm_finish` is refused, the monitor does not report a stall, and posts for the agent come with the resume. You do not have to wait: your own post that mentions the agent, or a nudge from the board, resumes it at once.
+- **A due resume needs a free turn,** one of the `maxActiveTurns`, like any wake. With a slow API that can take many minutes: until then, the agent's row says `resumes when another turn ends`.
 
 To get past longer failures without ending the turn, raise Pi's own retry in `~/.pi/agent/settings.json`, which your session and every member read:
 
@@ -116,3 +186,71 @@ To get past longer failures without ending the turn, raise Pi's own retry in `~/
 ```
 
 Pi then waits 5, 10, 20, 40, 60 and 60 seconds (`retry.maxAgentDelayMs`, 60 seconds by default, caps each wait), about 3 minutes in all, before swarmfs's own waits start. The setting applies to every Pi session of yours, not only to swarms. Pi does not wait for a server's `Retry-After` in these retries.
+
+### When the model stops answering
+
+An API can also send part of a reply and then nothing, with no error and with the connection still open. Pi waits 5 minutes for the next piece and then asks again in the same turn, which can hang again. If the API sends empty lines to keep the connection open, Pi waits for as long as they come. Until then the turn holds one of the `maxActiveTurns`, and the agent looks busy.
+
+So swarmfs watches the replies of the members and of the coordinator. When a reply has started and then sends nothing for `modelSilenceS` seconds (240 by default), swarmfs ends the turn and treats it as [an API failure](#when-the-models-api-fails): the turn resumes in the same session, with the same waits, limits and notices. The board and your screen say, for example:
+
+```text
+worker-1's turn failed because the model stopped answering (nothing for 4 min in the middle of a reply). swarmfs resumes it in 30 s, at 10:04:28 (resume 1 of 4).
+```
+
+- **What counts:** only the silence between two pieces of the same reply. A slow reply that still moves goes on, also when it is only thinking. So do a tool that runs for long, Pi's waits before it tries again, and a compaction. A model that thinks without showing it is left to Pi's limit (below).
+- **Your session:** when swarmfs ends the coordinator's turn, what you were typing stays in the editor, and the messages you had queued are sent. A turn that you abort yourself is not resumed.
+- **Long files:** some APIs send a tool call only once it is whole, so a model that writes a long file is silent meanwhile: about 90 seconds for 12 KB at 45 tokens a second. If that ends turns that were fine, raise `modelSilenceS`. The resumed turn is told to write a long file in smaller parts.
+- **In a timed run,** the final round (`finalMinutes`, 3) is shorter than the default limit, so a reply that hangs in it is not ended in time. Lower `modelSilenceS` if that matters more to you than long files.
+- **To turn it off,** set `modelSilenceS` to 0. Only Pi's limit is left then.
+
+This is not the monitor's [stall alert](#when-a-member-stalls), which is about a member that gets nowhere.
+
+**Before the first piece** of a reply, swarmfs does not judge the silence. The request may stand in the API's queue for minutes, and asking again loses its place there. Pi's own limit applies, `httpIdleTimeoutMs`: 5 minutes, and then Pi asks again. If your API often needs that long to start, raise the limit in `~/.pi/agent/settings.json`, which your session and every member read:
+
+```json
+{ "httpIdleTimeoutMs": 900000 }
+```
+
+Pi then waits up to 15 minutes for a reply to start. A reply that hangs in the middle is still ended after `modelSilenceS`, so keep that one below Pi's limit. The setting applies to every Pi session of yours, not only to swarms.
+
+### When a member's process ends
+
+Each member is a Pi process of its own. When one ends by itself, for example killed because the computer ran out of memory, swarmfs starts it again with `--continue`, in the same session, so the agent keeps its context. The waits are those of [an API failure](#when-the-models-api-fails), `resumeDelaysS`, and so are the limits and the notices. The board and your screen say, for example:
+
+```text
+worker-1's process ended (SIGKILL). swarmfs starts it again in 30 s, at 10:04:28 (start 1 of 4).
+```
+
+- **In the middle of a turn:** the turn goes on once the process runs again. The agent is told that its process ended, and to check the command that was running then: it may have stopped half-way, or still be running. Posts that it had read, and that its session did not get to keep, are given to it again.
+- **Between turns:** the process only starts again, with no request to the model unless posts wait for it. `swarm_finish` does not wait for it.
+- **When it ends each time,** the board says so once, and wakes the coordinator. A post that mentions the member gives it one more try, in the same session.
+- **What it wrote** last to stderr is in the notice when it is an error, such as `process ended (code 1: Error: …)`.
+
+A member that you stop, or replace, does not come back this way. Neither does your own session, the coordinator: when it ends, so does the run.
+
+### When a member stalls
+
+Every 30 seconds the monitor, which follows rules and makes no model calls, looks for a member that gets nowhere:
+
+- **At work, with no post for 5 minutes, while a teammate waits on it.** The time its model took to begin its answers does not count, up to 10 minutes for each answer: the queue of a slow API is not the member's doing. The alert says how much of the silence that was.
+- **The same tool call failing 3 times in a row.**
+- **Parked, with a post that mentions it unread for 2 minutes.** The monitor wakes it again after 1 minute. A member whose turn waits for one of the `maxActiveTurns` is not parked, and its row says `woken · starts when another turn ends`.
+- **Every member parked with nothing unread for 5 minutes,** and the run not finished.
+
+An agent that waits to [resume its turn](#when-the-models-api-fails) is not stalled. The alert goes on the board and in your session, once for each blocker. Press `alt+t`, or run `/swarm triage`, to choose what to do. `stallTriage` opens it by itself.
+
+## Every run at once
+
+`/swarm board` shows the run of this Pi. `/swarm runs` opens a screen with all of them, for reading:
+
+- **The runs that are up on this computer,** in any Pi and any project, each with its goal, how long it has run, how its members stand, its open tasks and its cost.
+- **The agents of [other computers](computers.md)** that you may use, by computer, each with what it is doing.
+- **The finished runs of this project,** the newest first, with how each one ended: `done`, `finished early` for a blocker, `stopped`, `failed`, or `cut off` when its Pi was gone before the run could end. The 50 newest are there, and the older ones are counted.
+
+`enter` opens a run: its members with what each is doing, its tasks with their states, and its 50 latest posts. There, `tab` goes from one part to the next, and `enter` shows the selected row in full. `esc` goes back. A finished run shows how it ended, its members and its last posts, but not its tasks: no file keeps them.
+
+The screen follows the runs while it is open. A post, a task that changes its state and a run that ends show at once. What the members are doing is read again every 2 seconds, and from other computers every 10. A run that does not answer within 5 seconds says so in its line and is asked again, and the others don't wait for it.
+
+It only reads: it changes nothing and wakes no agent. This Pi's own run is there like any other. The line above the keys says where you can act: `/swarm board` for this Pi's run, and its own Pi for another. When a question comes up for you, such as a plan to approve, the title says that it waits, and it opens once you leave the screen.
+
+All of it comes from the [files that each run serves](files.md) and from what a finished run leaves in `.pi/swarms/`, so a program of yours can show the same. Without a screen, `pi -p "/swarm runs"` prints the list once, and [a shell can ask for less](shell.md#every-run-on-this-host).

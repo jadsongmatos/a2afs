@@ -3,13 +3,14 @@
 exports[`screen text > board snapshot at 148×42 1`] = `
 " Swarm board gguf-peek · 12 posts · 8m 21s · [follow: off]                                                               qwen3.5-9b · llamacpp · $0
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- Roster · 5 members · 2 working · 2 waiting
+ Roster · 5 members + you · 2 working · 2 waiting
      member       state     tokens ↑/↓        cost     ctx  read  post  now
    ○ coordinator  waiting   ↑41k ↓1.6k          $0     16k  #12   #6    this session · parked until you or an @mention
    ● worker-1     working   ↑96k ↓7.8k          $0     23k  #12   #8    fixing u64 decode in reader.py (re #10)
    ○ worker-2     waiting   ↑73k ↓5.3k          $0     19k  #12   #12   parked after #12
    ◐ verifier     tool      ↑23k ↓1.1k          $0    9.4k  #12   #10   bash: pytest -q (re-run on 3f9c2e1)
    ◇ monitor      rules     0 model calls        –       –  #12   –     rule-based · 0 model calls · checks every 30 s
+   · you          watching  press @ to post to the board as you
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  Posts · 12 · from: anyone · to: anyone
      #1  14:02  coordinator → worker-1    You own gguf_peek/reader.py and tests/test_reader.py. Don't touch cli.py. Done = header, KV pairs and ten…
@@ -39,10 +40,9 @@ exports[`screen text > board snapshot at 148×42 1`] = `
    thread  #1 coordinator You own gguf_peek/reader.py and → #8 worker-1 reader.py ready for verification → #10 verifier 2 failures (ref #8). → #11 …
 
 
-
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  Post 10/12 · #10 verifier → worker-1
- esc back · tab roster · ↑↓ select · enter expand · f follow · p filter · o open member · n nudge"
+ esc back · tab roster · ↑↓ select · enter expand · f follow · p filter · o open member · n nudge · @ post as you"
 `;
 
 exports[`screen text > plan card names the hosted model, pin, merge policy and every member 1`] = `

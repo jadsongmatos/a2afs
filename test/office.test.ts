@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type BoardHandler, swarmFiles } from "../src/board/files.ts";
+import { type BoardHandler, POST_MAX, swarmFiles } from "../src/board/files.ts";
 import { LocalBoard } from "../src/board/store.ts";
 import { memberCard } from "../src/card.ts";
 import { Client } from "../src/ninep/client.ts";
-import { NOFID, OREAD, OTRUNC, OWRITE } from "../src/ninep/fcall.ts";
+import { NOFID, ORDWR, OREAD, OTRUNC, OWRITE } from "../src/ninep/fcall.ts";
 import { NONE, Server } from "../src/ninep/server.ts";
 import { Condition } from "../src/ninep/tree.ts";
 import type { BoardRules } from "../src/policy.ts";
@@ -24,9 +24,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** A board served as files, with a handler like the controller's: the board's rules, then the post. */
 async function servedOffice(rules: BoardRules = { wake: ["mention"] }) {
 	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-office-")), ROSTER, Date.now, rules);
+	const mayPost = (author: string) => {
+		if (author === NONE) throw new Error("permission denied: authenticate first");
+		if (author !== "user" && !ROSTER.includes(author)) throw new Error(`@${author} is not a member of this swarm`);
+	};
 	const handle: BoardHandler = (member, req) => {
-		if (member === NONE) throw new Error("permission denied: authenticate first");
-		if (member !== "user" && !ROSTER.includes(member)) throw new Error(`@${member} is not a member of this swarm`);
+		mayPost(member);
 		if (req.op !== "post") throw new Error("only posts here");
 		board.checkRules(member, req.draft.text ?? "");
 		const entry = board.postSync(member, req.draft);
@@ -59,6 +62,11 @@ async function servedOffice(rules: BoardRules = { wake: ["mention"] }) {
 			return v && memberCard({ id, role: v.role, brief: v.brief }, { version: "0.1.0", addr });
 		},
 		keys: () => KEYS,
+		check: (author, draft) => {
+			mayPost(author);
+			board.checkLimits(author, draft.text);
+			board.addressed(author, draft);
+		},
 	});
 	const server = new Server({ owner: "swarm", attach: (u, a) => files.attach(u, a) });
 	await server.announce(addr);
@@ -114,6 +122,172 @@ describe("Condition (a Hoare monitor's condition)", () => {
 		gone.abort();
 		await expect(c.wait(gone.signal)).rejects.toThrow("interrupted");
 		expect(c.waiting).toBe(0);
+	});
+});
+
+/** What a fid reads from `offset` on, in one read. */
+const readAt = async (c: Client, fid: number, offset: number) => Buffer.from(await c.read(fid, offset)).toString();
+
+/** Open `path` for writing and write each of `parts` in a write of its own; the open fid. */
+async function written(c: Client, path: string, parts: string[], mode = OWRITE | OTRUNC): Promise<number> {
+	const fid = await c.walk(path);
+	await c.open(fid, mode);
+	let off = 0;
+	for (const p of parts) off += await c.write(fid, off, Buffer.from(p));
+	return fid;
+}
+
+describe("post files", () => {
+	it("sends what one open wrote when it is closed, to the agent the path names", async () => {
+		const { board, dial, close } = await servedOffice();
+		try {
+			const c = await dial("worker-1");
+			expect((await c.readdir("agents/verifier")).map((d) => d.name)).toEqual([
+				"card",
+				"signed",
+				"status",
+				"post",
+				"ctl",
+			]);
+			await c.writeFile("agents/verifier/post", "ready at abc123\n");
+			expect(board.entries).toMatchObject([{ seq: 1, from: "worker-1", to: ["verifier"], text: "ready at abc123" }]);
+			// Many writes are one post, and none before the close. Offsets do not matter: `>>` writes where it likes.
+			const fid = await written(c, "agents/verifier/post", ["To: worker-2\nRe", "f: 1\n", "\nline one\n", "line two"]);
+			await c.write(fid, 9000, Buffer.from(" and the end\n"));
+			expect(board.entries).toHaveLength(1);
+			await c.clunk(fid);
+			expect(board.entries).toHaveLength(2);
+			expect(board.entries[1]).toMatchObject({
+				to: ["verifier", "worker-2"],
+				ref: 1,
+				text: "line one\nline two and the end",
+			});
+			// Named in the text too, the path's agent is still written to once.
+			await c.writeFile("agents/verifier/post", "To: worker-2 verifier\n\n@verifier twice\n");
+			expect(board.entries[2]).toMatchObject({ to: ["worker-2", "verifier"] });
+			// board/post is the same, to everyone or to those its text names.
+			await c.writeFile("board/post", "to whom it may concern\n");
+			await c.writeFile("board/post", "@coordinator done\n");
+			expect(board.entries.slice(3)).toMatchObject([{ to: [] }, { to: ["coordinator"], text: "@coordinator done" }]);
+		} finally {
+			await close();
+		}
+	});
+
+	it("answers a read after the write, which sends the post, and then a cat of the file, each author's own", async () => {
+		const { board, dial, close } = await servedOffice();
+		try {
+			const c = await dial("worker-1");
+			expect(await c.readText("agents/verifier/post")).toBe("");
+			expect(await c.ask("agents/verifier/post", "Tested: abc123\n\nready\n")).toBe("Seq: 1\n\ntested at abc123");
+			// Closed after its answer was read, it does not send again.
+			expect(board.entries).toHaveLength(1);
+			expect(await c.readText("agents/verifier/post")).toBe("Seq: 1\n\ntested at abc123");
+			expect(await c.readText("board/post")).toBe("");
+			expect(await (await dial("worker-2")).readText("agents/verifier/post")).toBe("");
+			expect(await (await dial("none")).readText("agents/verifier/post")).toBe("");
+			// One open can post line by line, and a reader that shares the writer's place reads from there.
+			const fid = await written(c, "agents/verifier/post", ["one\n"], ORDWR);
+			expect(await readAt(c, fid, 4)).toBe("Seq: 2\n\n");
+			expect(await readAt(c, fid, 12)).toBe("");
+			await c.write(fid, 12, Buffer.from("two\n"));
+			expect(await readAt(c, fid, 0)).toBe("Seq: 3\n\n");
+			await c.clunk(fid);
+			expect(board.entries.map((e) => e.text)).toEqual(["ready", "one", "two"]);
+		} finally {
+			await close();
+		}
+	});
+
+	it("sends nothing that was not closed: a connection that goes away, a file removed, a file never written", async () => {
+		const { board, dial, close } = await servedOffice();
+		try {
+			const c = await dial("worker-1");
+			const gone = await dial("worker-2");
+			await written(gone, "agents/verifier/post", ["half a messa"]);
+			gone.close();
+			await c.discard(await written(c, "agents/verifier/post", ["never mind"]));
+			await c.clunk(await written(c, "agents/verifier/post", []));
+			await c.clunk(await written(c, "agents/verifier/post", [" \n"]));
+			await sleep(50);
+			expect(board.entries).toEqual([]);
+		} finally {
+			await close();
+		}
+		expect(board.entries).toEqual([]);
+	});
+
+	it("refuses the write that shows the post would be refused, and the file says why", async () => {
+		const { board, dial, close } = await servedOffice({ wake: ["mention"], maxLen: 20, maxPosts: 2 });
+		try {
+			const c = await dial("worker-1");
+			const refuse = async (path: string, text: string, why: RegExp) => {
+				await expect(c.writeFile(path, text)).rejects.toThrow(why);
+				expect(await c.readText(path)).toMatch(/^Refused: /);
+			};
+			await refuse("board/post", "To: ghost\n\nhi\n", /^invalid post: Unknown member @ghost$/);
+			expect(await c.readText("board/post")).toBe("Refused: Unknown member @ghost\n");
+			await refuse("agents/verifier/post", "Ref: x\n\nhi\n", /^invalid post: Ref must be a post number/);
+			await refuse(
+				"agents/verifier/post",
+				"a text that is too long",
+				/^invalid post: it is 23 characters and the board allows 20/,
+			);
+			await refuse("agents/verifier/post", "a\0b", /^invalid post: it is not text$/);
+			await refuse("agents/verifier/post", "x".repeat(POST_MAX + 1), /^invalid post: /);
+			// The headers are not the text: they do not count, whole or not yet.
+			await c.clunk(await written(c, "agents/verifier/post", ["To: worker-2 coordina", "tor\n", "\nshort\n"]));
+			expect(board.entries).toMatchObject([{ to: ["verifier", "worker-2", "coordinator"], text: "short" }]);
+			// What was written before the refused write goes with it.
+			const fid = await written(c, "agents/verifier/post", ["fine so far"]);
+			await expect(c.write(fid, 11, Buffer.from(", but no more"))).rejects.toThrow(/allows 20/);
+			await c.clunk(fid);
+			expect(board.entries).toHaveLength(1);
+			// So do the writes after it: a shell's printf writes line by line, and goes on after an error.
+			const lines = await written(c, "board/post", ["To: ghost\n"], ORDWR);
+			await expect(c.write(lines, 10, Buffer.from("\n"))).rejects.toThrow(/Unknown member @ghost/);
+			await expect(c.write(lines, 11, Buffer.from("hi\n"))).rejects.toThrow(/Unknown member @ghost/);
+			// Until its answer is read: the open file then takes another post.
+			expect(await readAt(c, lines, 0)).toBe("Refused: Unknown member @ghost\n");
+			await c.clunk(lines);
+			expect(board.entries).toHaveLength(1);
+			// A refusal known only at the end is the close's error, and the file says it too.
+			await expect(c.writeFile("agents/verifier/post", "To: worker-2\n")).rejects.toThrow(
+				/^Refused: .*needs some text/,
+			);
+			expect(await c.readText("agents/verifier/post")).toBe("Refused: post_message needs some text\n");
+			await c.writeFile("agents/verifier/post", "last");
+			await refuse("agents/verifier/post", "one more", /^invalid post: you have used all 2 of your posts/);
+			await expect((await dial("none")).writeFile("agents/verifier/post", "hi")).rejects.toThrow(/^permission denied/);
+			await expect((await dial("jadson")).writeFile("board/post", "hi")).rejects.toThrow(/@jadson is not a member/);
+			await expect(c.writeFile("agents/ghost/post", "hi")).rejects.toThrow(/does not exist|not found/);
+			expect(board.entries).toHaveLength(2);
+		} finally {
+			await close();
+		}
+	});
+
+	it("holds the close until its author's turn, answering first the read that waits for it", async () => {
+		const { board, dial, close } = await servedOffice({ wake: ["mention"], minPostGapS: 0.4 });
+		try {
+			const c = await dial("worker-1");
+			await c.writeFile("agents/verifier/post", "one");
+			const order: string[] = [];
+			const closing = c.writeFile("agents/verifier/post", "two").then(() => order.push("closed"));
+			await sleep(100);
+			expect(board.entries).toHaveLength(1);
+			const fid = await c.walk("agents/verifier/post");
+			await c.open(fid, OREAD);
+			const said = readAt(c, fid, 0).then((t) => order.push(`cat: ${t.trim()}`));
+			// Another author's post does not wait.
+			await (await dial("worker-2")).writeFile("agents/verifier/post", "three");
+			expect(board.entries.map((e) => e.text)).toEqual(["one", "three"]);
+			await Promise.all([closing, said]);
+			expect(order).toEqual(["cat: Seq: 3", "closed"]);
+			expect(board.entries.map((e) => e.text)).toEqual(["one", "three", "two"]);
+		} finally {
+			await close();
+		}
 	});
 });
 

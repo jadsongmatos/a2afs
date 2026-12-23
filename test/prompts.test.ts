@@ -7,7 +7,7 @@ import { LocalBoard } from "../src/board/store.ts";
 import { finishNow, memberPrompt, promptVars, specsText } from "../src/controller/controller.ts";
 import { defaultSoul } from "../src/home.ts";
 import { onlyAgentsMd, outsideWorkspace, postedText, toolText } from "../src/member.ts";
-import { buildPlan, type PlanInput, planningPrompt, relativeBriefs } from "../src/plan.ts";
+import { buildPlan, type PlanInput, planningPrompt, relativeBriefs, withoutCoordinator } from "../src/plan.ts";
 import { loadPrompts, NO_GIT, parseSwarmMd, render, SECTIONS, section, TOOLS, withoutGit } from "../src/prompts.ts";
 import type { HostedModel } from "../src/types.ts";
 
@@ -37,7 +37,9 @@ const dir = () => mkdtempSync(join(tmpdir(), "swarm-md-"));
 describe("SWARM.md", () => {
 	it("bundles every section and tool text, with known placeholders only", () => {
 		const p = loadPrompts(dir(), {});
-		expect(Object.keys(p.sections).sort()).toEqual([...SECTIONS, ...SECTIONS.map((s) => `${s}${NO_GIT}`)].sort());
+		// One section is the same with git and without.
+		const twice = SECTIONS.filter((s) => s !== "no coordinator");
+		expect(Object.keys(p.sections).sort()).toEqual([...SECTIONS, ...twice.map((s) => `${s}${NO_GIT}`)].sort());
 		expect(Object.keys(p.tools).sort()).toEqual([...TOOLS].sort());
 		expect(p.sources).toHaveLength(1);
 		expect(p.hash).toMatch(/^[0-9a-f]{8}$/);
@@ -68,6 +70,21 @@ describe("SWARM.md", () => {
 		expect(nv).toContain("copies every worker's whole folder into its own, unchanged, so each file keeps its path");
 		expect(nv).toContain("If two workers have different files at the same path, it does not sign off");
 		expect(nv).not.toContain("detached");
+	});
+
+	it("tells each member of a run without a coordinator that the team does what one would do", () => {
+		const p = loadPrompts(dir(), {});
+		const alone = withoutCoordinator(plan);
+		for (const noGit of [false, true])
+			for (const id of ["worker-1", "verifier"]) {
+				const m = alone.members.find((x) => x.id === id)!;
+				const text = memberPrompt(alone, m, "/tmp/wt", p, "swarm/run/main", noGit);
+				expect(text).toContain("in a team of 3 working on this goal");
+				expect(text).toContain("This run has no coordinator. Your brief comes from the user");
+				expect(text).not.toContain("@coordinator");
+				expect(text).not.toContain("{{");
+				expect(memberPrompt(plan, m, "/tmp/wt", p, "swarm/run/main", noGit)).not.toContain("has no coordinator");
+			}
 	});
 
 	it("gives each role a default soul: its duty, the same in any run", () => {
@@ -494,6 +511,16 @@ describe("SWARM.md: starting and finishing reliably", () => {
 		const gap = new LocalBoard(dir(), ["coordinator", "worker-1"], () => 1_000, { minPostGapS: 10, wake: ["mention"] });
 		gap.postSync("worker-1", { text: "handoff" });
 		expect(() => gap.checkRules("worker-1", "sign-off")).toThrow(/^Post not sent: wait 10s; /);
+	});
+
+	it("tells every member when to ask for a part of its task or hand it on, in one short rule", () => {
+		for (const p of both()) {
+			const rule = p.sections.team!.split("\n").find((l) => l.includes("kind brief"))!;
+			expect(rule).toMatch(/^- A task you can do well alone needs no one else\. /);
+			// By the names that the tools have (src/asking.ts, src/member.ts).
+			expect(rule).toMatch(/post_message with kind brief and ref .*`whole`.*whois with a skill/);
+			expect(rule.length).toBeLessThan(330);
+		}
 	});
 
 	it("members read the board once more before swarm_wait", () => {

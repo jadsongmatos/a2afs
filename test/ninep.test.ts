@@ -375,6 +375,39 @@ describe("A mirror", () => {
 		expect((await c.read(fid, 18)).length).toBe(0);
 		await c.clunk(fid);
 	});
+
+	it("closes after the reads in progress have their answer, for as long as it is given", async () => {
+		const t = fixture();
+		const up = await client(await serve(t));
+		/** A mirror of its own, and a read of its log that waits. */
+		const waiting = async (name: string) => {
+			const d = mkdtempSync(join(tmpdir(), "ninep-"));
+			cleanups.push(() => rmSync(d, { recursive: true, force: true }));
+			const server = new Server({ attach: () => mirror(up) });
+			await server.announce(`unix!${join(d, name)}`);
+			const c = await client(`unix!${join(d, name)}`);
+			const fid = await c.walk("log");
+			await c.open(fid, OREAD);
+			const read = c.read(fid, 0).then(
+				(b) => Buffer.from(b).toString(),
+				(err: Error) => err.message,
+			);
+			await until(() => t.pending() === 1);
+			return { server, read };
+		};
+		// No line comes: it hangs up when its time is up.
+		const none = await waiting("none");
+		const from = performance.now();
+		await none.server.close(80);
+		expect(performance.now() - from).toBeGreaterThanOrEqual(75);
+		expect(await none.read).toBe("9P connection closed");
+		await until(() => t.pending() === 0);
+		// The line is on its way from the server behind the mirror when it closes.
+		const last = await waiting("last");
+		t.append("the last line\n");
+		await last.server.close(5000);
+		expect(await last.read).toBe("the last line\n");
+	});
 });
 
 // The server runs in this process, so the 9p commands must not block its event loop: no execFileSync.

@@ -1,0 +1,447 @@
+// The agents outside a run (board/outside.ts): two runs on one host, whose members write to each other
+// as they write to their own. test/remote.test.ts does the same with two computers.
+import { afterEach, describe, expect, it } from "vitest";
+import { handOver, letterText, parseLetter } from "../src/board/outside.ts";
+import { OUTSIDE_MAX } from "../src/board/store.ts";
+import { withTask } from "../src/board/work.ts";
+import { whoisText } from "../src/contacts.ts";
+import { eventOf, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
+import { waiting } from "../src/mail/maildir.ts";
+import { parseEntry } from "../src/message.ts";
+import { attrValue, parseNdb } from "../src/ndb.ts";
+import { type Host, newHost, type Run, startRun, until } from "./helpers/run.ts";
+
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => {
+	for (const fn of cleanups.splice(0).reverse()) await fn();
+});
+
+const host = (): Host => {
+	const h = newHost();
+	cleanups.push(() => h.remove());
+	return h;
+};
+const run = async (h: Host, ids: string[], opts: Parameters<typeof startRun>[2] = {}): Promise<Run> => {
+	const r = await startRun(h, ids, opts);
+	cleanups.push(() => r.end());
+	return r;
+};
+const nextTurns = () => new Promise((r) => setTimeout(r, 50));
+
+describe("a post to an agent of another run", () => {
+	it("reaches it from the author's own board, signed by its author, and its answer comes back", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1"]);
+		const b = await run(h, ["tester", "helper"]);
+		const { entry } = await a
+			.member("worker-1")
+			.post({ to: ["tester"], text: "please test the parser", kind: "result" });
+		expect(entry).toMatchObject({ seq: 1, from: "worker-1", to: ["tester"] });
+		const got = await b.postBy("worker-1");
+		expect(got).toMatchObject({ seq: 1, to: ["tester"], kind: "result", text: "please test the parser" });
+		// The same signed event on both boards: whoever reads either can check it.
+		expect(eventOf(got)).toEqual(eventOf(a.board.entries[0]!));
+		expect(got.nostr?.pubkey).toBe(publicKeyOf("worker-1", h.env));
+		// It is unread for the agent it is for, and for no one else there.
+		expect(b.board.unreadFor("tester")).toEqual([1]);
+		expect(b.board.unreadFor("helper")).toEqual([]);
+
+		await b.member("tester").post({ to: ["worker-1"], ref: got.seq, text: "it passes" });
+		const back = await a.postBy("tester");
+		expect(back).toMatchObject({ to: ["worker-1"], ref: entry.seq, text: "it passes" });
+		expect(a.board.unreadFor("worker-1")).toEqual([back.seq]);
+	});
+
+	it("asks for work as a brief does, and what answers it goes to who asked, named or not", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1"]);
+		const b = await run(h, ["tester", "helper"], { rules: { wake: ["mention"], maxPosts: 2 } });
+		const brief = (text: string) => a.board.postSync("coordinator", { to: ["tester"], kind: "brief", text });
+		const asked = brief("Test the parser, as @helper would");
+		const got = await b.postBy("coordinator");
+		expect(got).toMatchObject({ kind: "brief", to: ["tester"] });
+		expect(b.board.unreadFor("helper")).toEqual([]);
+
+		// Its author cannot read this board, so what answers the brief is sent to them.
+		const { entry } = await b.member("tester").post({ kind: "result", ref: got.seq, text: "it passes" });
+		expect(entry.to).toEqual(["coordinator"]);
+		const back = await a.postBy("tester");
+		expect(back).toMatchObject({ kind: "result", to: ["coordinator"], ref: asked.seq });
+		// A notice about a post from outside is the run's own.
+		expect(a.board.postSync("system", { kind: "system", ref: back.seq, text: "noted" }).to).toEqual([]);
+
+		// The rules of the board there count a brief from outside, and not its own coordinator's.
+		brief("And its speed");
+		const third = brief("And its size");
+		const why = await until(() => a.outside.missedBy(third.seq, "tester"));
+		expect(why).toContain("you have used all 2 of your posts in this run");
+		const said = `#${third.seq} did not reach @tester: ${why}`;
+		expect(await a.postBy("system", said)).toMatchObject({ to: ["coordinator"], ref: third.seq });
+		expect(b.board.entries.filter((e) => e.from === "coordinator")).toHaveLength(2);
+	});
+
+	it("hands a task on to one of another run, whose result does it and reaches who asked first", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1"]);
+		const b = await run(h, ["coordinator", "tester"]);
+		const task = a.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Test the parser" });
+		const on = await a.member("worker-1").post({ to: ["tester"], kind: "brief", whole: true, text: "You know tests" });
+		expect(on.entry).toMatchObject({ ref: task.seq, whole: true, to: ["tester", "coordinator"], wake: [] });
+		const got = await b.postBy("worker-1");
+		expect(got).toMatchObject({ whole: true, to: ["tester"], text: withTask("You know tests", "Test the parser") });
+		expect(await b.status(got.seq)).toMatchObject({ agent: "tester", from: "worker-1", whole: "yes" });
+
+		// It names no one. Its own run's coordinator did not ask for it, for all that it has the same name.
+		const { entry } = await b.member("tester").post({ kind: "result", text: "It passes" });
+		expect(entry.to).toEqual(["worker-1"]);
+		const back = await a.postBy("tester");
+		expect(back).toMatchObject({ to: ["worker-1", "coordinator"], wake: ["coordinator"] });
+		expect(await a.status(task.seq)).toMatchObject({ state: "completed", post: String(back.seq) });
+		expect(await a.status(on.entry.seq)).toMatchObject({ state: "completed", parent: String(task.seq) });
+	});
+
+	it("tells who asked for a task that one of another run hands it on there, and brings the result", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1"]);
+		const b = await run(h, ["tester", "helper"]);
+		const task = a.board.postSync("coordinator", { to: ["tester"], kind: "brief", text: "Test the parser" });
+		const there = await b.postBy("coordinator");
+		await b.member("tester").post({ to: ["helper"], kind: "brief", whole: true, ref: there.seq, text: "You do it" });
+		const on = await a.postBy("tester");
+		expect(on).toMatchObject({ to: ["coordinator"], wake: [], ref: task.seq, whole: true });
+		expect(await a.status(task.seq)).toMatchObject({
+			state: "working",
+			why: `@tester handed it on to @helper (task ${on.seq})`,
+		});
+		await b.member("helper").post({ kind: "result", text: "It passes" });
+		const back = await a.postBy("helper");
+		expect(back.to).toEqual(["coordinator", "tester"]);
+		expect(a.board.unreadFor("coordinator")).toEqual([back.seq]);
+		expect(await a.status(task.seq)).toMatchObject({ state: "completed", handed: String(on.seq) });
+	});
+
+	it("passes a result on to a third run, which asked for the work first", async () => {
+		const h = host();
+		const a = await run(h, ["lead"]);
+		const b = await run(h, ["worker-5"]);
+		// It cannot name lead, since it has a member of its own by that name.
+		const c = await run(h, ["tester", "lead"]);
+		await a.member("lead").post({ to: ["worker-5"], kind: "brief", text: "Test the parser" });
+		const got = await b.postBy("lead");
+		await b.member("worker-5").post({ to: ["tester"], kind: "brief", whole: true, ref: got.seq, text: "You do it" });
+		await c.postBy("worker-5");
+		await c.member("tester").post({ kind: "result", text: "It passes" });
+		const back = await a.postBy("tester");
+		expect(back).toMatchObject({ to: ["lead", "worker-5"], kind: "result" });
+		expect(await a.status(1)).toMatchObject({ state: "completed", post: String(back.seq) });
+		// Each board has it once.
+		await nextTurns();
+		for (const r of [a, b, c]) expect(r.board.entries.filter((e) => e.text === "It passes")).toHaveLength(1);
+	});
+
+	it("asks who handed work on to bring its result, when that does not reach who asked first", async () => {
+		const h = host();
+		const a = await run(h, ["lead", "helper"]);
+		const b = await run(h, ["tester", "helper"]);
+		await a.member("lead").post({ to: ["tester"], kind: "brief", text: "Test the parser" });
+		await b.postBy("lead");
+		await b.member("tester").post({ to: ["helper"], kind: "brief", whole: true, text: "You do it" });
+		await a.postBy("tester");
+		const done = await b.member("helper").post({ kind: "result", text: "It passes" });
+		// lead's own run has a helper too, whose key this is: there, only that one posts as helper.
+		const said = await b.postBy("system");
+		expect(said.to).toEqual(["helper", "tester"]);
+		expect(said.text).toBe(
+			`#${done.entry.seq} did not reach @lead: helper is a member of that run: it posts there itself. @tester had that work first: post its result to @lead`,
+		);
+		await b.member("tester").post({ to: ["lead"], kind: "result", ref: 1, text: "helper says it passes" });
+		await a.postBy("tester", "helper says it passes");
+		expect(await a.status(1)).toMatchObject({ state: "completed" });
+	});
+
+	it("does not take work back to one who had it, whichever run the brief comes from", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1"]);
+		const b = await run(h, ["tester"]);
+		a.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Write the parser" });
+		await a.member("worker-1").post({ to: ["tester"], kind: "brief", ref: 1, text: "Test my part" });
+		const got = await b.postBy("worker-1");
+		for (const who of ["worker-1", "coordinator"])
+			await expect(
+				b.member("tester").post({ to: [who], kind: "brief", ref: got.seq, text: "You do it" }),
+			).rejects.toThrow(`Post not sent: @${who} had this work before you, and nobody gets the same work twice`);
+
+		// A board that does not check it does not get past the one it writes to.
+		const tester = signerOf("tester", h.env);
+		const brief = (tags: string[][]) => {
+			const to = publicKeyOf("worker-1", h.env)!;
+			const post = { kind: "brief" as const, text: "You do it", to: ["worker-1"], created_at: Date.now() / 1000 };
+			const t = postTemplate(
+				{ ...post, created_at: Math.floor(post.created_at) },
+				() => to,
+				() => undefined,
+			);
+			return letterText({ event: tester.sign({ ...t, tags: [...t.tags, ...tags] }), to: [to] });
+		};
+		const user = await a.dial("user");
+		const hand = (tags: string[][]) => user.ask("board/events", brief(tags));
+		await expect(hand([["had", publicKeyOf("worker-1", h.env)!]])).rejects.toThrow("had this work before");
+		const past = Math.floor(Date.now() / 1000) - 5;
+		await expect(hand([["expiration", String(past)]])).rejects.toThrow(/asks for work by .*, and that time is over/);
+		expect(await hand([["expiration", String(past + 65)]])).toMatch(/^Seq: 3\n/);
+		expect(a.board.entries.at(-1)).toMatchObject({ from: "tester", due: (past + 65) * 1000 });
+	});
+
+	it("is sent by an @name in the text and by the agent's post file, as to a member", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2"]);
+		const b = await run(h, ["tester"]);
+		const { entry } = await a.member("worker-1").post({ text: "@worker-2 and @tester, look at `@decorator` please" });
+		expect(entry.to).toEqual(["worker-2", "tester"]);
+		// Only the member is woken here: the other board wakes the other agent.
+		expect(entry.wake).toBeUndefined();
+		expect(a.board.unreadFor("worker-2")).toEqual([entry.seq]);
+		expect((await b.postBy("worker-1")).to).toEqual(["tester"]);
+
+		const user = await a.dial("user");
+		await user.writeFile("agents/tester/post", "use only the standard library\n");
+		expect(await user.readText("agents/tester/post")).toMatch(/^Seq: 2\n/);
+		expect(await b.postBy("user")).toMatchObject({ to: ["tester"], text: "use only the standard library" });
+	});
+
+	it("has the agent in the run's files, with the files a member has", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		await run(h, ["tester"], { status: () => "running the tests" });
+		const c = await a.dial();
+		expect((await c.readdir("agents")).map((d) => d.name)).toEqual(["worker-1", "tester"]);
+		expect((await c.readdir("agents/tester")).map((d) => d.name)).toEqual(["card", "signed", "status", "post", "ctl"]);
+		expect(await c.readText("agents/tester/card")).toContain(`pubkey=${publicKeyOf("tester", h.env)}`);
+		expect(await c.readText("agents/tester/status")).toMatch(/^agent=tester .*activity="running the tests"\n$/);
+		await expect(c.ask("agents/tester/ctl", "read")).rejects.toThrow("permission denied: only @tester uses its ctl");
+		// The attach name finds it too, as for a member.
+		expect((await c.readdir("contacts")).map((d) => d.name)).toEqual(["worker-1", "user", "system", "tester"]);
+		// The run's own database lists its members: an agent outside is in the host's registry.
+		expect(await c.readText("ndb")).not.toContain("tester");
+	});
+
+	it("is known to whois before and after it has posted, and when it has gone", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		const me = a.member("worker-1");
+		const whois = async () => whoisText("tester", { text: (await me.contact("tester")) ?? "" }, []);
+		const key = publicKeyOf("tester", h.env)!;
+		expect(await whois()).toMatch(/^@tester is not in this run, but you can write to it as you write to a member/);
+		expect(await whois()).toContain(`signed with its key ${key.slice(0, 8)}…`);
+		expect(await whois()).toContain("@tester is new to you");
+		expect(await whois()).toMatch(/\nagent=tester role=worker state=waiting/);
+		expect(a.files.contact("tester")).toContain("outside=yes");
+
+		await b.member("tester").post({ to: ["worker-1"], text: "hello" });
+		await a.postBy("tester");
+		expect(await (await a.dial()).readText("ndb")).toContain(`agent=tester pubkey=${key}`);
+		await b.end();
+		expect(await whois()).toMatch(
+			/^@tester is an agent of this computer that is in no run now. You can write to it all the same/,
+		);
+		expect(await whois()).toContain(`signed with its key ${key.slice(0, 8)}…`);
+	});
+
+	it("takes no post once its run is ending: it goes to the agent's mailbox, and the author hears it", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		b.outside.closing();
+		const { entry } = await a.member("worker-1").post({ to: ["tester"], text: "are you there?" });
+		expect(await a.postBy("system")).toMatchObject({
+			to: ["worker-1"],
+			ref: entry.seq,
+			text: `@tester is not up now: #${entry.seq} waits in its mailbox until it next joins a run. Do not wait for an answer in this one.`,
+		});
+		expect(waiting("tester", h.env).map((m) => m.message?.text)).toEqual(["are you there?"]);
+		expect(b.board.entries).toEqual([]);
+		// What its own agents write in that time still goes out.
+		await b.member("tester").post({ to: ["worker-1"], text: "my last words" });
+		expect((await a.postBy("tester")).text).toBe("my last words");
+	});
+
+	it("takes a post for one that has posted here and gone, and knows no one that never was", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2"]);
+		const b = await run(h, ["tester"]);
+		await b.member("tester").post({ to: ["worker-1"], text: "hello" });
+		await a.postBy("tester");
+		await b.end();
+		// Its name alone is enough, as it was while it was up.
+		const { entry, note } = await a.member("worker-1").post({ text: "are you there, @tester?" });
+		expect(entry.to).toEqual(["tester"]);
+		expect(note).toMatch(/^@tester is not up now: #2 waits in its mailbox /);
+		expect(waiting("tester", h.env).map((m) => m.message?.text)).toEqual(["are you there, @tester?"]);
+		await expect(a.member("worker-1").post({ to: ["helper"], text: "hi" })).rejects.toThrow("Unknown member @helper");
+	});
+
+	it("tells the author what the other board refused, and wakes no one with the reason", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2"]);
+		await run(h, ["tester"], { rules: { wake: ["mention"], maxLen: 10 } });
+		await a.member("worker-1").post({ to: ["tester"], text: "this is longer than that board allows" });
+		const notice = await a.postBy("system");
+		expect(notice.text).toMatch(/^#1 did not reach @tester: .* it is 37 characters and the board allows 10/);
+		expect(notice.to).toEqual(["worker-1"]);
+		// The agent is up: what its board refuses does not go around the board.
+		expect(waiting("tester", h.env)).toEqual([]);
+	});
+
+	it("carries a refusal to whoever asked, and refuses a post that is too long before it is made", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		const asked = await a.member("worker-1").post({ to: ["tester"], text: "test it" });
+		const there = await b.postBy("worker-1");
+		// The refusal names no one: it goes to the author of what it refuses, here on another board.
+		const no = await b.member("tester").post({ kind: "reject", ref: there.seq, text: "test what?" });
+		expect(no.entry.to).toEqual(["worker-1"]);
+		expect(await a.postBy("tester")).toMatchObject({ kind: "reject", ref: asked.entry.seq, to: ["worker-1"] });
+
+		const long = "x".repeat(OUTSIDE_MAX + 1);
+		await expect(a.member("worker-1").post({ to: ["tester"], text: long })).rejects.toThrow(/has at most 32768/);
+		await expect(a.member("worker-1").post({ text: `@tester ${long}` })).rejects.toThrow(/has at most 32768/);
+		expect((await a.member("worker-1").post({ text: long })).entry.to).toEqual([]);
+	});
+
+	it("keeps a brief and the system's notices in the run, whoever their text names", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1"]);
+		const b = await run(h, ["tester"]);
+		a.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "when it works, ask @tester to look" });
+		a.board.postSync("system", { kind: "system", text: "@worker-1 and @tester are slow" });
+		await nextTurns();
+		expect(a.board.entries.map((e) => e.to)).toEqual([["worker-1"], ["worker-1"]]);
+		expect(b.board.entries).toEqual([]);
+	});
+
+	it("goes on the user's word only where the run takes the user's own posts", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		await run(h, ["tester"], { userPosts: false });
+		await (await a.dial("user")).writeFile("agents/tester/post", "hi");
+		expect((await a.postBy("system")).text).toBe(
+			"#1 did not reach @tester: permission denied: through the coordinator",
+		);
+	});
+});
+
+describe("a letter handed to a board", () => {
+	/** A post signed by `signer`, as a letter for the tester of `b`. */
+	const letter = (h: Host, signer: Signer, text = "hi", over: { kind?: "message" | "alert"; at?: number } = {}) => ({
+		event: signer.sign(
+			postTemplate(
+				{ kind: over.kind ?? "message", text, to: [], created_at: over.at ?? Math.floor(Date.now() / 1000) },
+				() => undefined,
+				() => undefined,
+			),
+		),
+		to: [publicKeyOf("tester", h.env)!],
+	});
+
+	it("is taken once, from a known agent alone, and only through the user's own key", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		const user = signerOf("user", h.env);
+		const mine = letter(h, signerOf("worker-1", h.env));
+		// A connection that proved nothing reads the board's events, and hands over nothing.
+		await expect((await b.dial()).ask("board/events", letterText(mine))).rejects.toThrow(/permission denied/);
+		await expect((await b.dial("tester")).ask("board/events", letterText(mine))).rejects.toThrow(/permission denied/);
+		expect(await handOver(b.addr, mine, user)).toBe("Seq: 1\n");
+		expect(await handOver(b.addr, mine, user)).toBe("Seq: 1\n");
+		expect(b.board.entries).toHaveLength(1);
+
+		await expect(handOver(b.addr, letter(h, Signer.generate()), user)).rejects.toThrow(
+			"knows no agent with the post's key",
+		);
+		const forged = letter(h, Signer.generate());
+		forged.event.pubkey = publicKeyOf("worker-1", h.env)!;
+		await expect(handOver(b.addr, forged, user)).rejects.toThrow(/signature does not check/);
+		const changed = letter(h, signerOf("worker-1", h.env), "one");
+		changed.event.content = "two";
+		await expect(handOver(b.addr, changed, user)).rejects.toThrow(/signature does not check/);
+		// Nor can another process make a member of that run say something there.
+		await expect(handOver(b.addr, letter(h, signerOf("tester", h.env)), user)).rejects.toThrow(
+			"tester is a member of that run: it posts there itself",
+		);
+		const lost = {
+			...mine,
+			to: [publicKeyOf("worker-1", h.env)!],
+			event: letter(h, signerOf("worker-1", h.env), "x").event,
+		};
+		await expect(handOver(b.addr, lost, user)).rejects.toThrow("the post is for no one in that run");
+		expect(b.board.entries).toHaveLength(1);
+		await a.end();
+	});
+
+	it("is refused when its post is not one that goes from board to board", () => {
+		const h = host();
+		const s = Signer.generate();
+		const to = [s.pubkey];
+		const bad = (l: ReturnType<typeof letter>) => () => parseLetter(letterText({ ...l, to }));
+		expect(parseLetter(letterText({ ...letter(h, s), to, replyTo: "unix!/tmp/x", from: "worker-1" }))).toMatchObject({
+			to,
+			replyTo: "unix!/tmp/x",
+			from: "worker-1",
+		});
+		expect(bad(letter(h, s, "x", { kind: "alert" }))).toThrow("a post of kind alert stays on its own board");
+		expect(bad(letter(h, s, "x", { at: Math.floor(Date.now() / 1000) - 700 }))).toThrow(/more than 10 minutes/);
+		expect(bad(letter(h, s, "\u001b[2J"))).toThrow(/control characters/);
+		expect(bad(letter(h, s, "x".repeat(OUTSIDE_MAX + 1)))).toThrow(/over 32768 characters/);
+		expect(bad(letter(h, s, " \n"))).toThrow("the post has no text");
+		expect(() => parseLetter("To: abc\n\n{}")).toThrow(/a letter is/);
+		expect(() => parseLetter(letterText({ ...letter(h, s), to: ["abc"] }))).toThrow(/public keys/);
+		expect(() => parseLetter(letterText({ ...letter(h, s), to: [] }))).toThrow(/public keys/);
+	});
+
+	it("leaves the board's events readable while it takes letters", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		const c = await b.dial();
+		const read = c.walk("board/events").then(async (fid) => {
+			await c.open(fid, 0);
+			return Buffer.from(await c.read(fid, 0)).toString();
+		});
+		await a.member("worker-1").post({ to: ["tester"], text: "one" });
+		expect(JSON.parse(await read)).toMatchObject({ content: "one", pubkey: publicKeyOf("worker-1", h.env) });
+		const post = parseEntry(await c.readText("board/1"));
+		expect([post.from, post.to, post.nostr?.pubkey]).toEqual(["worker-1", ["tester"], publicKeyOf("worker-1", h.env)]);
+		expect(attrValue(parseNdb(await c.readText("contacts/worker-1"))[0]!, "outside")).toBe("yes");
+	});
+});
+
+describe("two runs with an agent of one name", () => {
+	it("each keep it as their own member", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2"]);
+		const b = await run(h, ["worker-1", "tester"]);
+		await a.member("worker-2").post({ to: ["worker-1"], text: "for the one here" });
+		await nextTurns();
+		expect(b.board.entries).toEqual([]);
+		expect(a.outside.names()).toEqual(["tester"]);
+		// The same agent, in both runs at once: its post from the other run is not made here in its name.
+		await a.member("worker-1").post({ to: ["tester"], text: "hi" });
+		expect((await a.postBy("system")).text).toMatch(/worker-1 is a member of that run: it posts there itself/);
+	});
+});
+
+describe("the wait for a post from outside", () => {
+	it("is answered by the letter itself, as by a post made there", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		const inbox = (await b.dial("tester")).readText("inbox");
+		await nextTurns();
+		await a.member("worker-1").post({ to: ["tester"], text: "wake up" });
+		expect(await inbox).toMatch(/From: worker-1\nTo: tester\nKind: message\n\nwake up\n$/);
+		await until(() => b.board.entries.length === 1);
+	});
+});

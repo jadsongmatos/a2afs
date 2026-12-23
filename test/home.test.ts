@@ -1,7 +1,16 @@
 // Each agent's own folder: its SOUL.md and memory.md, which only it reads and changes.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	defaultSoul,
@@ -10,13 +19,17 @@ import {
 	loadMemory,
 	loadSoul,
 	MEMORY_MAX,
+	mailboxOf,
 	makeHome,
 	memorySection,
 	NOTE_MAX,
 	othersFiles,
 	remember,
 	soulSection,
+	unmakeHome,
+	usersFiles,
 } from "../src/home.ts";
+import { makeKey } from "../src/identity.ts";
 
 /** A host of its own: Pi's agent folder in a fresh temporary folder. */
 function host() {
@@ -46,6 +59,30 @@ describe("an agent's own folder", () => {
 		writeFileSync(join(home, "memory.md"), "- 2026-12-01: keep me\n");
 		makeHome("worker-1", env);
 		expect(readFileSync(join(home, "memory.md"), "utf8")).toBe("- 2026-12-01: keep me\n");
+	});
+
+	it("is taken away again only while it holds no more than it was made with", () => {
+		const { env } = host();
+		const make = (id: string) => {
+			const home = makeHome(id, env);
+			makeKey(id, env);
+			return home;
+		};
+		const fresh = make("fresh");
+		unmakeHome("fresh", env);
+		expect(existsSync(fresh)).toBe(false);
+		unmakeHome("fresh", env);
+		for (const [file, text] of [
+			["memory.md", "- 2026-12-01: keep me\n"],
+			["SOUL.md", ""],
+			["contacts", ""],
+		] as const) {
+			const home = make("known");
+			writeFileSync(join(home, file), text);
+			unmakeHome("known", env);
+			expect(existsSync(join(home, "key")), file).toBe(true);
+			rmSync(join(home, file));
+		}
 	});
 
 	it("loads the agent's own SOUL.md, or its role's default when it has none or an empty one", () => {
@@ -153,6 +190,28 @@ describe("other agents' files", () => {
 		expect(othersFiles("coordinator", { env })(join(agents, "ana", "SOUL.md"))).toContain("is @ana's own");
 	});
 
+	it("are the mailboxes of others: an agent reads its own, and the coordinator the user's", () => {
+		const { env } = host();
+		for (const id of ["ana", "bruno", "coordinator"]) makeHome(id, env);
+		const letter = (id: string) => join(mailboxOf(id, env), "new", "1766454600.M1P1Q1R0.host");
+		mkdirSync(join(mailboxOf("bruno", env), "new"), { recursive: true });
+		writeFileSync(letter("bruno"), "From: user\n\nfor Bruno\n");
+		const ana = othersFiles("ana", { env });
+		expect(ana(letter("ana"))).toBeUndefined();
+		for (const path of [letter("bruno"), mailboxOf("bruno", env), dirname(mailboxOf("bruno", env)), letter("user")])
+			expect(ana(path)).toBe(
+				`${path} is not your mailbox, which is ${mailboxOf("ana", env)}: only its owner reads it. To write to an agent, post to it.`,
+			);
+		// A link from elsewhere is no way in.
+		const link = join(dirname(env.PI_CODING_AGENT_DIR), "link");
+		symlinkSync(mailboxOf("bruno", env), link);
+		expect(ana(join(link, "new"))).toContain("is not your mailbox");
+		// The coordinator is the user's own session, where what is written to the user is shown.
+		const coordinator = othersFiles("coordinator", { env });
+		expect(coordinator(letter("user"))).toBeUndefined();
+		expect(coordinator(letter("bruno"))).toContain(`is not your mailbox, which is ${mailboxOf("user", env)}`);
+	});
+
 	it("are the agent's own key too, and the user's socket for the shell", () => {
 		const { root, env, agents } = host();
 		makeHome("ana", env);
@@ -168,6 +227,48 @@ describe("other agents' files", () => {
 			`${socket} is the user's socket for the shell: what comes through it is posted as @user, so only the user uses it.`,
 		);
 		expect(others(join(root, "swarmfs-1", "swarm"))).toBeUndefined();
+	});
+
+	it("are the folder the user mounted the run's files in too, for as long as it is mounted", () => {
+		const { root, env } = host();
+		makeHome("ana", env);
+		const run = join(root, "swarmfs-1");
+		const folder = join(root, "my files");
+		for (const d of [run, folder]) mkdirSync(d);
+		symlinkSync(folder, join(root, "link"));
+		const others = othersFiles("ana", { env, userSocket: join(run, "user") });
+		expect(others(join(folder, "inbox"))).toBeUndefined();
+
+		// mountRun (src/mount.ts) lists it beside the socket.
+		writeFileSync(join(run, "mounts"), `${folder}\n`);
+		const why = "is in the folder where the user reads and posts, as @user, to this swarm: only the user uses it.";
+		expect(others(join(folder, "inbox"))).toContain(`${join(folder, "inbox")} ${why}`);
+		expect(others(folder)).toContain(why);
+		expect(others(join(root, "link", "agents", "bruno", "post"))).toContain(why);
+		expect(others(join(root, "my files 2"))).toBeUndefined();
+		rmSync(join(run, "mounts"));
+		expect(others(join(folder, "inbox"))).toBeUndefined();
+	});
+
+	it("are, whoever asks, the files that say which other computers the user accepts, and the user's sockets", () => {
+		const { root, env } = host();
+		makeHome("ana", env);
+		const ndb = join(env.PI_CODING_AGENT_DIR, "ndb");
+		for (const others of [othersFiles("ana", { env }), othersFiles("coordinator", { env }), usersFiles(env)]) {
+			// Before the file is there too: making it is what an agent must not do.
+			for (const f of ["hosts", "names"])
+				expect(others(join(ndb, f))).toBe(
+					`${join(ndb, f)} says which other computers the user accepts, and their agents' names here: only the user reads or changes it. To them, /swarm hosts explains it.`,
+				);
+			expect(others(ndb)).toContain("no agent uses the folder itself");
+			for (const f of ["agents", "presence", "local"]) expect(others(join(ndb, f))).toBeUndefined();
+			expect(others(join(root, "ndb", "hosts"))).toBeUndefined();
+			expect(others(join(root, "swarmfs-x1", "user"))).toContain("is a socket of the user's for the shell");
+			expect(others(join(root, "swarmfs-x1", "swarm"))).toBeUndefined();
+		}
+		mkdirSync(ndb);
+		symlinkSync(ndb, join(root, "elsewhere"));
+		expect(usersFiles(env)(join(root, "elsewhere", "hosts"))).toContain("which other computers the user accepts");
 	});
 
 	it("are found through a symbolic link too", () => {

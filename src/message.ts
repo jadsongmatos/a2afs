@@ -8,6 +8,7 @@
 //	To: verifier coordinator
 //	Kind: result
 //	Ref: 10
+//	Introduces: tester
 //	Id: 5c83…
 //	Pubkey: 3bf0…
 //	Created: 1766072400
@@ -18,20 +19,30 @@
 //
 // The last five headers are the post's Nostr event (identity.ts): with the kind and the text, they
 // are the whole signed event, so anyone can check a post from its file alone. A member signs what it
-// writes with Pubkey, Created and Sig; the board rebuilds the tags from To and Ref.
+// writes with Pubkey, Created and Sig; the board rebuilds the tags from To, Ref and Card, which has the
+// signed card (introduction.ts) of the agent that the post introduces.
 import type { Message } from "./a2a.ts";
+import { parseDue, type Work } from "./board/work.ts";
+import { POST_KINDS } from "./identity.ts";
 import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
 
-/** What a member posts: the post's own fields, and what its last command ran on (a verifier's sign-off). */
-export interface Draft {
+/**
+ * What a member posts: the post's own fields, and what its last command ran on (a verifier's sign-off).
+ * Who `had` the work of a brief before, and its `asker`, are for its signature alone, and are not
+ * written: the board works them out again from the brief's Ref.
+ */
+export interface Draft extends Work {
 	text: string;
 	to?: MemberId[];
-	kind?: "message" | "result" | "reject";
+	kind?: "message" | "result" | "reject" | "brief";
 	ref?: number;
 	/** The commit the member's checkout was at when its last bash command ended. */
 	tested?: string;
 	/** Without git: the member's folder just before its last bash command started and just after it ended. */
 	ran?: { before: Record<string, string>; after: Record<string, string> };
+	/** An agent that the post introduces to those it is for, and that agent's signed card, as text (introduction.ts). */
+	introduces?: string;
+	card?: string;
 	/** The author's signature of the post as a Nostr event: its key, when it signed, and the signature. */
 	signed?: Signed;
 }
@@ -50,6 +61,9 @@ const ENTRY_HEADERS = [
 	"to",
 	"kind",
 	"ref",
+	"introduces",
+	"whole",
+	"due",
 	"wake",
 	"id",
 	"pubkey",
@@ -57,8 +71,28 @@ const ENTRY_HEADERS = [
 	"tags",
 	"sig",
 ] as const;
-const DRAFT_HEADERS = ["to", "kind", "ref", "tested", "ran", "pubkey", "created", "sig"] as const;
+const DRAFT_HEADERS = [
+	"to",
+	"kind",
+	"ref",
+	"introduces",
+	"card",
+	"whole",
+	"due",
+	"tested",
+	"ran",
+	"pubkey",
+	"created",
+	"sig",
+] as const;
 const KINDS: PostKind[] = ["brief", "result", "message", "reject", "system", "alert"];
+
+/** `line` as one of the headers `known` (any case), or undefined when it is not one. */
+function headerOf(line: string, known: readonly string[]): { name: string; as: string; value: string } | undefined {
+	const m = /^([A-Za-z-]+):[ \t]*(.*?)\r?$/.exec(line);
+	const name = m?.[1]?.toLowerCase();
+	return m && name && known.includes(name) ? { name, as: m[1]!, value: m[2] ?? "" } : undefined;
+}
 
 /**
  * Headers and body. Headers are the leading lines of the form `Name: value` whose name is one of
@@ -71,26 +105,70 @@ export function splitMessage(text: string, known: readonly string[]): { headers:
 	const lines = text.split("\n");
 	let i = 0;
 	for (; i < lines.length; i++) {
-		const m = /^([A-Za-z-]+):[ \t]*(.*?)\r?$/.exec(lines[i]!);
-		const name = m?.[1]?.toLowerCase();
-		if (!m || !name || !known.includes(name)) break;
-		if (headers.has(name)) throw new Error(`Header ${m[1]} given twice`);
-		headers.set(name, m[2] ?? "");
+		const h = headerOf(lines[i]!, known);
+		if (!h) break;
+		if (headers.has(h.name)) throw new Error(`Header ${h.as} given twice`);
+		headers.set(h.name, h.value);
 	}
 	if (lines[i] !== undefined && /^\r?$/.test(lines[i]!)) i++;
 	return { headers, body: lines.slice(i).join("\n") };
 }
 
-const ids = (v: string | undefined): MemberId[] =>
+/** The first line of a post, as its readers are shown it: `#12 @worker-1 → @verifier [message]`. In a mailbox it has no number. */
+const FIRST_LINE = new RegExp(
+	`^(?=[^\\S\\n]*(?:#\\d+[^\\S\\n]+)?@[\\w-]+[^\\[\\n]*\\[(?:${Object.keys(POST_KINDS).join("|")})\\])`,
+	"gmi",
+);
+
+/**
+ * A post's text, as its readers are shown it under the line that says who wrote it. A line in it that
+ * looks like that one gets "> " before it, so that no text passes for a post by someone else.
+ */
+export const shownText = (text: string): string => text.replace(FIRST_LINE, "> ");
+
+/** The names in a To or Wake header, between spaces or commas. */
+export const namesIn = (v: string | undefined): MemberId[] =>
 	(v ?? "")
 		.split(/[\s,]+/)
 		.map((t) => t.replace(/^@/, ""))
 		.filter(Boolean);
 
+/** The agent that a post introduces: one name. */
+function introduced(h: Map<string, string>): MemberId | undefined {
+	const [id, ...more] = namesIn(h.get("introduces"));
+	if (more.length) throw new Error("Introduces takes one agent's name: make a post for each one you introduce");
+	return id;
+}
+
 function positive(name: string, v: string): number {
 	const n = Number(v);
 	if (!Number.isSafeInteger(n) || n < 1) throw new Error(`${name} must be a post number, not ${JSON.stringify(v)}`);
 	return n;
+}
+
+/** The headers that have a post's signature, if it is signed. */
+export const signatureLines = (s: PostSignature | undefined): string[] =>
+	s
+		? [
+				`Id: ${s.id}`,
+				`Pubkey: ${s.pubkey}`,
+				`Created: ${s.created_at}`,
+				`Tags: ${JSON.stringify(s.tags)}`,
+				`Sig: ${s.sig}`,
+			]
+		: [];
+
+/** What a brief says of its work, as headers. */
+const workHeaders = (w: Work): string[] => [
+	...(w.whole ? ["Whole: yes"] : []),
+	...(w.due === undefined ? [] : [`Due: ${new Date(w.due).toISOString()}`]),
+];
+
+/** The same, from its headers. */
+function parseWork(h: Map<string, string>): { whole?: true; due?: number } {
+	const [whole, due] = [h.get("whole")?.trim(), h.get("due")];
+	if (whole && whole !== "yes") throw new Error(`Whole must be yes, or left out, not ${JSON.stringify(whole)}`);
+	return { ...(whole ? { whole: true } : {}), ...(due?.trim() ? { due: parseDue(due) } : {}) };
 }
 
 /**
@@ -106,16 +184,10 @@ export function entryText(e: BoardEntry, opts: { event?: boolean } = {}): string
 		...(e.to.length ? [`To: ${e.to.join(" ")}`] : []),
 		`Kind: ${e.kind}`,
 		...(e.ref ? [`Ref: ${e.ref}`] : []),
+		...(e.introduces ? [`Introduces: ${e.introduces}`] : []),
+		...workHeaders(e),
 		...(e.wake ? [`Wake: ${e.wake.join(" ")}`] : []),
-		...(e.nostr && opts.event !== false
-			? [
-					`Id: ${e.nostr.id}`,
-					`Pubkey: ${e.nostr.pubkey}`,
-					`Created: ${e.nostr.created_at}`,
-					`Tags: ${JSON.stringify(e.nostr.tags)}`,
-					`Sig: ${e.nostr.sig}`,
-				]
-			: []),
+		...(opts.event === false ? [] : signatureLines(e.nostr)),
 	];
 	return `${head.join("\n")}\n\n${e.text}`;
 }
@@ -132,7 +204,7 @@ function seconds(v: string): number {
 }
 
 /** A served post's signature, from its Id, Pubkey, Created, Tags and Sig headers: all or none. */
-function entrySignature(h: Map<string, string>): PostSignature | undefined {
+export function signatureIn(h: Map<string, string>): PostSignature | undefined {
 	const [id, pubkey, created, tags, sig] = ["id", "pubkey", "created", "tags", "sig"].map((k) => h.get(k));
 	if ([id, pubkey, created, tags, sig].every((v) => v === undefined)) return undefined;
 	if (!id || !pubkey || !created || !tags || !sig)
@@ -159,17 +231,20 @@ export function parseEntry(text: string): BoardEntry {
 	const ts = Date.parse(date);
 	if (Number.isNaN(ts)) throw new Error(`Bad date ${date}`);
 	const ref = h.get("ref");
+	const introduces = introduced(h);
 	const wake = h.get("wake");
-	const nostr = entrySignature(h);
+	const nostr = signatureIn(h);
 	return {
 		seq: positive("Seq", seq),
 		ts,
 		from,
-		to: ids(h.get("to")),
+		to: namesIn(h.get("to")),
 		kind,
 		text: body,
 		...(ref ? { ref: positive("Ref", ref) } : {}),
-		...(wake !== undefined ? { wake: ids(wake) } : {}),
+		...(introduces ? { introduces } : {}),
+		...parseWork(h),
+		...(wake !== undefined ? { wake: namesIn(wake) } : {}),
 		...(nostr ? { nostr } : {}),
 	};
 }
@@ -180,11 +255,22 @@ export function draftText(d: Draft): string {
 		...(d.to?.length ? [`To: ${d.to.join(" ")}`] : []),
 		...(d.kind ? [`Kind: ${d.kind}`] : []),
 		...(d.ref ? [`Ref: ${d.ref}`] : []),
+		...(d.introduces ? [`Introduces: ${d.introduces}`] : []),
+		...(d.card ? [`Card: ${d.card}`] : []),
+		...workHeaders(d),
 		...(d.tested ? [`Tested: ${d.tested}`] : []),
 		...(d.ran ? [`Ran: ${JSON.stringify(d.ran)}`] : []),
 		...(d.signed ? [`Pubkey: ${d.signed.pubkey}`, `Created: ${d.signed.created_at}`, `Sig: ${d.signed.sig}`] : []),
 	];
 	return head.length ? `${head.join("\n")}\n\n${d.text}` : `\n${d.text}`;
+}
+
+/** Whether a draft written so far has all its headers: one of its lines is not a header, nor, for the last, the start of one. */
+export function headersOver(text: string): boolean {
+	const lines = text.split("\n");
+	const last = lines.pop()!.toLowerCase();
+	const canBe = DRAFT_HEADERS.some((h) => `${h}:`.startsWith(last) || last.startsWith(`${h}:`));
+	return !canBe || lines.some((line) => !headerOf(line, DRAFT_HEADERS));
 }
 
 const isMap = (v: unknown): v is Record<string, string> =>
@@ -194,16 +280,24 @@ const isMap = (v: unknown): v is Record<string, string> =>
 export function parseDraft(text: string): Draft {
 	const { headers: h, body } = splitMessage(text, DRAFT_HEADERS);
 	const d: Draft = { text: body };
-	const to = ids(h.get("to"));
+	const to = namesIn(h.get("to"));
 	if (to.length) d.to = to;
 	const kind = h.get("kind");
 	if (kind !== undefined) {
-		if (kind !== "message" && kind !== "result" && kind !== "reject")
-			throw new Error(`Kind must be message, result or reject, not ${kind}`);
+		if (kind !== "message" && kind !== "result" && kind !== "reject" && kind !== "brief")
+			throw new Error(`Kind must be message, result, reject or brief, not ${kind}`);
 		d.kind = kind;
 	}
 	const ref = h.get("ref");
 	if (ref) d.ref = positive("Ref", ref);
+	const introduces = introduced(h);
+	const card = h.get("card");
+	if (introduces) d.introduces = introduces;
+	if (card) {
+		if (!introduces) throw new Error("Card goes with Introduces: it is the signed card of the agent named there");
+		d.card = card;
+	}
+	Object.assign(d, parseWork(h));
 	const tested = h.get("tested");
 	if (tested) d.tested = tested;
 	const ran = h.get("ran");

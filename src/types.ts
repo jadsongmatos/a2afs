@@ -3,6 +3,9 @@
 
 export type MemberId = string;
 
+/** The user's name on the board: they post and are posted to, like a member, but no post wakes them. */
+export const USER = "user";
+
 export type MemberRole = "coordinator" | "worker" | "verifier" | "monitor";
 
 /**
@@ -107,12 +110,18 @@ export type PostKind = "brief" | "result" | "message" | "reject" | "system" | "a
 export interface BoardEntry {
 	seq: number;
 	ts: number;
-	from: MemberId | "system" | "user";
+	from: MemberId | "system" | typeof USER;
 	to: MemberId[];
 	kind: PostKind;
 	text: string;
 	/** Post this one answers or refers to. */
 	ref?: number;
+	/** The agent that this post introduces to those it is for (introduction.ts), by its name on this host. */
+	introduces?: MemberId;
+	/** Of a brief: it hands the whole of its author's task on, the one its `ref` leads to (board/work.ts). */
+	whole?: true;
+	/** Of a brief: by when it is needed, in ms. */
+	due?: number;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**
@@ -194,6 +203,12 @@ export interface SwarmPlan {
 	 * every editing member gets one (there is no shared checkout to land work from).
 	 */
 	snapshot?: boolean;
+	/**
+	 * No agent coordinates the run, and the plan has no coordinator among its members. Its briefs are
+	 * the user's, who starts it; the members share the work out among themselves; and it ends by itself
+	 * once that is done and checked. The user's session is no part of it, and reads its board.
+	 */
+	noCoordinator?: boolean;
 }
 
 export interface SwarmSnapshot {

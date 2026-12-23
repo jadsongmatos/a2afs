@@ -8,9 +8,10 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { ASK_FIELDS, asked, askedWords, nextText, skillText } from "./asking.ts";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
-import { type Contact, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
+import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
 import {
@@ -25,9 +26,14 @@ import {
 	soulSection,
 } from "./home.ts";
 import { signerOf } from "./identity.ts";
+import { thisComputer } from "./introduction.ts";
+import { mailFor } from "./mail/maildir.ts";
+import { shownText } from "./message.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
+import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { agentDir, Registry } from "./registry.ts";
+import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
 
 export { landsAt, toolPath };
@@ -52,8 +58,10 @@ export const ENV = {
 	own: "SWARMFS_OWN_BRANCH",
 	/** The run's team branch. */
 	team: "SWARMFS_TEAM_BRANCH",
-	/** Every member's own branch, space-separated: only its owner may move it. */
+	/** The file that lists every member's own branch, one per line, which grows when an agent joins: only its owner may move it. */
 	branches: "SWARMFS_BRANCHES",
+	/** "1" when the run's agents may suggest new ones to the user. */
+	suggest: "SWARMFS_SUGGEST",
 	/** "1" for a verifier in a git repository: report with each post where its last command ran. */
 	reportHead: "SWARMFS_REPORT_HEAD",
 	/** "1" for a verifier outside git: report with each post its folder before and after its last command. */
@@ -80,6 +88,16 @@ function readTools(): SwarmPrompts["tools"] {
 	}
 }
 
+/** The members' own branches now; undefined when the list cannot be read, and then every branch of the run is someone's. */
+function readBranches(): string[] | undefined {
+	const file = process.env[ENV.branches];
+	try {
+		return file ? readFileSync(file, "utf8").split("\n").filter(Boolean) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * The context files a member reads: AGENTS.md, in either case, and AGENTS.override.md, which stands
  * in for the AGENTS.md of its folder. Pi would also take a CLAUDE.md where a folder has no AGENTS.md.
@@ -92,13 +110,14 @@ export const onlyAgentsMd = <T extends { path: string }>(files: readonly T[]): T
 
 export const formatEntry = (e: BoardEntry): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
-	const ref = e.ref ? ` (re #${e.ref})` : "";
-	return `#${e.seq} @${e.from}${to} [${e.kind}]${ref}\n${e.text}`;
+	const introduces = e.introduces ? [`introduces @${e.introduces}`] : [];
+	const about = [...(e.ref ? [`re #${e.ref}`] : []), ...askedWords(e), ...introduces].join(", ");
+	return `#${e.seq} @${e.from}${to} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
 };
 
 /** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
 export const postedText = (e: BoardEntry): string =>
-	`Posted #${e.seq}${e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : ""}.`;
+	`Posted #${e.seq}${e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : ""}.${nextText(e)}`;
 
 export const formatPage = (page: BoardPage): string =>
 	page.entries.length ? page.entries.map(formatEntry).join("\n\n") : `No posts after #${page.last}.`;
@@ -137,15 +156,21 @@ export function outsideWorkspace(path: string, cwd: string, scratch?: string, ho
 /** Pi's tools that take a file or folder in `path`. */
 const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
+/** What post_message's `introduces` is for, for members and the coordinator. */
+export const INTRODUCES =
+	"An agent, such as tester, that this post introduces to those it is for: they learn who it is, and whois tells them later that you introduced it. It is not woken unless `to` names it.";
+
 /** The whois tool's texts, for members and the coordinator. */
 export const WHOIS = {
 	description:
-		"Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.",
+		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it.",
 	snippet: "Look up who a name on the board is",
 	guidelines: [
 		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
 	],
 	name: "The name, such as worker-1 or @user",
+	neither: "Give a name to look up, or a skill.",
+	skill: "In place of a name: a skill, such as worker, for the agents that have it, in this run and outside it",
 } as const;
 
 /** The host registry's cards for `name` (registry.ts), for a name that is not in the run. */
@@ -154,8 +179,8 @@ export const hostCards = (name: string): string[] => registryCards(Registry.forA
 /** The remember tool's description, for members and the coordinator. */
 export const REMEMBER = {
 	description:
-		"Keep a note in your memory.md, for your later runs: each run starts with your notes. Keep only what will help you later, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. Not this run's progress: post that on the board.",
-	snippet: "Keep a note in your memory.md for your later runs",
+		"Keep a note in your memory.md, for later: each run or session of yours starts with your notes. Keep only what will help you then, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. Not how far the work is now: in a run, that goes on the board.",
+	snippet: "Keep a note in your memory.md for later",
 	note: "One note, in a sentence or two",
 } as const;
 
@@ -166,7 +191,12 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// The member's key, read once by its own process: it authenticates the connection and signs each
 	// post. No tool reads it (home.ts othersFiles), so the model never sees it.
 	const board = new BoardFiles(addr, member, signerOf(member));
-	pi.on("session_shutdown", () => board.close());
+	// What its commands leave running in the background ends with the member (programs.ts).
+	const programs = new Programs();
+	pi.on("session_shutdown", async (event) => {
+		board.close();
+		if (event.reason === "quit") await programs.end();
+	});
 	// The member's own folder (home.ts): its SOUL.md, or its role's default, and its memory.md. Both
 	// are read once, when the member starts, so its system prompt stays the same all run: a note it
 	// keeps now is for its later runs. No other agent reads them, and this member reads no one else's.
@@ -189,21 +219,49 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no
 	// CLAUDE.md. Its soul and memory come after them, each in a section of its own.
 	// The member's contacts (contacts.ts): when it starts work, its process adds the run's other
-	// authors, and keeps the list as it was before, so whois can say whom it has worked with.
+	// authors, and keeps the list as it was before, so whois can say whom it has worked with. An agent
+	// may join the run later, so it looks for one it has not met each time it is woken.
 	const runId = process.env[ENV.run] || addr;
-	let met: Promise<Contact[]> | undefined;
-	const meet = (): Promise<Contact[]> => {
-		met ??= board
-			.people()
-			.then((people) => meetTeam(member, runId, people))
-			.catch(() => {
-				met = undefined;
-				return loadContacts(member);
-			});
-		return met;
+	let before: Contact[] | undefined;
+	let met = 0;
+	const meet = async (): Promise<Contact[]> => {
+		try {
+			const people = await board.people();
+			if (people.size > met) {
+				const known = meetTeam(member, runId, people);
+				before ??= known;
+				met = people.size;
+			}
+		} catch {
+			// It looks again the next time.
+		}
+		return before ?? loadContacts(member);
+	};
+	// What was written to the member while it was in no run (mail/maildir.ts) is given to it with the turn
+	// that starts, and has been read once the turn is going.
+	let mail: ReturnType<typeof mailFor>;
+	pi.on("agent_start", () => {
+		mail?.taken();
+		mail = undefined;
+	});
+	// Its card, signed by it, for others to show who it is (introduction.ts): when it starts, and again at a
+	// turn when something in it changed. One that is joining the run can do it only once it is a member.
+	const sign = async () => {
+		const at = thisComputer();
+		if (at) await board.signCard(at);
+	};
+	pi.on("session_start", () => sign().catch(() => {}));
+	/** The posts it has just read: whom they introduce to it goes in its contacts. */
+	const learn = async (posts: BoardEntry[]) => {
+		try {
+			keepIntroduced(member, await board.introduced(posts));
+		} catch {
+			// It reads the board without them, as it works without its contacts.
+		}
 	};
 	pi.on("before_agent_start", (event) => {
 		void meet();
+		void sign().catch(() => {});
 		const options = event.systemPromptOptions;
 		options.contextFiles = onlyAgentsMd(options.contextFiles);
 		options.sections = {
@@ -211,6 +269,13 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			...(soul ? { soul: soulSection(soul) } : {}),
 			...(memory ? { memory: memorySection(memory) } : {}),
 		};
+		try {
+			mail = mailFor(member);
+		} catch {
+			// It looks again at its next turn.
+			mail = undefined;
+		}
+		return mail && { message: { customType: "swarm-mail", content: mail.text, display: true } };
 	});
 	// Outside git, the verifier reports with each post its folder just before its last bash command
 	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in
@@ -220,7 +285,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	const snapshots = new Map<string, Record<string, string>>();
 	let ran: { before: Record<string, string>; after: Record<string, string> } | undefined;
 	const snapshot = () => Object.fromEntries(folderFiles(process.cwd()));
-	pi.on("tool_call", (event) => {
+	pi.on("tool_call", (event, ctx) => {
+		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 		const env = process.env;
 		if (event.toolName === "bash") {
 			const command = (event.input as { command?: unknown }).command;
@@ -231,7 +297,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				refs: env[ENV.refs] || undefined,
 				own: env[ENV.own] || undefined,
 				team: env[ENV.team] || undefined,
-				branches: env[ENV.branches]?.split(" ").filter(Boolean),
+				branches: readBranches(),
 				home,
 				others,
 			});
@@ -284,22 +350,32 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		label: "Post to board",
 		...texts("post_message", {
 			description:
-				"Post a message to the swarm board. Mention members with @name in the text or list them in `to`; each mentioned member is woken to read it.",
+				"Post a message to the swarm board. Mention members with @name in the text or list them in `to`; each mentioned member is woken to read it. @user is the user: a post to them shows in their own session. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
 			snippet: "Post a brief, result or question to the swarm board",
 			guidelines: [
 				"Use post_message to hand off work: say what you did, the branch and commit, and @mention who should act next.",
+				"Post to @user to answer a post of theirs, or to ask what only they can decide.",
 			],
 		}),
 		parameters: Type.Object({
 			text: Type.String({ description: "The message. @mention members who should act on it." }),
-			to: Type.Optional(Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier" })),
+			to: Type.Optional(
+				Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier; user for the user" }),
+			),
 			kind: Type.Optional(
-				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject")], {
+				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {
 					description:
-						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix",
+						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix; brief to ask the agents in `to` for work, such as a part of your task",
 				}),
 			),
-			ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
+			ref: Type.Optional(
+				Type.Number({
+					description:
+						"Post number this replies to, or refuses. For a brief, the post that gave you the task it is about: left out, your one open task",
+				}),
+			),
+			introduces: Type.Optional(Type.String({ description: INTRODUCES })),
+			...ASK_FIELDS,
 		}),
 		// One at a time with the member's other calls: a bash command in the same batch has ended
 		// (and `tested` says where) before the post is made.
@@ -308,8 +384,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const { entry, note } = await board.post({
 				text: params.text,
 				...(params.to ? { to: params.to } : {}),
-				...(params.kind ? { kind: params.kind } : {}),
+				...asked(params),
 				...(params.ref ? { ref: params.ref } : {}),
+				...(params.introduces ? { introduces: params.introduces } : {}),
 				...(follows && tested ? { tested } : {}),
 				...(byFolder && ran ? { ran } : {}),
 			});
@@ -321,18 +398,18 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		name: "whois",
 		label: "Who is",
 		...texts("whois", { ...WHOIS, guidelines: [...WHOIS.guidelines] }),
-		parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
+		parameters: Type.Object({
+			name: Type.Optional(Type.String({ description: WHOIS.name })),
+			skill: Type.Optional(Type.String({ description: WHOIS.skill })),
+		}),
 		async execute(_id, params) {
-			const name = params.name.trim().replace(/^@/, "");
-			const before = await meet();
+			if (params.skill) return { content: text(skillText(params.skill, await board.agents(), member)), details: {} };
+			const name = (params.name ?? "").trim().replace(/^@/, "");
+			if (!name) throw new Error(WHOIS.neither);
+			const contacts = await meet();
 			const here = await board.contact(name);
-			const pubkey = here ? (await board.people()).get(name) : undefined;
-			const answer = whoisText(
-				name,
-				here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
-				before,
-				here ? [] : hostCards(name),
-			);
+			const cards = here ? [] : hostCards(name);
+			const answer = whoisText(name, here ? { text: here } : undefined, contacts, cards, loadContacts(member));
 			return { content: text(answer), details: {} };
 		},
 	});
@@ -348,6 +425,20 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		},
 	});
 
+	if (process.env[ENV.suggest] === "1")
+		pi.registerTool({
+			name: "suggest_agent",
+			label: "Suggest an agent",
+			description: SUGGEST.description,
+			promptSnippet: SUGGEST.snippet,
+			promptGuidelines: [...SUGGEST.guidelines],
+			parameters: SUGGEST_PARAMETERS,
+			async execute(_id, params) {
+				await board.suggest(suggestionText(params));
+				return { content: text(suggestedText(params.id)), details: {} };
+			},
+		});
+
 	pi.registerTool({
 		name: "read_board",
 		label: "Read board",
@@ -362,6 +453,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}),
 		async execute(_id, params) {
 			const { page, note } = await board.read(params.after, params.limit);
+			await learn(page.entries);
 			return { content: text(withNote(formatPage(page), note)), details: { last: page.last } };
 		},
 	});
@@ -385,6 +477,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		executionMode: "sequential",
 		async execute(_id, params) {
 			const reply = await board.park(params.reason);
+			await learn(reply.unread);
 			if (!reply.parked) {
 				// A mention landed while we were finishing: hand it over instead of parking.
 				return {

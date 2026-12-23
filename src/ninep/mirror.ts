@@ -37,7 +37,11 @@ export function remoteNode(c: Client, path: string, d: Dir, opts: MirrorOptions 
 				const p = join(path, name);
 				const own = opts.override?.(p);
 				if (own) return own;
-				const stat = await c.stat(p).catch(() => undefined);
+				const stat = await c.stat(p).catch((err: Error) => {
+					if (/file does not exist$/.test(err.message)) return undefined;
+					// Any other reason is the server's, for whoever asks: that it has ended, say.
+					throw err;
+				});
 				return stat && remoteNode(c, p, stat, opts);
 			},
 		};
@@ -55,8 +59,9 @@ export function remoteNode(c: Client, path: string, d: Dir, opts: MirrorOptions 
 		},
 		read: (fid, offset, count, signal) => c.read(fid.aux as number, offset, count, signal),
 		write: (fid, offset, data) => c.write(fid.aux as number, offset, data),
-		clunk(fid) {
-			if (typeof fid.aux === "number") void c.clunk(fid.aux).catch(() => {});
+		clunk(fid, dropped) {
+			if (typeof fid.aux !== "number") return;
+			return dropped ? c.discard(fid.aux) : c.clunk(fid.aux);
 		},
 	};
 }

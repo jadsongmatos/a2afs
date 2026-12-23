@@ -1,4 +1,5 @@
-// Where a member's file operations land on disk, shared by the write/edit and bash guardrails.
+// Where a member's file operations land on disk, shared by the write/edit and bash guardrails; and
+// how a path is shown to the user.
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -25,6 +26,25 @@ export function toolPath(path: string, cwd: string): string {
 	return resolve(cwd, p);
 }
 
+/** A path as a shell reads it, with ~ for the home folder. */
+export function shellPath(path: string, home = homedir()): string {
+	const short = inside(home, path) && path !== home ? `~${path.slice(home.length)}` : path;
+	return /^[\w./~+-]+$/.test(short) ? short : `'${path.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Whether something is at `path`, were it a symbolic link to nothing. Where no file can be, there is
+ * nothing: the guards ask this about every word of a command, and the text of a `python3 -c` is too
+ * long for a name.
+ */
+function exists(path: string): boolean {
+	try {
+		return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Where a write to `abs` lands on disk: the real path of its deepest existing ancestor, with the
  * rest appended. Undefined when the path or an ancestor is a dangling symbolic link, whose target
@@ -37,7 +57,7 @@ export function landsAt(abs: string): string | undefined {
 		try {
 			return join(realpathSync(cur), ...rest.reverse());
 		} catch {
-			if (lstatSync(cur, { throwIfNoEntry: false })) return undefined;
+			if (exists(cur)) return undefined;
 			const up = dirname(cur);
 			if (up === cur) return undefined;
 			rest.push(basename(cur));
