@@ -175,6 +175,18 @@ describe("the signed card in a run's files", () => {
 		expect(await me.readText(file)).toBe(good);
 	});
 
+	it("is by the key that this host knows the agent by, whoever answers at its address", async () => {
+		const h = host();
+		const r = await run(h, ["worker-1"]);
+		// The run at that address has a tester too, with another key than the one the registry has here.
+		const { addr } = await run(host(), ["tester"]);
+		const card = memberCard({ id: "tester", role: "worker", brief: "run the tests" }, { version: "0.1.0", addr });
+		await h.registry.register("moved", [{ id: "tester", card: { ...card, pubkey: Signer.generate().pubkey } }]);
+		await expect((await r.dial()).readText("agents/tester/signed")).rejects.toThrow(
+			"the signed card of tester is by another key",
+		);
+	});
+
 	it("is signed once, and again when the computer listens somewhere else", async () => {
 		const h = host();
 		const r = await run(h, ["worker-1"]);
@@ -355,6 +367,8 @@ describe("a post that introduces an agent", () => {
 		expect(introducedIn(parseLetter(letterText(letter(card))).event)).toMatchObject({ agent: "worker-2" });
 		const no = (l: ReturnType<typeof letter>, why: string) =>
 			expect(handOver(b.addr, l, user), why).rejects.toThrow(why);
+		// Whatever reads a letter checks it, also where no run's board takes it: a computer that passes it on.
+		expect(() => parseLetter(letterText(letter(card.replace("brief of", "life of"))))).toThrow("does not check");
 		await no(letter(card.replace("brief of", "life of")), "the signed card does not check: its id is not the hash");
 		await no(letter(""), "the signed card does not check");
 		await no(letter(card, card), "a post introduces one agent");
