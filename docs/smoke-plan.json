@@ -1,0 +1,21 @@
+{
+	"id": "smoke",
+	"goal": "Add sum.mjs, exporting sum(a, b), and sum.test.mjs, its node:test tests, so that `node --test` passes",
+	"members": [
+		{
+			"id": "impl",
+			"role": "worker",
+			"brief": "Own sum.mjs only. Write `export function sum(a, b) { return a + b; }`, commit it, land it on the team branch and post the commit SHA to @tests and @verifier."
+		},
+		{
+			"id": "tests",
+			"role": "worker",
+			"brief": "Own sum.test.mjs only. Using node:test and node:assert, test that sum(2, 3) is 5 and sum(-1, 1) is 0, importing { sum } from './sum.mjs'. Commit it, land it on the team branch and post the commit SHA to @verifier."
+		},
+		{
+			"id": "verifier",
+			"role": "verifier",
+			"brief": "Once both @impl and @tests have posted a commit, test the latest commit landed on the team branch, detached: your checkout is moved there each time you are woken, and the wake message names it (or run `git checkout --detach <team branch>`; never check out the branch itself). Run `git rev-parse --short HEAD` and `node --test`, then post the result and that SHA to @coordinator."
+		}
+	]
+}
