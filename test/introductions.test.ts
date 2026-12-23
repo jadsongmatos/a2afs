@@ -211,6 +211,23 @@ describe("an agent on a computer that the user has not accepted", () => {
 	});
 });
 
+describe("an agent that the user does not offer to a computer", () => {
+	it("is not introduced to that computer's agents either, whoever knows both", async () => {
+		const { home, lab, here, there } = await three();
+		const me = here.member("worker-1");
+		await me.post({ to: ["tester"], text: "@worker-2 wrote it", introduces: "worker-2" });
+		const lost = await until(() => here.board.entries.find((e) => e.from === "system"), "the refusal");
+		expect(lost.text).toBe("#1 did not reach @tester: it introduces worker-2, whom the user does not offer to lab");
+		expect(lost.to).toEqual(["worker-1"]);
+		expect(there.board.entries).toEqual([]);
+		// Once the user offers it, it is.
+		home.accept(`${readFileSync(home.hosts, "utf8").replace("offer=worker-1", "offer=worker-1 offer=worker-2")}`);
+		await until(() => lab.names().includes("worker-2"));
+		await me.post({ to: ["tester"], text: "@worker-2 wrote that", introduces: "worker-2" });
+		expect(await there.postBy("worker-1")).toMatchObject({ introduces: "worker-2", text: "@worker-2 wrote that" });
+	});
+});
+
 /** A run whose user is asked, and `tester`, of another run there, who introduces agents of computers that nobody here knows. */
 async function asked(opts: Parameters<typeof startRun>[2] = {}) {
 	const home = computer();

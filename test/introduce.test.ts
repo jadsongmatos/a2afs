@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { signDraft } from "../src/board/files.ts";
-import { handOver, letterText, parseLetter } from "../src/board/outside.ts";
+import { handOver, introducedIn, letterText, parseLetter } from "../src/board/outside.ts";
 import { cardText, memberCard } from "../src/card.ts";
 import {
 	CARD_KIND,
@@ -352,7 +352,7 @@ describe("a post that introduces an agent", () => {
 			const tags = cards.map((c) => ["card", c]);
 			return { event: signerOf("worker-1", h.env).sign({ ...t, tags }), to, replyTo: a.addr };
 		};
-		expect(parseLetter(letterText(letter(card))).introduces).toMatchObject({ agent: "worker-2" });
+		expect(introducedIn(parseLetter(letterText(letter(card))).event)).toMatchObject({ agent: "worker-2" });
 		const no = (l: ReturnType<typeof letter>, why: string) =>
 			expect(handOver(b.addr, l, user), why).rejects.toThrow(why);
 		await no(letter(card.replace("brief of", "life of")), "the signed card does not check: its id is not the hash");

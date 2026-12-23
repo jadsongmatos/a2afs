@@ -18,6 +18,7 @@ import {
 	type AgentUp,
 	agentsUp,
 	handOver,
+	introducedIn,
 	type Letter,
 	letterText,
 	parseLetter,
@@ -469,6 +470,10 @@ export class Peer {
 		const name =
 			event.pubkey === user.pubkey ? USER : agentsUp(registry).find((a) => !a.sys && a.pubkey === event.pubkey)?.id;
 		if (!name) throw new Error("the post's author is no agent of this computer");
+		// The user says which agents of this computer the other one gets to know, not an agent that introduces one.
+		const who = introducedIn(event);
+		if (who?.computer.pubkey === user.pubkey && !offers(this.host, who.agent))
+			throw new Error(`it introduces ${who.agent}, whom the user does not offer to ${this.sys}`);
 		remember(this.writers, event.pubkey, { name, addr: replyTo ?? "" }, WRITERS_MAX);
 		if (replyTo) remember(this.sent, event.id, replyTo, SENT_MAX);
 		// The other end takes a post only from an author on the list, so it gets the new list now.

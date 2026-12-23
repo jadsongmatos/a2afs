@@ -111,20 +111,25 @@ export interface Letter {
 	replyTo?: string;
 	/** The author's name on its own computer, when the letter comes from another (remote/peer.ts). */
 	from?: string;
-	/** Who the post introduces, from the signed card in it. */
-	introduces?: SignedCard;
 }
 
-export const letterText = (l: Omit<Letter, "introduces">): string =>
+export const letterText = (l: Letter): string =>
 	`${[
 		`To: ${l.to.join(" ")}`,
 		...(l.from ? [`From: ${l.from}`] : []),
 		...(l.replyTo ? [`Reply-To: ${l.replyTo}`] : []),
 	].join("\n")}\n\n${JSON.stringify(l.event)}`;
 
+/** The agent that a post introduces, from the signed card in its event, if it introduces one. */
+export function introducedIn({ tags }: Pick<NostrEvent, "tags">): SignedCard | undefined {
+	const [card, ...more] = tags.filter((t) => t[0] === "card");
+	if (more.length) throw new Error("a post introduces one agent");
+	return card && checkCard(card[1] ?? "");
+}
+
 /**
  * A letter, with its event checked: its author signed it, just now, and it is a post that may go from board
- * to board. So did the agent that it introduces sign its own card.
+ * to board. So is the signed card of the agent that it introduces.
  */
 export function parseLetter(text: string, now = Date.now()): Letter {
 	const { headers, body } = splitMessage(text, ["to", "from", "reply-to"]);
@@ -146,18 +151,10 @@ export function parseLetter(text: string, now = Date.now()): Letter {
 	if (cleanText(v.content) !== v.content) throw new Error("the post's text has control characters");
 	if (Math.abs(v.created_at - now / 1000) > SKEW_S)
 		throw new Error("the post's date is more than 10 minutes from this clock: set both computers' clocks right");
-	const [card, ...more] = v.tags.filter((t) => t[0] === "card");
-	if (more.length) throw new Error("a post introduces one agent");
-	const introduces = card && checkCard(card[1] ?? "");
+	introducedIn(v);
 	const replyTo = headers.get("reply-to");
 	const from = headers.get("from");
-	return {
-		event: v,
-		to,
-		...(replyTo ? { replyTo } : {}),
-		...(from ? { from } : {}),
-		...(introduces ? { introduces } : {}),
-	};
+	return { event: v, to, ...(replyTo ? { replyTo } : {}), ...(from ? { from } : {}) };
 }
 
 /** The answer to a letter: the post's number on the board that took it. */
@@ -258,7 +255,7 @@ export class Outside implements OutsideNames {
 	take(text: string): string {
 		const { board } = this.o;
 		if (this.ending) throw new Error("its run is ending");
-		const { event, to: keys, introduces } = parseLetter(text);
+		const { event, to: keys } = parseLetter(text);
 		const had = board.entries.find((e) => e.nostr?.id === event.id);
 		if (had) return letterAnswer(had.seq);
 		const of = (key: string) => [...board.roster, USER].find((id) => this.o.keyOf(id) === key);
@@ -270,7 +267,8 @@ export class Outside implements OutsideNames {
 		if (!to.length) throw new Error("the post is for no one in that run");
 		if (own) this.o.mayPost?.(USER);
 		else board.checkRules(from, event.content);
-		const met = introduces && this.met(introduces, from, of);
+		const who = introducedIn(event);
+		const met = who && this.met(who, from, of);
 		if (!own) this.guests.set(from, event.pubkey);
 		const entry = board.take(from, event, to, met?.name);
 		met?.posted?.(entry);
