@@ -22,6 +22,7 @@
 // writes with Pubkey, Created and Sig; the board rebuilds the tags from To, Ref and Card, which has the
 // signed card (introduction.ts) of the agent that the post introduces.
 import type { Message } from "./a2a.ts";
+import { parseReview } from "./board/review.ts";
 import { parseDue, type Work } from "./board/work.ts";
 import { POST_KINDS } from "./identity.ts";
 import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
@@ -64,6 +65,7 @@ const ENTRY_HEADERS = [
 	"introduces",
 	"whole",
 	"due",
+	"review",
 	"wake",
 	"id",
 	"pubkey",
@@ -79,6 +81,7 @@ const DRAFT_HEADERS = [
 	"card",
 	"whole",
 	"due",
+	"review",
 	"tested",
 	"ran",
 	"pubkey",
@@ -158,17 +161,22 @@ export const signatureLines = (s: PostSignature | undefined): string[] =>
 			]
 		: [];
 
-/** What a brief says of its work, as headers. */
+/** What a post says of work, as headers. */
 const workHeaders = (w: Work): string[] => [
 	...(w.whole ? ["Whole: yes"] : []),
 	...(w.due === undefined ? [] : [`Due: ${new Date(w.due).toISOString()}`]),
+	...(w.review ? [`Review: ${w.review}`] : []),
 ];
 
 /** The same, from its headers. */
-function parseWork(h: Map<string, string>): { whole?: true; due?: number } {
-	const [whole, due] = [h.get("whole")?.trim(), h.get("due")];
+function parseWork(h: Map<string, string>): { whole?: true; due?: number; review?: string } {
+	const [whole, due, review] = [h.get("whole")?.trim(), h.get("due"), h.get("review")];
 	if (whole && whole !== "yes") throw new Error(`Whole must be yes, or left out, not ${JSON.stringify(whole)}`);
-	return { ...(whole ? { whole: true } : {}), ...(due?.trim() ? { due: parseDue(due) } : {}) };
+	return {
+		...(whole ? { whole: true } : {}),
+		...(due?.trim() ? { due: parseDue(due) } : {}),
+		...(review?.trim() ? { review: parseReview(review) } : {}),
+	};
 }
 
 /**
@@ -330,6 +338,12 @@ export function entryToA2a(e: BoardEntry, contextId: string): Message {
 		role: e.from === "user" ? "ROLE_USER" : "ROLE_AGENT",
 		parts: [{ text: e.text, mediaType: "text/plain" }],
 		contextId,
-		metadata: { from: e.from, to: e.to, kind: e.kind, ...(e.ref ? { ref: e.ref } : {}) },
+		metadata: {
+			from: e.from,
+			to: e.to,
+			kind: e.kind,
+			...(e.ref ? { ref: e.ref } : {}),
+			...(e.review ? { review: e.review } : {}),
+		},
 	};
 }

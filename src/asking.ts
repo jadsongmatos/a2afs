@@ -3,12 +3,13 @@
 // brief reads to those who get it and to its author, and who has a skill.
 import { Type } from "typebox";
 import type { AgentCard } from "./a2a.ts";
+import { parseReview, reviewWords } from "./board/review.ts";
 import { DUE_MAX } from "./board/work.ts";
 import { waitText } from "./controller/resume.ts";
 import type { Draft } from "./message.ts";
 import { type BoardEntry, USER } from "./types.ts";
 
-/** The fields of post_message that only a brief has. */
+/** The fields of post_message that only a post about work has. */
 export const ASK_FIELDS = {
 	whole: Type.Optional(
 		Type.Boolean({
@@ -22,14 +23,26 @@ export const ASK_FIELDS = {
 				"With a brief: in how many minutes you need the result. After that it is canceled. Left out: no limit",
 		}),
 	),
+	review: Type.Optional(
+		Type.String({
+			description:
+				"With a brief: ask for a review, a check of work. Say of which: the number of a task, a commit, or all for the team's work as it stands. With a result: what your review found, good or fault. Left out in any other post",
+		}),
+	),
 };
 
-/** What they say in a draft. Handing a task on is asking for work, whether its kind says so or not. */
+/**
+ * What they say in a draft. Handing a task on is asking for work, whether its kind says so or not, and
+ * so is asking for a review. One that says what was found answers it, and the rest of that field, if
+ * any, is no more than words: the text of the post is for those.
+ */
 export function asked(
-	p: { kind?: Draft["kind"]; whole?: boolean; due?: number },
+	p: { kind?: Draft["kind"]; whole?: boolean; due?: number; review?: string },
 	now = Date.now(),
-): Pick<Draft, "kind" | "whole" | "due"> {
-	const kind = p.kind ?? (p.whole ? "brief" : undefined);
+): Pick<Draft, "kind" | "whole" | "due" | "review"> {
+	const found = /^\s*(good|fault)\b/i.exec(p.review ?? "")?.[1]?.toLowerCase();
+	const review = found ?? (p.review?.trim() ? parseReview(p.review) : undefined);
+	const kind = p.kind ?? (found ? "result" : p.whole || review ? "brief" : undefined);
 	const due = p.due ? now + p.due * 60_000 : undefined;
 	// A model may give a time where the field asks for minutes.
 	if (due !== undefined && !(due <= DUE_MAX))
@@ -38,12 +51,14 @@ export function asked(
 		...(kind ? { kind } : {}),
 		...(p.whole ? { whole: true } : {}),
 		...(due === undefined ? {} : { due }),
+		...(review ? { review } : {}),
 	};
 }
 
-/** What a brief says beside its text, for whoever reads the post. */
-export const askedWords = (e: Pick<BoardEntry, "whole" | "due">, now = Date.now()): string[] => [
+/** What a post about work says beside its text, for whoever reads the post. */
+export const askedWords = (e: Pick<BoardEntry, "whole" | "due" | "review">, now = Date.now()): string[] => [
 	...(e.whole ? ["all of that task"] : []),
+	...(e.review ? [reviewWords(e.review)] : []),
 	...(e.due === undefined ? [] : [e.due > now ? `needed in ${waitText(e.due - now)}` : "its time is over"]),
 ];
 
@@ -53,8 +68,8 @@ export function nextText(e: BoardEntry): string {
 	const who = `@${e.to.find((id) => id !== USER)}`;
 	if (e.whole)
 		return ` That task is ${who}'s now: the result goes to whoever asked you for it. If ${who} refuses it, it is yours again, and you are woken.`;
-	// The answers to the coordinator's briefs reach it when they name it (concerns, board/tasks.ts).
-	return e.from === "coordinator" ? "" : " The answer wakes you.";
+	// The answers to the coordinator's briefs reach it when they name it, but for reviews (concerns, board/tasks.ts).
+	return e.from === "coordinator" && !e.review ? "" : " The answer wakes you.";
 }
 
 /** What the user types to post on the board: a message, or, after "brief:", work for the agents that it names first. */

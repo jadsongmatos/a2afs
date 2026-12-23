@@ -122,6 +122,8 @@ export interface BoardEntry {
 	whole?: true;
 	/** Of a brief: by when it is needed, in ms. */
 	due?: number;
+	/** Of a brief that asks for a review: what to check. Of a result that answers one: what was found (board/review.ts). */
+	review?: string;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**
