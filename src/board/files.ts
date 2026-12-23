@@ -17,7 +17,8 @@
 //	agents/<id>/card   the agent's AgentCard
 //	agents/<id>/status what it is doing now, one ndb line
 //	agents/<id>/post   the same, for a post to that agent: the path is the address
-//	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]" and "park [reason]"
+//	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]", "park [reason]" and
+//	                   "task [seq]"
 //	new                read: a new draft of yours, its number n
 //	draft/<n>/text     your post: headers, a blank line and the text, in as many writes as it takes
 //	draft/<n>/send     read: posts the draft and answers "Seq: k" and the controller's note, or
@@ -64,8 +65,9 @@ import {
 	textFile,
 } from "../ninep/tree.ts";
 import type { BoardEntry, MemberId, MemberView } from "../types.ts";
-import type { BoardDraft, BoardPage, LocalBoard } from "./store.ts";
+import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
 import { type TaskSource, taskFiles } from "./tasks.ts";
+import { dueBy, withTask } from "./work.ts";
 
 export type BoardRequest =
 	/**
@@ -209,6 +211,8 @@ function postRequest(text: string, agent?: MemberId): Extract<BoardRequest, { op
 	const to = agent && !d.to?.includes(agent) ? [agent, ...(d.to ?? [])] : d.to;
 	const draft: BoardDraft = { text: d.text, ...(to ? { to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
 	if (d.ref) draft.ref = d.ref;
+	if (d.whole) draft.whole = true;
+	if (d.due !== undefined) draft.due = d.due;
 	if (d.signed) draft.signed = d.signed;
 	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
 }
@@ -512,6 +516,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 	changed(): void;
 	closing(): void;
 	end(finished?: boolean): Promise<void>;
+	/** Who waits for work that `id` was asked for, in words, for a notice that it does not go on; "" when no member does. */
+	waitingFor(id: MemberId): string;
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
 	contact(id: string): string | undefined;
 } {
@@ -536,6 +542,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 	const postFile = (e: BoardEntry) =>
 		textFile(`/board/${e.seq}`, () => entryText(e), { mtime: () => Math.floor(e.ts / 1000) });
 	const tasks = src.tasks && taskFiles(src.board, src.tasks, () => src.keys?.() ?? [], postFile);
+	src.board.work = tasks?.work;
 	const logNode = logFile("/board/log", { bytes: () => log, change, ended: () => ended });
 	const eventsLog = logFile("/board/events", { bytes: () => events, change, ended: () => ended });
 	const { take } = src;
@@ -609,7 +616,15 @@ export function swarmFiles(src: SwarmFilesSource): {
 					reply.note,
 				);
 			}
-			throw new Error(`unknown request ${JSON.stringify(cmd)}: use read [after|- [limit]] or park [reason]`);
+			if (cmd === "task") {
+				// What the member's own process signs into a brief about its task (work.ts).
+				const [n, ...extra] = rest;
+				if (extra.length || (n !== undefined && !/^[1-9]\d{0,14}$/.test(n))) throw new Error("usage: task [seq]");
+				return heldText(tasks?.held(id, n === undefined ? undefined : Number(n)));
+			}
+			throw new Error(
+				`unknown request ${JSON.stringify(cmd)}: use read [after|- [limit]], park [reason] or task [seq]`,
+			);
 		});
 		return dir(`/agents/${id}`, () => {
 			const card = src.card(id);
@@ -725,6 +740,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 			office.end();
 			await tasks?.end(finished);
 		},
+		waitingFor: (id) => tasks?.waitingFor(id) ?? "",
 		contact(id) {
 			const far = outside().find((a) => a.id === id);
 			if (far) return outsideText(far);
@@ -782,12 +798,37 @@ export async function signDraft(
 		: undefined;
 	const e = signer.sign(
 		postTemplate(
-			{ kind: d.kind ?? "message", text, to, ...(d.ref ? { ref: d.ref } : {}), created_at: Math.floor(now / 1000) },
+			{ ...d, kind: d.kind ?? "message", text, to, created_at: Math.floor(now / 1000) },
 			(id) => keys.get(id),
 			() => refId,
 		),
 	);
 	return { ...d, text, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } };
+}
+
+/** A task of an agent's, as its ctl gives it: its number and what a brief about it says of the work, then its text. */
+const heldText = (t: Held | undefined): string =>
+	answer(
+		[
+			["Task", String(t?.n ?? "")],
+			["Had", t?.had.join(" ") ?? ""],
+			["Asker", t?.asker ?? ""],
+			["Due", t?.due === undefined ? "" : new Date(t.due).toISOString()],
+		],
+		t?.text,
+	);
+
+function parseHeld(text: string): Held | undefined {
+	const { headers, body } = splitMessage(text, ["task", "had", "asker", "due"]);
+	const [task, had = "", asker, due] = ["task", "had", "asker", "due"].map((h) => headers.get(h)?.trim());
+	if (!task) return undefined;
+	return {
+		n: Number(task),
+		text: body,
+		had: had.split(/\s+/).filter(Boolean),
+		...(asker ? { asker } : {}),
+		...(due ? { due: Date.parse(due) } : {}),
+	};
 }
 
 /** How a client authenticates to the run's files as `signer`: NIP-42's answer for the address it dials. */
@@ -853,7 +894,8 @@ export class BoardFiles {
 	 */
 	async post(draft: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
-		const signed = this.signer ? await signDraft(c, this.signer, draft, (id) => this.keyOf(c, id)) : draft;
+		const d = draft.kind === "brief" ? await this.aboutTask(c, draft) : draft;
+		const signed = this.signer ? await signDraft(c, this.signer, d, (id) => this.keyOf(c, id)) : d;
 		const n = (await c.readText("new")).trim();
 		await c.writeFile(`draft/${n}/text`, draftText(signed));
 		const said = await c.readText(`draft/${n}/send`);
@@ -862,6 +904,24 @@ export class BoardFiles {
 		const [entry] = await this.posts(c, headers.get("seq"));
 		if (!entry) throw new Error("the board did not say which post it made");
 		return body ? { entry, note: body } : { entry };
+	}
+
+	/**
+	 * A brief about a task that the member has, with what it says of that work (work.ts): the board works
+	 * the same out, to check the signature. Without a ref, it is about the member's one open task.
+	 */
+	private async aboutTask(c: Client, d: Draft): Promise<Draft> {
+		const t = parseHeld(await c.ask(`agents/${this.member}/ctl`, `task${d.ref ? ` ${d.ref}` : ""}`));
+		if (!t) return d;
+		const due = dueBy(d.due, t.due);
+		return {
+			...d,
+			ref: d.ref ?? t.n,
+			text: d.whole ? withTask(cleanText(d.text).trim(), t.text) : d.text,
+			had: t.had,
+			...(t.asker ? { asker: t.asker } : {}),
+			...(due === undefined ? {} : { due }),
+		};
 	}
 
 	/** Who `name` is in the run: its contacts/<name> file, or undefined when the run has no one by that name. */
