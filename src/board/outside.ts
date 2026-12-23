@@ -37,6 +37,7 @@ import {
 	verifyEvent,
 } from "../identity.ts";
 import { checkCard, postRefused, type SignedCard } from "../introduction.ts";
+import { KeyChanges } from "../keys/changes.ts";
 import { USER_THERE } from "../keys/revoked.ts";
 import type { Mailboxes } from "../mail/maildir.ts";
 import { splitMessage } from "../message.ts";
@@ -249,8 +250,23 @@ export class Outside implements OutsideNames {
 	private mailed = new Map<number, string[]>();
 	private ending = false;
 	private ended = false;
+	private changes: KeyChanges;
 
-	constructor(private o: OutsideOpts) {}
+	constructor(private o: OutsideOpts) {
+		this.changes = KeyChanges.beside(o.registry.presence);
+	}
+
+	/** The key that a guest has now: it may have a new one since it posted here (../keys/changes.ts). */
+	private guest(id: string): string | undefined {
+		const key = this.guests.get(id);
+		return key && this.changes.latest(key);
+	}
+
+	/** The name of the guest that has a key, or had it. */
+	private guestWith(pubkey: string): string | undefined {
+		const key = this.changes.latest(pubkey);
+		return [...this.guests.keys()].find((id) => this.guest(id) === key);
+	}
 
 	/** The agents outside the run that are up. One of a member's name is that member, in another run. */
 	list(): AgentUp[] {
@@ -258,10 +274,7 @@ export class Outside implements OutsideNames {
 		const own = this.o.addr();
 		return agentsUp(registry).filter(
 			(a) =>
-				a.addr !== own &&
-				!board.roster.includes(a.id) &&
-				(this.guests.get(a.id) ?? a.pubkey) === a.pubkey &&
-				a.id !== USER,
+				a.addr !== own && !board.roster.includes(a.id) && (this.guest(a.id) ?? a.pubkey) === a.pubkey && a.id !== USER,
 		);
 	}
 
@@ -271,13 +284,13 @@ export class Outside implements OutsideNames {
 
 	/** An agent that is up, one that has posted here, or one of this host: a post to it is made, and says if it does not arrive. */
 	keyOf(id: string): string | undefined {
-		return this.guests.get(id) ?? this.list().find((a) => a.id === id)?.pubkey ?? this.o.mail?.keyOf(id);
+		return this.guest(id) ?? this.list().find((a) => a.id === id)?.pubkey ?? this.o.mail?.keyOf(id);
 	}
 
 	/** Whether the agent that `id` is here has a mailbox on this host. Another computer's may have had the name first. */
 	private hasMailbox(id: string): boolean {
 		const key = this.o.mail?.keyOf(id);
-		return key !== undefined && (this.guests.get(id) ?? key) === key;
+		return key !== undefined && (this.guest(id) ?? key) === key;
 	}
 
 	away(id: string): boolean {
@@ -297,7 +310,7 @@ export class Outside implements OutsideNames {
 	}
 
 	nameOf(key: string): string | undefined {
-		return [...this.guests].find(([, k]) => k === key)?.[0] ?? this.list().find((a) => a.pubkey === key)?.id;
+		return this.guestWith(key) ?? this.list().find((a) => a.pubkey === key)?.id;
 	}
 
 	private find(id: string): AgentUp {
@@ -342,8 +355,7 @@ export class Outside implements OutsideNames {
 
 	/** Who a post from outside introduces, by the name that the key has here (`of`: in the run). */
 	private met(who: SignedCard, by: string, of: (key: string) => string | undefined): Met {
-		const guest = () => [...this.guests].find(([, key]) => key === who.pubkey)?.[0];
-		const name = of(who.pubkey) ?? this.list().find((a) => a.pubkey === who.pubkey)?.id ?? guest();
+		const name = of(who.pubkey) ?? this.list().find((a) => a.pubkey === who.pubkey)?.id ?? this.guestWith(who.pubkey);
 		return name ? { name } : this.o.introduced(who, by);
 	}
 

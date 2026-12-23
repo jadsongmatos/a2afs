@@ -23,6 +23,7 @@ import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, wh
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
 import { cardContent, introducedTo, signCard, thisComputer, withCard } from "../introduction.ts";
+import { aboutKey } from "../keys/changes.ts";
 import { mailboxes } from "../mail/maildir.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
@@ -74,6 +75,7 @@ import {
 import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
 import { checkMonitor, DEFAULT_RULES, ModelWait, type MonitorRules } from "./monitor.ts";
 import { clockTime, ENDED, endedText, lastingError, shortError, waitText } from "./resume.ts";
+import { mayTakePart, RevokedInRun } from "./revoked.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
 import { failureWords, SilenceWatch } from "./silence.ts";
 import { Suggestions } from "./suggestions.ts";
@@ -106,6 +108,8 @@ export interface ControllerOptions {
 	monotonic?: () => number;
 	rules?: MonitorRules;
 	monitorIntervalMs?: number;
+	/** How often the run looks at which keys the user has revoked (revoked.ts), in ms. Default: every second. */
+	revokedLookMs?: number;
 	/**
 	 * How long swarm_finish waits for members' turns in progress to end before it aborts them
 	 * (default 10s): a member that is committing gets to finish the commit.
@@ -494,6 +498,8 @@ export class SwarmController implements SwarmSource {
 	readonly suggestions: Suggestions;
 	/** The run's file server (board/files.ts), and the private folder its socket is in. */
 	private server: Server;
+	/** What the run does about the keys that the user revokes while it goes. */
+	readonly revoked: RevokedInRun;
 	private files: ReturnType<typeof swarmFiles>;
 	private serverDir: string | undefined;
 	/** The dial string of the run's file server, once it is up: `unix!<private folder>/swarm`. */
@@ -676,6 +682,7 @@ export class SwarmController implements SwarmSource {
 			views: () => this.snapshot().members,
 			card: (id) => this.cardOf(id),
 			keys: () => [...this.pubkeys],
+			aboutKey: (pubkey) => aboutKey(pubkey, this.env),
 			signed: (id) => this.signedHere(id),
 			resolve: (query) => {
 				if (!this.registry) throw new Error("this run has no registry");
@@ -687,8 +694,21 @@ export class SwarmController implements SwarmSource {
 		});
 		this.server = new Server({
 			owner: ownerName(),
-			attach: (uname, aname) => this.files.attach(uname, aname),
+			attach: (uname, aname) => {
+				this.revoked.check(uname);
+				return this.files.attach(uname, aname);
+			},
 			auth: (uname) => this.authConversation(uname),
+		});
+		this.revoked = new RevokedInRun({
+			env: this.env,
+			keys: () => this.pubkeys,
+			hangUp: (id) => this.server.hangUp(id),
+			isMember: (id) => this.members.has(id),
+			stop: (id, text) => this.stopMember(id, text),
+			end: (why) => this.endStuck(why),
+			notice: (text) => opts.onNotice?.(text),
+			...(opts.revokedLookMs ? { lookMs: opts.revokedLookMs } : {}),
 		});
 		this.board.subscribe((e) => this.onPost(e));
 		this.subscribe(() => this.files.changed());
@@ -927,6 +947,7 @@ export class SwarmController implements SwarmSource {
 	/** Create worktrees, spawn every member, post the briefs. A partial failure tears everything down. */
 	async start(): Promise<void> {
 		const plan = this.plan;
+		mayTakePart([...this.board.roster, "user", "system"], this.env);
 		const root = await repoRoot(this.opts.cwd);
 		this.root = root ?? this.opts.cwd;
 		const folders = plan.members.some((m) => m.workspace.kind === "folder");
@@ -969,6 +990,7 @@ export class SwarmController implements SwarmSource {
 		this.board.keys = {
 			pubkeyOf: (id) => this.pubkeys.get(id) ?? this.outside?.keyOf(id),
 			signer: (id) => signers.get(id),
+			refused: this.revoked.refused,
 		};
 		// The coordinator is this process, so its contacts are kept here; a member's, by its own process.
 		try {
@@ -1036,6 +1058,7 @@ export class SwarmController implements SwarmSource {
 		const every = this.opts.monitorIntervalMs ?? 30_000;
 		this.monitorTimer = setInterval(() => this.runMonitor(), every);
 		this.monitorTimer.unref?.();
+		this.revoked.start();
 		this.emit();
 	}
 
@@ -1143,8 +1166,9 @@ export class SwarmController implements SwarmSource {
 		return this.inRun({ ...m, brief: relativeBrief(m.brief, this.root) });
 	}
 
-	/** Throws when a name is another agent's on this board: one outside the run that is up, or has posted here. */
+	/** Throws when a name is another agent's on this board, one outside the run that is up or has posted here, or when its key is revoked. */
 	private mayBeCalled(id: MemberId): void {
+		mayTakePart([id], this.env);
 		const far = this.outside?.keyOf(id);
 		if (far && far !== publicKeyOf(id, this.env))
 			throw new Error(`@${id} is an agent outside this run already: post to it, or give the new one an id of its own`);
@@ -1306,7 +1330,8 @@ export class SwarmController implements SwarmSource {
 		return {
 			challenge: authMessage(challenge),
 			answer: (text) => {
-				const bad = checkAuthAnswer(text, { pubkey, relay: this.addr, challenge });
+				const { refused } = this.revoked;
+				const bad = checkAuthAnswer(text, { pubkey, relay: this.addr, challenge, refused });
 				if (bad) throw new Error(`@${uname} is not authenticated: ${bad}`);
 			},
 		};
@@ -2838,6 +2863,8 @@ export class SwarmController implements SwarmSource {
 	async replace(id: MemberId): Promise<string> {
 		const m = this.members.get(id);
 		if (!m) return `@${id} is not a member`;
+		const refused = this.revoked.why(id);
+		if (refused) return `@${id} cannot start again, since ${refused}`;
 		m.stopping = true;
 		// The fresh session has nothing to resume.
 		this.clearFailures(id);
@@ -2862,8 +2889,11 @@ export class SwarmController implements SwarmSource {
 		return this.members.get(id)?.recent ?? [];
 	}
 
-	/** Stop one member (abort, then end its process). The board and its worktree stay. */
-	async stopMember(id: MemberId): Promise<string> {
+	/**
+	 * Stop one member (abort, then end its process). The board and its worktree stay. `why` is what the
+	 * coordinator is told when it is not the user who stops it here (revoked.ts).
+	 */
+	async stopMember(id: MemberId, why?: string): Promise<string> {
 		const m = this.members.get(id);
 		if (!m?.child) return `@${id} is not running`;
 		m.stopping = true;
@@ -2874,8 +2904,12 @@ export class SwarmController implements SwarmSource {
 		if (m.turnActive) await m.child.abort().catch(() => {});
 		await m.child.stop(3000);
 		m.state = "stopped";
-		m.activity = "stopped by you";
-		this.board.postSync("system", { kind: "system", text: `stopped @${id}${waiting && `.${waiting}`}` });
+		m.activity = why ? "stopped: its key is revoked" : "stopped by you";
+		this.board.postSync("system", {
+			kind: "system",
+			...(why ? { to: ["coordinator"], mentionsOnly: true } : {}),
+			text: why ? `${why}${waiting}` : `stopped @${id}${waiting && `.${waiting}`}`,
+		});
 		this.wakeOnceIdle();
 		this.emit();
 		return `Stopped @${id}`;
@@ -3076,6 +3110,7 @@ export class SwarmController implements SwarmSource {
 
 	private async doShutdown(outcome: RunResults["outcome"], summary?: string): Promise<RunResults> {
 		clearInterval(this.monitorTimer);
+		this.revoked.end();
 		this.files.closing();
 		this.outside?.closing();
 		// Turns waiting to resume do not: the run is over.

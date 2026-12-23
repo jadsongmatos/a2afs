@@ -27,7 +27,7 @@
 // checks that against the key this host has for the author. A file that does not check, one written by
 // hand for instance, is nobody's word: it is set aside, and not shown as from anyone. Nor is one signed
 // with a key that the user has revoked by the time it is read (../keys/revoked.ts), whatever its date: a
-// thief can write any date.
+// thief can write any date. One whose author has a new key meanwhile is still its author's.
 //
 // Agents that are up get a post on their board. A brief goes to no mailbox: it asks for work in a run
 // that is going on. A message that introduces an agent (../introduction.ts) has the header Introduces, and
@@ -41,6 +41,7 @@ import { type Introduced, keepIntroduced } from "../contacts.ts";
 import { hasHome, mailboxOf } from "../home.ts";
 import { eventOf, makeKey, POST_KINDS, publicKeyOf, verifyEvent } from "../identity.ts";
 import { introducedTo, postRefused } from "../introduction.ts";
+import { KeyChanges } from "../keys/changes.ts";
 import { RevokedKeys } from "../keys/revoked.ts";
 import { namesIn, shownText, signatureIn, signatureLines, splitMessage } from "../message.ts";
 import { RESERVED } from "../plan.ts";
@@ -113,10 +114,16 @@ export function parseMail(text: string): Message {
 	};
 }
 
-/** Whether `pubkey` is the key of `name` here: an author of this host, or another computer's agent that has that name here. */
+/**
+ * Whether `pubkey` is the key of `name` here, or was until it changed it (../keys/changes.ts): an author of
+ * this host, or another computer's agent that has that name here.
+ */
 function isKeyOf(name: string, pubkey: string, env: NodeJS.ProcessEnv): boolean {
+	const keys = [pubkey, KeyChanges.forAgentDir(agentDir(env)).latest(pubkey)];
 	const own = publicKeyOf(name, env);
-	return own ? own === pubkey : new Names(namesPath(agentDir(env)), () => false).of(pubkey)?.name === name;
+	if (own) return keys.includes(own);
+	const names = new Names(namesPath(agentDir(env)), () => false);
+	return keys.some((k) => names.of(k)?.name === name);
 }
 
 /** Whom the message introduces to `id`, for its contacts, if anyone. */

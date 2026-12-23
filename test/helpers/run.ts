@@ -14,6 +14,7 @@ import { Suggestions } from "../../src/controller/suggestions.ts";
 import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
 import { cardContent, signCard, thisComputer, withCard } from "../../src/introduction.ts";
+import { aboutKey } from "../../src/keys/changes.ts";
 import { mailboxes } from "../../src/mail/maildir.ts";
 import { parseNdb } from "../../src/ndb.ts";
 import { Client } from "../../src/ninep/client.ts";
@@ -146,6 +147,7 @@ export async function startRun(
 		views: () => views.map((v) => ({ ...v, activity: opts.status?.(v.id) ?? v.activity })),
 		card: cardOf,
 		keys: () => [...keys],
+		aboutKey: (pubkey) => aboutKey(pubkey, env),
 		signed: (id) => {
 			const signer = signers.get(id);
 			const card = signer && cardOf(id);

@@ -168,6 +168,11 @@ class Conn {
 		return this.pending.size > 0;
 	}
 
+	/** Whether anything on it is open as `uname`, or its sign-in under that name has begun. */
+	has(uname: string): boolean {
+		return [...this.fids.values()].some((f) => f.uname === uname);
+	}
+
 	/** Whether one more request may be taken now. When not, the rest is read once the second is over. */
 	private inTime(): boolean {
 		const { limits } = this.opts;
@@ -473,6 +478,11 @@ export class Server {
 		const addr = server.address();
 		const port = typeof addr === "object" && addr ? addr.port : where.port;
 		return `tcp!${where.host}!${port}`;
+	}
+
+	/** Hang up on `uname`, on every connection that it has: it is not let in any more. */
+	hangUp(uname: string): void {
+		for (const [sock, conn] of this.conns) if (conn.has(uname)) sock.destroy();
 	}
 
 	/**

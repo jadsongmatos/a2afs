@@ -1,11 +1,23 @@
 // A key that the user does not believe any more, and an agent that changes its key (src/keys/).
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { handOver } from "../src/board/outside.ts";
 import { cardText, memberCard } from "../src/card.ts";
-import { loadContacts } from "../src/contacts.ts";
+import { keepIntroduced, loadContacts, meetTeam, shortKey, whoisText } from "../src/contacts.ts";
+import { homeOf, makeHome } from "../src/home.ts";
 import { makeKey, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
 import { cardContent, signCard } from "../src/introduction.ts";
+import { changesPath, changeText, giveKey, type KeyChange, KeyChanges, signChange } from "../src/keys/changes.ts";
 import { parseRevoked, RevokedKeys, revokedPath } from "../src/keys/revoked.ts";
 import { deliver, mailFor, waiting } from "../src/mail/maildir.ts";
 import { attrValue } from "../src/ndb.ts";
@@ -258,5 +270,178 @@ describe("a revoked key", () => {
 		registry.revoked.add(K("c"), { name: "user" }, DAY);
 		expect(read()).toMatchObject({ hosts: [], problems: [expect.stringContaining("/swarm new-key user")] });
 		expect(read().listen).toBeUndefined();
+	});
+});
+
+describe("a new key", () => {
+	/** The secret in an agent's key file. */
+	const secret = (h: Host, id: string) => readFileSync(join(homeOf(id, h.env), "key"), "utf8");
+	const changesOf = (h: Host) => KeyChanges.forAgentDir(h.dir);
+	const agent = (h: Host, id: string): string => {
+		makeHome(id, h.env);
+		return makeKey(id, h.env);
+	};
+
+	it("takes the old one's place, which signs that it is the same agent's, and is gone", () => {
+		const h = host();
+		const old = agent(h, "worker-1");
+		const was = secret(h, "worker-1");
+		const { pubkey, ...given } = giveKey("worker-1", h.env, DAY);
+		expect(given).toEqual({ was: old, vouched: true });
+		expect(pubkey).not.toBe(old);
+		expect(publicKeyOf("worker-1", h.env)).toBe(pubkey);
+		expect(signerOf("worker-1", h.env).pubkey).toBe(pubkey);
+		const home = homeOf("worker-1", h.env);
+		expect(readdirSync(home).sort()).toEqual(["key", "memory.md", "pubkey"]);
+		expect(statSync(join(home, "key")).mode & 0o777).toBe(0o600);
+		// The old secret is in no file any more, and the statement names both keys.
+		for (const f of [join(home, "key"), changesPath(h.dir)]) expect(readFileSync(f, "utf8")).not.toContain(was.trim());
+		expect(readFileSync(changesPath(h.dir), "utf8")).toMatch(
+			new RegExp(`^was=${old} pubkey=${pubkey} changed=2026-12-23T10:15:00Z sig=[0-9a-f]{128} name=worker-1\n$`),
+		);
+		expect(changesOf(h).latest(old)).toBe(pubkey);
+		expect(changesOf(h).latest(pubkey)).toBe(pubkey);
+		// And another one after that: whoever knew the first knows the third.
+		const third = giveKey("worker-1", h.env, DAY).pubkey;
+		expect([old, pubkey, third].map((k) => changesOf(h).latest(k))).toEqual([third, third, third]);
+	});
+
+	it("changes nothing when what the old key signs cannot be kept", () => {
+		const h = host();
+		const old = agent(h, "worker-1");
+		mkdirSync(changesPath(h.dir));
+		expect(() => giveKey("worker-1", h.env)).toThrow();
+		expect(publicKeyOf("worker-1", h.env)).toBe(old);
+		expect(signerOf("worker-1", h.env).pubkey).toBe(old);
+		expect(readdirSync(homeOf("worker-1", h.env)).sort()).toEqual(["key", "memory.md", "pubkey"]);
+	});
+
+	it("is only what the old key itself signed: a forged statement, one by another key and one by a revoked key say nothing", () => {
+		const h = host();
+		const [old, other] = [Signer.generate(), Signer.generate()];
+		const next = Signer.generate().pubkey;
+		const good = signChange(old, next, DAY);
+		const says = (...all: KeyChange[]) => {
+			rmSync(changesPath(h.dir), { force: true });
+			for (const c of all) appendFileSync(changesPath(h.dir), changeText(c));
+			return changesOf(h).latest(old.pubkey);
+		};
+		expect(says(good)).toBe(next);
+		const flipped = `${good.sig[0] === "0" ? "1" : "0"}${good.sig.slice(1)}`;
+		for (const bad of [
+			// Forged: the signature, the key that it names, the date.
+			{ ...good, sig: flipped },
+			{ ...good, pubkey: other.pubkey },
+			{ ...good, at: "2026-12-22T10:15:00Z" },
+			// Signed by another key, for this one.
+			{ ...signChange(other, next, DAY), was: old.pubkey },
+			// A day from now.
+			signChange(old, next, Date.now() + 864e5),
+			signChange(old, old.pubkey, DAY),
+		]) {
+			expect(says(bad)).toBe(old.pubkey);
+			expect(() => changesOf(h).keep(bad)).toThrow("the old key does not vouch for the new one");
+		}
+		// The first that the old key signed stands, and two keys that name each other lead nowhere for ever.
+		expect(says(good, signChange(old, other.pubkey, DAY + 1000))).toBe(next);
+		expect([old.pubkey, other.pubkey]).toContain(
+			says(signChange(old, other.pubkey, DAY), signChange(other, old.pubkey, DAY)),
+		);
+		// By a revoked key, whenever it was signed.
+		says(good);
+		h.registry.revoked.add(old.pubkey, { name: "worker-1" }, DAY);
+		expect(changesOf(h).latest(old.pubkey)).toBe(old.pubkey);
+		expect(changesOf(h).to(next)).toEqual([]);
+	});
+
+	it("is not vouched for by a revoked one: to the others it is an agent they do not know", () => {
+		const h = host();
+		const old = agent(h, "worker-1");
+		revoke(h, "worker-1");
+		const { pubkey, vouched } = giveKey("worker-1", h.env, DAY);
+		expect(vouched).toBe(false);
+		expect(existsSync(changesPath(h.dir))).toBe(false);
+		expect(changesOf(h).latest(old)).toBe(old);
+		expect(h.registry.revoked.why(pubkey)).toBeUndefined();
+	});
+
+	it("carries an agent's place in the contacts over, and whois says when it changed, until the old one is revoked", () => {
+		const h = host();
+		agent(h, "verifier");
+		const old = agent(h, "worker-1");
+		const met = (run: string, day: string) =>
+			meetTeam("verifier", run, [["worker-1", publicKeyOf("worker-1", h.env)!]], h.env, Date.parse(day));
+		met("run-a", "2026-12-18");
+		met("run-b", "2026-12-19");
+		const { pubkey } = giveKey("worker-1", h.env, DAY);
+		const before = met("run-c", "2026-12-24");
+		expect(before).toEqual([
+			{
+				pubkey,
+				name: "worker-1",
+				first: "2026-12-18",
+				last: "2026-12-19",
+				runs: 2,
+				run: "run-b",
+				changed: { at: "2026-12-23T10:15:00Z", met: false },
+			},
+		]);
+		expect(loadContacts("verifier", h.env)).toEqual([
+			{ ...before[0], last: "2026-12-24", runs: 3, run: "run-c", changed: { at: "2026-12-23T10:15:00Z", met: true } },
+		]);
+		const here = (changed = "") => ({ text: `agent=worker-1 pubkey=${pubkey}${changed}\n` });
+		const whois = (contacts = loadContacts("verifier", h.env), changed?: string) =>
+			whoisText("worker-1", here(changed), contacts);
+		expect(whois(before)).toContain(
+			"From your contacts: You have worked with this @worker-1 in 2 earlier runs, from 2026-12-18 to 2026-12-19, when it had another key. It changed its key on 23 December 2026.",
+		);
+		expect(whois()).toContain("in 3 earlier runs, from 2026-12-18 to 2026-12-24, first with another key.");
+		// For one that never met it, the run's files say so.
+		expect(whois([], " changed=2026-12-23T10:15:00Z")).toContain(
+			"@worker-1 changed its key on 23 December 2026. The old one signed that this one is its own, so it is the same agent.",
+		);
+		// In no run now.
+		expect(whoisText("worker-1", undefined, before)).toContain(
+			`You worked with an @worker-1 before, last on 2026-12-19, whose key is ${shortKey(pubkey)}. It changed its key on 23 December 2026.`,
+		);
+
+		// Whoever stole the old key could have signed that: with it revoked, nothing shows that they are one.
+		h.registry.revoked.add(old, { name: "worker-1" }, DAY);
+		expect(loadContacts("verifier", h.env)).toMatchObject([
+			{ pubkey: old, runs: 2, revoked: "2026-12-23T10:15:00Z" },
+			{ pubkey, runs: 1 },
+		]);
+		const after = whois();
+		expect(after).toContain("You have worked with this @worker-1, the same key, in 1 earlier run, on 2026-12-24.");
+		expect(after).toContain(
+			`Careful: the @worker-1 you worked with before, last on 2026-12-19, had another key, ${shortKey(old)}, which the user revoked on 23 December 2026. Nothing shows that this @worker-1 is the same agent.`,
+		);
+	});
+
+	it("keeps an introduction, and none by a key that is revoked", () => {
+		const h = host();
+		for (const id of ["verifier", "worker-1", "worker-2", "tester"]) agent(h, id);
+		const shown = (by: string, at = DAY) => ({
+			name: "tester",
+			pubkey: publicKeyOf("tester", h.env)!,
+			by,
+			bykey: publicKeyOf(by, h.env)!,
+			at,
+		});
+		keepIntroduced("verifier", [shown("worker-1")], h.env);
+		const { pubkey } = giveKey("tester", h.env, DAY);
+		expect(loadContacts("verifier", h.env)).toMatchObject([
+			{ pubkey, runs: 0, introduced: { by: "worker-1", on: "2026-12-23" }, changed: { met: false } },
+		]);
+		revoke(h, "worker-1");
+		expect(loadContacts("verifier", h.env)).toEqual([]);
+		keepIntroduced("verifier", [shown("worker-1")], h.env);
+		expect(loadContacts("verifier", h.env)).toEqual([]);
+		// Another agent may introduce it, and then it stands until its own key is revoked.
+		keepIntroduced("verifier", [shown("worker-2")], h.env);
+		expect(loadContacts("verifier", h.env)).toMatchObject([{ pubkey, introduced: { by: "worker-2" } }]);
+		revoke(h, "tester");
+		keepIntroduced("worker-2", [shown("verifier")], h.env);
+		expect(loadContacts("worker-2", h.env)).toEqual([]);
 	});
 });

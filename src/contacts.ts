@@ -8,6 +8,10 @@
 // The second is one that another agent introduced to it (introduction.ts), on that day, and that it has
 // not worked with yet. An introduction says who someone is, and gives no trust and no rights.
 //
+// The file has each key as the agent met it. An agent that changed its key is one contact all the same:
+// its old keys lead to the one it has now (keys/changes.ts), whenever the list is read. So once the user
+// revokes a key, what it had said of the next one, and whom it had introduced, count no more.
+//
 // When a run starts, the agent's process adds the run's other authors (its teammates, the user and
 // the system), and its whois tool answers who a name on the board is: who it is in the run, and
 // whether the agent has worked with that key before, or knew another agent by that name. Agents
@@ -16,12 +20,14 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homeOf } from "./home.ts";
+import { CHANGED, KeyChanges, REVOKED } from "./keys/changes.ts";
+import { inWords, onDay, RevokedKeys } from "./keys/revoked.ts";
 import { attrValue, formatNdb, parseNdb } from "./ndb.ts";
-import type { Registry } from "./registry.ts";
+import { agentDir, type Registry } from "./registry.ts";
 
 export const CONTACTS_FILE = "contacts";
 
-/** One key the agent has worked with, or that was introduced to it. */
+/** One agent it has worked with, or that was introduced to it: by its key, the last one if it had others. */
 export interface Contact {
 	pubkey: string;
 	/** The name it had, the last time. */
@@ -34,6 +40,13 @@ export interface Contact {
 	run?: string;
 	/** The first post that introduced it: its day, YYYY-MM-DD, and its author's name and key. */
 	introduced?: { on: string; by: string; bykey: string };
+	/**
+	 * When it changed its key, an ISO time, if the agent knew it by another before; `met` says whether it
+	 * has worked with the key it has now.
+	 */
+	changed?: { at: string; met: boolean };
+	/** When the user revoked its key, an ISO time, or "" when it is not known when. */
+	revoked?: string;
 }
 
 /** An agent that a post introduces to its reader: its name here and its key, who introduced it, and when. */
@@ -50,8 +63,56 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 /** A key as people read it: its first 8 and last 6 hex digits. */
 export const shortKey = (pubkey: string): string => `${pubkey.slice(0, 8)}…${pubkey.slice(-6)}`;
 
-/** `id`'s contact list, as its file says; empty when it has none or cannot read it. */
-export function loadContacts(id: string, env: NodeJS.ProcessEnv = process.env): Contact[] {
+/** `id`'s contact list; empty when it has none or cannot read it. */
+export const loadContacts = (id: string, env: NodeJS.ProcessEnv = process.env): Contact[] =>
+	known(readFile(id, env), env);
+
+/** The contacts that `keys` stand for, as the user's files have those now: one for each agent, whatever keys it had. */
+function known(keys: readonly Contact[], env: NodeJS.ProcessEnv): Contact[] {
+	const [changes, revoked] = [KeyChanges.forAgentDir(agentDir(env)), RevokedKeys.forAgentDir(agentDir(env))];
+	const out = new Map<string, Contact>();
+	for (const { introduced: shown, ...k } of keys) {
+		// Nobody is introduced by a revoked key, nor known from that alone.
+		const introduced = shown && !revoked.of(shown.bykey) ? shown : undefined;
+		if (!k.runs && !introduced) continue;
+		const pubkey = changes.latest(k.pubkey);
+		const had = out.get(pubkey);
+		const [at] = pubkey === k.pubkey ? [] : changes.to(pubkey, 1);
+		const changed = at ? { at: at.at, met: false } : undefined;
+		const gone = revoked.of(pubkey);
+		const c: Contact = {
+			...k,
+			pubkey,
+			...(introduced ? { introduced } : {}),
+			...(changed ? { changed } : {}),
+			...(gone ? { revoked: gone.at } : {}),
+		};
+		out.set(pubkey, had ? together(had, c) : c);
+	}
+	return [...out.values()];
+}
+
+/** Two entries of one agent, which had a key in each. */
+function together(a: Contact, b: Contact): Contact {
+	const [old, last] = b.last >= a.last ? [a, b] : [b, a];
+	const first = [a.first, b.first].filter(Boolean).sort()[0] ?? "";
+	const [introduced] = [a.introduced, b.introduced]
+		.filter((i) => i !== undefined)
+		.sort((x, y) => (x.on < y.on ? -1 : 1));
+	const changed = a.changed ?? b.changed;
+	const met = [a, b].some((c) => c.runs > 0 && (!c.changed || c.changed.met));
+	return {
+		...old,
+		...last,
+		first,
+		runs: a.runs + b.runs,
+		...(introduced ? { introduced } : {}),
+		...(changed ? { changed: { ...changed, met } } : {}),
+	};
+}
+
+/** `id`'s contacts as its file has them, one entry for each key; empty when it has none or cannot read it. */
+function readFile(id: string, env: NodeJS.ProcessEnv): Contact[] {
 	const file = join(homeOf(id, env), CONTACTS_FILE);
 	if (!existsSync(file)) return [];
 	try {
@@ -118,8 +179,8 @@ export function meetTeam(
 	env: NodeJS.ProcessEnv = process.env,
 	now = Date.now(),
 ): Contact[] {
-	const before = loadContacts(id, env);
-	const next = new Map(before.map((c) => [c.pubkey, { ...c }]));
+	const file = readFile(id, env);
+	const next = new Map(file.map((c) => [c.pubkey, { ...c }]));
 	const today = day(now);
 	for (const [name, pubkey] of people) {
 		if (name === id) continue;
@@ -129,17 +190,20 @@ export function meetTeam(
 			Object.assign(c, { name, first: c.first || today, last: today, runs: c.runs + 1, run: runId });
 		else c.name = name;
 	}
+	const before = known(file, env);
 	saveContacts(id, next.values(), env);
 	return before;
 }
 
 /**
  * Keep in `id`'s contacts who was introduced to it, by whom and when, as its own process has just read it
- * on the board. The first introduction of a key stands.
+ * on the board. The first introduction of a key stands. Nobody is introduced by a key that the user has
+ * revoked, or with one.
  */
 export function keepIntroduced(id: string, all: readonly Introduced[], env: NodeJS.ProcessEnv = process.env): void {
-	const contacts = new Map(loadContacts(id, env).map((c) => [c.pubkey, c]));
-	const fresh = all.filter((i) => !contacts.get(i.pubkey)?.introduced);
+	const contacts = new Map(readFile(id, env).map((c) => [c.pubkey, c]));
+	const { why } = RevokedKeys.forAgentDir(agentDir(env));
+	const fresh = all.filter((i) => !contacts.get(i.pubkey)?.introduced && !why(i.pubkey) && !why(i.bykey));
 	if (!fresh.length) return;
 	for (const { name, pubkey, by, bykey, at } of fresh) {
 		const c = contacts.get(pubkey) ?? { pubkey, name, first: "", last: "", runs: 0 };
@@ -148,12 +212,16 @@ export function keepIntroduced(id: string, all: readonly Introduced[], env: Node
 	saveContacts(id, contacts.values(), env);
 }
 
-/** A day of the list in words: 22 December 2026. */
-const inWords = (on: string): string => {
-	const at = new Date(`${on}T00:00:00Z`);
-	const words = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" } as const;
-	return Number.isNaN(at.getTime()) ? on : at.toLocaleDateString("en-GB", words);
-};
+/** That a contact changed its key, after the words about it, and that the user revoked the one it has. */
+const hasChanged = ({ changed }: Contact): string => (changed ? ` It changed its key${onDay(changed.at)}.` : "");
+const isRevoked = ({ revoked }: Contact): string =>
+	revoked === undefined ? "" : ` The user revoked that key${onDay(revoked)}.`;
+
+/** What to make of `name`, which has another key than a contact that was called so: a revoked key vouches for no other. */
+const another = (name: string, { revoked }: Contact): string =>
+	revoked === undefined
+		? `. This @${name} is another agent with the same name.`
+		: `, which the user revoked${onDay(revoked)}. Nothing shows that this @${name} is the same agent.`;
 
 /**
  * What an agent's contacts say about `name`, whose key in this run is `pubkey` (if it is in the run): whom it
@@ -178,23 +246,26 @@ export function knownAs(
 		const runs = same.runs === 1 ? "1 earlier run" : `${same.runs} earlier runs`;
 		const when = same.first === same.last ? `on ${same.last}` : `from ${same.first} to ${same.last}`;
 		const renamed = same.name !== name ? `, when it was called @${same.name}` : "";
-		lines.push(`You have worked with this @${name}, the same key, in ${runs}, ${when}${renamed}.`);
+		const key = !same.changed ? "" : same.changed.met ? ", first with another key" : ", when it had another key";
+		lines.push(
+			`You have worked with this @${name}${key ? "" : ", the same key,"} in ${runs}, ${when}${renamed}${key}.${hasChanged(same)}`,
+		);
 	} else if (shownHere)
 		lines.push(
-			`You have not worked with @${name} ${shownHere.runs ? "before this run" : "yet"}. @${shownHere.by} introduced it to you on ${inWords(shownHere.on)}, which says who it is and no more.`,
+			`You have not worked with @${name} ${shownHere.runs ? "before this run" : "yet"}. @${shownHere.by} introduced it to you on ${inWords(shownHere.on)}, which says who it is and no more.${hasChanged(shownHere)}`,
 		);
 	else if (pubkey) lines.push(`@${name} is new to you: you have not worked with its key before.`);
 	for (const c of named)
 		lines.push(
 			pubkey
-				? `Careful: the @${c.name} you worked with before, last on ${c.last}, had another key, ${shortKey(c.pubkey)}. This @${name} is another agent with the same name.`
-				: `You worked with an @${c.name} before, last on ${c.last}, whose key is ${shortKey(c.pubkey)}.`,
+				? `Careful: the @${c.name} you worked with before, last on ${c.last}, had another key, ${shortKey(c.pubkey)}${another(name, c)}`
+				: `You worked with an @${c.name} before, last on ${c.last}, whose key is ${shortKey(c.pubkey)}.${hasChanged(c)}${isRevoked(c)}`,
 		);
 	for (const c of shown.filter((x) => x.name === name && x.pubkey !== pubkey))
 		lines.push(
 			pubkey
-				? `Careful: the @${c.name} that @${c.by} introduced to you on ${inWords(c.on)} had another key, ${shortKey(c.pubkey)}. This @${name} is another agent with the same name.`
-				: `@${c.by} introduced an @${c.name} to you on ${inWords(c.on)}, whose key is ${shortKey(c.pubkey)}. You have not worked with it yet.`,
+				? `Careful: the @${c.name} that @${c.by} introduced to you on ${inWords(c.on)} had another key, ${shortKey(c.pubkey)}${another(name, c)}`
+				: `@${c.by} introduced an @${c.name} to you on ${inWords(c.on)}, whose key is ${shortKey(c.pubkey)}. You have not worked with it yet.${hasChanged(c)}${isRevoked(c)}`,
 		);
 	return lines.join("\n");
 }
@@ -215,7 +286,21 @@ export function whoisText(
 	const pubkey = here?.pubkey ?? (entry && attrValue(entry, "pubkey"));
 	const known = knownAs(name, pubkey, before, now);
 	const out: string[] = [];
+	const [changed, gone] = [CHANGED, REVOKED].map((a) => entry && attrValue(entry, a));
 	const key = pubkey ? `, signed with its key ${shortKey(pubkey)}` : "";
+	/** What became of its keys, for whoever knew it by another one, and for whoever has read its posts. */
+	const news = [
+		...(changed
+			? [
+					`@${name} changed its key${onDay(changed)}. The old one signed that this one is its own, so it is the same agent.`,
+				]
+			: []),
+		...(gone
+			? [
+					`Careful: the user revoked the key of @${name}${onDay(gone === "yes" ? "" : gone)}. Nothing that is signed with it is taken any more, on any board of this computer. What is on this board was posted before that.`,
+				]
+			: []),
+	];
 	// An agent outside the run (board/outside.ts), of another run or of another computer: all the same.
 	if (here && entry && attrValue(entry, "outside") === "yes") {
 		out.push(
@@ -225,11 +310,13 @@ export function whoisText(
 					? `@${name} is an agent of this computer that is in no run now. You can write to it all the same: name it in \`to\` of a post, and it has the post in its mailbox when it next joins a run. No answer comes before that.`
 					: `@${name} is not in this run. It has posted on this board, and it is not up now, so a post does not reach it.`,
 			`Every post from @${name} here was checked against its key before anyone read it${key}.`,
+			...news,
 			here.text.trimEnd(),
 		);
 	} else if (here) {
 		out.push(
 			`@${name} is in this run. Every post from @${name} on this board was checked against its key before anyone read it${key}.`,
+			...news,
 			here.text.trimEnd(),
 		);
 	} else out.push(`No one is called @${name} in this run.`);
