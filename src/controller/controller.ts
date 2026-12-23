@@ -17,10 +17,11 @@ import {
 import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
 import type { Standing, TaskSource } from "../board/tasks.ts";
-import { memberCard, writesSpecs } from "../card.ts";
+import { cardText, memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
+import { cardContent, signCard, thisComputer } from "../introduction.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
@@ -655,6 +656,7 @@ export class SwarmController implements SwarmSource {
 			views: () => this.snapshot().members,
 			card: (id) => this.cardOf(id),
 			keys: () => [...this.pubkeys],
+			signed: (id) => this.signedHere(id),
 			resolve: (query) => {
 				if (!this.registry) throw new Error("this run has no registry");
 				return this.registry.resolve(query);
@@ -1262,6 +1264,14 @@ export class SwarmController implements SwarmSource {
 		// The key it signs with is the one in its own folder, whatever a kept card says.
 		const pubkey = this.pubkeys.get(id);
 		return pubkey ? { ...card, pubkey } : card;
+	}
+
+	/** The signed card (introduction.ts) of an agent whose key this process has, the coordinator; a member signs its own. */
+	private signedHere(id: MemberId): string | undefined {
+		const signer = this.board.keys?.signer(id);
+		const card = signer && this.cardOf(id);
+		const at = card && thisComputer(this.env);
+		return at ? signCard(signer!, cardContent(cardText(id, card!), at)) : undefined;
 	}
 
 	/**

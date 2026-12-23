@@ -4,6 +4,8 @@
 //	                     end=<how many>. The whole list comes at once, again whenever it changes, and
 //	                     again after a while when it does not, so that the reader knows this end is there
 //	agents/<id>/status   what one of them is doing now
+//	agents/<id>/signed   the card of one that the user offers it, signed by the agent (../introduction.ts):
+//	                     who the agent is, to show to others. It names this computer, by its key and listen=
 //	board/events         write a post for one of them, as a letter (../board/outside.ts); read the answer
 //
 // It reads nothing of any board, no goal, no other agent, and no cs: the cards it gets are all it may
@@ -49,8 +51,9 @@ export function takeList(text: string): { agents: Entry[]; rest: string } | unde
 export interface OfferOpts {
 	/** The agents it may use now, with their cards. */
 	agents(): { id: string; card: AgentCard }[];
-	/** The status line of one of them. */
+	/** The status line of one of them, and its signed card. */
 	status(id: string): Promise<string>;
+	signed(id: string): Promise<string>;
 	/** Take a letter from it; the answer. */
 	take(letter: string): Promise<string>;
 	/** How long the list stands before it is given again though nothing changed. */
@@ -65,11 +68,14 @@ export class Offer {
 	private next = new Condition<Buffer>();
 
 	constructor(private o: OfferOpts) {
-		const status = (id: string): Node =>
-			dir(`/agents/${id}`, () => [askedFile(`/agents/${id}/status`, () => o.status(id))]);
+		const agent = (id: string): Node =>
+			dir(`/agents/${id}`, () => [
+				askedFile(`/agents/${id}/status`, () => o.status(id)),
+				askedFile(`/agents/${id}/signed`, () => o.signed(id)),
+			]);
 		const root = dir("/", () => [
 			this.listNode(),
-			dir("/agents", () => o.agents().map((a) => status(a.id))),
+			dir("/agents", () => o.agents().map((a) => agent(a.id))),
 			dir("/board", () => [askFile("/board/events", (_fid, letter) => o.take(letter), 0o222 | 0o444)]),
 		]);
 		this.server = new Server({ attach: () => root, maxMsize: WIRE_MSIZE, limits: WIRE_LIMITS });

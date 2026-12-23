@@ -15,6 +15,8 @@
 //	                   answer: "Seq: n" and the controller's note, or "Refused: <why>"
 //	board/<seq>        a post, headers and body, its Nostr event's among them
 //	agents/<id>/card   the agent's AgentCard
+//	agents/<id>/signed the same card, signed by the agent (../introduction.ts); empty until it has signed one.
+//	                   Only the agent's own process writes it, whole, in one write
 //	agents/<id>/status what it is doing now, one ndb line
 //	agents/<id>/post   the same, for a post to that agent: the path is the address
 //	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]" and "park [reason]"
@@ -46,6 +48,7 @@ import { dirname, join } from "node:path";
 import { type AgentCard, isAgentId } from "../a2a.ts";
 import { cardText, cardToNdb, ndbText } from "../card.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
+import { type Computer, cardContent, checkCard, signCard } from "../introduction.ts";
 import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
 import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
@@ -63,7 +66,7 @@ import {
 	qidPath,
 	textFile,
 } from "../ninep/tree.ts";
-import type { BoardEntry, MemberId, MemberView } from "../types.ts";
+import { type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
 import type { BoardDraft, BoardPage, LocalBoard } from "./store.ts";
 import { type TaskSource, taskFiles } from "./tasks.ts";
 
@@ -103,6 +106,8 @@ export interface SwarmFilesSource {
 	card(id: MemberId): AgentCard | undefined;
 	/** Every author's public key, by id; the ndb lists those with no card (the monitor, the user, the system) by key alone. */
 	keys?(): [string, string][];
+	/** The signed card (../introduction.ts) of an agent whose process does not write its own here, or undefined. */
+	signed?(id: MemberId): string | undefined | Promise<string>;
 	/** Answers for cs: the host's registry, one per line (registry.ts). */
 	resolve?(query: string): string[];
 	/**
@@ -121,6 +126,8 @@ export interface SwarmFilesSource {
 		/** Those that are up. */
 		list(): { id: string; card: AgentCard }[];
 		status(id: string): Promise<string>;
+		/** The signed card of one that is up, checked; empty when it has none. */
+		signed(id: string): Promise<string>;
 		/** Those that have posted here, up or not, and their keys. */
 		readonly guests: ReadonlyMap<string, string>;
 	};
@@ -514,6 +521,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 	end(finished?: boolean): Promise<void>;
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
 	contact(id: string): string | undefined;
+	/** The signed card of an agent of the run, or of one outside it that is up; empty when it has none. */
+	signed(id: string): Promise<string>;
 } {
 	const change = new Change();
 	const eventLine = (e: BoardEntry) => {
@@ -563,6 +572,25 @@ export function swarmFiles(src: SwarmFilesSource): {
 			return e && postFile(e);
 		},
 	};
+
+	/** The cards the run's agents have signed. */
+	const signedCards = new Map<MemberId, string>();
+	const signedOf = async (id: MemberId): Promise<string> => signedCards.get(id) ?? (await src.signed?.(id)) ?? "";
+	/** agents/<id>/signed: whoever reads it can check it, so only the agent itself writes it, and only a card that checks. */
+	const signedNode = (id: MemberId): Node => ({
+		...askedFile(`/agents/${id}/signed`, () => signedOf(id)),
+		mode: 0o644,
+		write(fid, _offset, data) {
+			if (author(fid) !== id) throw new Error(`permission denied: only @${id} signs its own card`);
+			const text = Buffer.from(data).toString("utf8").trim();
+			const card = checkCard(text);
+			const known = new Map(src.keys?.() ?? []);
+			if (card.agent !== id || card.pubkey !== known.get(id)) throw new Error(`invalid card: it is not @${id}'s own`);
+			if (card.computer.pubkey !== known.get(USER)) throw new Error("invalid card: it names another computer");
+			signedCards.set(id, text);
+			return data.length;
+		},
+	});
 
 	const agent = (v: MemberView): Node => {
 		const id = v.id;
@@ -614,7 +642,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		return dir(`/agents/${id}`, () => {
 			const card = src.card(id);
 			return [
-				...(card ? [textFile(`/agents/${id}/card`, () => cardText(id, card))] : []),
+				...(card ? [textFile(`/agents/${id}/card`, () => cardText(id, card)), signedNode(id)] : []),
 				src.status
 					? askedFile(`/agents/${id}/status`, () => src.status!(id))
 					: textFile(`/agents/${id}/status`, () => {
@@ -633,6 +661,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 	const outsider = ({ id, card }: { id: string; card: AgentCard }): Node =>
 		dir(`/agents/${id}`, () => [
 			textFile(`/agents/${id}/card`, () => cardText(id, card)),
+			askedFile(`/agents/${id}/signed`, () => src.outside!.signed(id)),
 			askedFile(`/agents/${id}/status`, () => src.outside!.status(id)),
 			office.postNode(`/agents/${id}/post`, id),
 			askFile(`/agents/${id}/ctl`, () => {
@@ -730,6 +759,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 			if (far) return outsideText(far);
 			return people().includes(id) ? contactText(id) : undefined;
 		},
+		signed: (id) => (outside().some((a) => a.id === id) ? src.outside!.signed(id) : signedOf(id)),
 	};
 }
 
@@ -804,6 +834,8 @@ export const authFor =
 export class BoardFiles {
 	private conn: Promise<Client> | undefined;
 	private keys: Map<string, string> | undefined;
+	/** What of its card the member has signed last. */
+	private signed: string | undefined;
 
 	constructor(
 		private dial: string,
@@ -876,6 +908,19 @@ export class BoardFiles {
 		const c = await this.client();
 		this.keys = await readKeys(c);
 		return this.keys;
+	}
+
+	/**
+	 * Sign the member's card as the run has it now, and keep it in the run's files, so that others can
+	 * show who this agent is (../introduction.ts). Signed once, unless the card or the computer changes.
+	 */
+	async signCard(at: Computer): Promise<void> {
+		if (!this.signer) return;
+		const c = await this.client();
+		const content = cardContent(await c.readText(`agents/${this.member}/card`), at);
+		if (content === this.signed) return;
+		await c.writeFile(`agents/${this.member}/signed`, signCard(this.signer, content));
+		this.signed = content;
 	}
 
 	/** Suggest a new agent for the run (../suggestion.ts): once it is with the user, their answer comes as a post. */

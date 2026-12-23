@@ -24,6 +24,7 @@ import {
 	dialToUrl,
 	urlToDial,
 } from "./a2a.ts";
+import { cleanText } from "./identity.ts";
 import { type Entry, formatEntry, type Pair } from "./ndb.ts";
 
 /** The binding of the swarm's own interface: 9P2000 to the agent's tree. */
@@ -152,6 +153,19 @@ export function cardFromNdb(entry: Entry): { id: AgentId; card: AgentCard } {
 	};
 	return { id, card };
 }
+
+/** Text from someone else, fit for one value here: one line, no control characters, at most `max` characters. */
+const oneLine = (text: string, max: number): string => cleanText(ndbText(cleanText(text)).slice(0, max));
+
+/**
+ * A card's entry as it goes from one computer to another: with no more text than a card needs, each value
+ * on one clean line, and without the addresses it has where it comes from.
+ */
+export const travelling = (entry: Entry): Entry =>
+	entry
+		.filter((l) => l.some((q) => q.attr === "skill") || !l.some((q) => q.attr === "addr"))
+		.slice(0, 40)
+		.map((l) => l.slice(0, 40).map(({ attr, val }) => ({ attr, val: oneLine(val, 500) })));
 
 /** Text cut to `max` characters for a card, on one line. */
 const clip = (s: string, max: number) => {

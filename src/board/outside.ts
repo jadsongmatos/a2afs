@@ -28,6 +28,7 @@ import {
 	SKEW_S,
 	verifyEvent,
 } from "../identity.ts";
+import { checkCard } from "../introduction.ts";
 import { splitMessage } from "../message.ts";
 import { attrValue } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
@@ -76,15 +77,25 @@ export function agentsUp(registry: Registry): AgentUp[] {
 	return [...out.values()];
 }
 
-/** An agent's status line now, from where it answers. */
-export async function statusOf(a: AgentUp): Promise<string> {
+/** One of an agent's files, from where it answers. */
+async function fileOf(a: AgentUp, file: string): Promise<string> {
 	const signal = AbortSignal.timeout(STATUS_MS);
 	const c = await Client.dial(a.addr, { uname: NONE, aname: a.tenant, signal });
 	try {
-		return await c.readText("status", signal);
+		return await c.readText(file, signal);
 	} finally {
 		c.close();
 	}
+}
+
+/** An agent's status line now. */
+export const statusOf = (a: AgentUp): Promise<string> => fileOf(a, "status");
+
+/** An agent's signed card (../introduction.ts), by the key that this host knows the agent by; empty when it has not signed one. */
+export async function signedOf(a: AgentUp): Promise<string> {
+	const text = (await fileOf(a, "signed")).trim();
+	if (text && checkCard(text).pubkey !== a.pubkey) throw new Error(`the signed card of ${a.id} is by another key`);
+	return text;
 }
 
 /** A signed post on its way to another board. */
@@ -208,6 +219,10 @@ export class Outside implements OutsideNames {
 
 	async status(id: string): Promise<string> {
 		return statusOf(this.find(id));
+	}
+
+	async signed(id: string): Promise<string> {
+		return signedOf(this.find(id));
 	}
 
 	/** Take a letter handed to this board: record its post, once, and answer with its number. */

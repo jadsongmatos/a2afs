@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { authFor, BoardFiles, type BoardHandler, swarmFiles } from "../../src/board/files.ts";
 import { Outside } from "../../src/board/outside.ts";
 import { LocalBoard } from "../../src/board/store.ts";
-import { memberCard } from "../../src/card.ts";
+import { cardText, memberCard } from "../../src/card.ts";
 import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
+import { cardContent, signCard, thisComputer } from "../../src/introduction.ts";
 import { Client } from "../../src/ninep/client.ts";
 import { NONE, Server } from "../../src/ninep/server.ts";
 import type { BoardRules } from "../../src/policy.ts";
@@ -102,6 +103,11 @@ export async function startRun(
 		views: () => views.map((v) => ({ ...v, activity: opts.status?.(v.id) ?? v.activity })),
 		card: cardOf,
 		keys: () => [...keys],
+		signed: (id) => {
+			const signer = signers.get(id);
+			const card = signer && cardOf(id);
+			return card ? signCard(signer!, cardContent(cardText(id, card), thisComputer(env)!)) : undefined;
+		},
 		resolve: (query) => registry.resolve(query),
 		check: (author, draft) => {
 			mayPost(author);
@@ -133,6 +139,12 @@ export async function startRun(
 		id,
 		ids.map((x) => ({ id: x, card: cardOf(x)! })),
 	);
+	// Each member's process signs its card as it starts (src/member.ts).
+	for (const who of ids.filter((x) => !signers.has(x))) {
+		const b = new BoardFiles(addr, who, signerOf(who, env));
+		await b.signCard(thisComputer(env)!);
+		b.close();
+	}
 	const open: { close(): void }[] = [];
 	let ended = false;
 	return {

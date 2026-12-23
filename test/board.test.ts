@@ -407,7 +407,7 @@ describe("board files", () => {
 			expect(await c.ask("agents/worker-1/post", "hello")).toBe("Refused: @jadson is not a member of this swarm\n");
 			const own = await Client.dial(addr, { uname: "worker-1", aname: "worker-1" });
 			try {
-				expect((await own.readdir("/")).map((d) => d.name)).toEqual(["card", "status", "post", "ctl"]);
+				expect((await own.readdir("/")).map((d) => d.name)).toEqual(["card", "signed", "status", "post", "ctl"]);
 				expect(await own.ask("ctl", "read - 10")).toBe("Last: 1\nPosts: 1\n\n");
 				await expect(own.ask("ctl", "read x")).rejects.toThrow(/usage/);
 				await expect(own.ask("ctl", "jump")).rejects.toThrow(/unknown request/);

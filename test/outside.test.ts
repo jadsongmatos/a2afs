@@ -101,7 +101,7 @@ describe("a post to an agent of another run", () => {
 		await run(h, ["tester"], { status: () => "running the tests" });
 		const c = await a.dial();
 		expect((await c.readdir("agents")).map((d) => d.name)).toEqual(["worker-1", "tester"]);
-		expect((await c.readdir("agents/tester")).map((d) => d.name)).toEqual(["card", "status", "post", "ctl"]);
+		expect((await c.readdir("agents/tester")).map((d) => d.name)).toEqual(["card", "signed", "status", "post", "ctl"]);
 		expect(await c.readText("agents/tester/card")).toContain(`pubkey=${publicKeyOf("tester", h.env)}`);
 		expect(await c.readText("agents/tester/status")).toMatch(/^agent=tester .*activity="running the tests"\n$/);
 		await expect(c.ask("agents/tester/ctl", "read")).rejects.toThrow("permission denied: only @tester uses its ctl");

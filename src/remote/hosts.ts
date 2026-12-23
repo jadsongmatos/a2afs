@@ -56,6 +56,15 @@ function tcp(dial: string): { host: string; port: number } | undefined {
 /** Whether `ip` means every address of the computer, in any of its spellings: ::, 0::0, ::ffff:0.0.0.0… */
 const everyAddress = (ip: string): boolean => !/[1-9a-f]/i.test(ip.replace(/%.*$/, "").replace(/^[0:]*:ffff:/i, ""));
 
+/** Whether `addr` says where one computer listens: `tcp!<ip>!<port>`, with an IP address of its own. */
+export function isPlace(addr: string): boolean {
+	const at = tcp(addr);
+	return at !== undefined && at.port > 0 && isIP(at.host) !== 0 && !everyAddress(at.host);
+}
+
+/** Whether an address means this computer to whoever dials it: 127.0.0.1, ::1 and the like. */
+export const onlyHere = (addr: string): boolean => /^(127\.|::1$|::ffff:127\.)/i.test(tcp(addr)?.host ?? "");
+
 /** What the text of a hosts file says, for the computer whose user has the key `self`. */
 export function parseHosts(text: string, self?: string): Hosts {
 	const out: Hosts = { hosts: [], problems: [], entries: parseNdb(text) };

@@ -198,7 +198,7 @@ describe("the agents of an accepted computer", () => {
 		const here = await a.run(["worker-1"]);
 		const [run, own] = [await here.dial(), await a.dialAt("tester")];
 		const theirs = await there.dial();
-		const files = ["card", "status", "post", "ctl"];
+		const files = ["card", "signed", "status", "post", "ctl"];
 		expect((await run.readdir("agents/tester")).map((d) => d.name)).toEqual(files);
 		expect((await own.readdir("agents/tester")).map((d) => d.name)).toEqual(files);
 		expect((await run.readdir("agents")).map((d) => d.name)).toEqual(["worker-1", "tester"]);
@@ -466,10 +466,19 @@ describe("whom a computer lets in", () => {
 		expect(list).not.toMatch(/addr=|run=|pid=|unix!/);
 		expect((await c.readdir("")).map((d) => d.name)).toEqual(["ndb", "agents", "board"]);
 		expect((await c.readdir("agents")).map((d) => d.name)).toEqual(["tester"]);
-		expect((await c.readdir("agents/tester")).map((d) => d.name)).toEqual(["status"]);
+		expect((await c.readdir("agents/tester")).map((d) => d.name)).toEqual(["status", "signed"]);
 		expect((await c.readdir("board")).map((d) => d.name)).toEqual(["events"]);
 		expect(await c.readText("board/events")).toBe("");
-		for (const path of ["agents/helper/status", "goal", "cs", "ctl", "board/1", "contacts", "board/events/../1"])
+		for (const path of [
+			"agents/helper/status",
+			"agents/helper/signed",
+			"goal",
+			"cs",
+			"ctl",
+			"board/1",
+			"contacts",
+			"board/events/../1",
+		])
 			await expect(c.readText(path)).rejects.toThrow(/file does not exist|not a directory/);
 	});
 

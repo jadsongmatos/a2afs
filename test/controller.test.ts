@@ -983,7 +983,7 @@ describe("SwarmController with real Pi children", () => {
 			await until(() => told.length > 0, 10_000, "the answer to the user");
 			expect(told).toMatchObject([{ from: "tester", to: ["user"], text: "bash" }]);
 
-			// Of all the files the run has, the other computer may open three. A folder that is new at the
+			// Of all the files the run has, the other computer may open four. A folder that is new at the
 			// root, which no one thought of there, is not among them: what is not named for it is not there.
 			const own = (c as unknown as { files: { attach(uname: string, aname: string): Node } }).files;
 			const attach = own.attach;
@@ -1001,11 +1001,13 @@ describe("SwarmController with real Pi children", () => {
 			};
 			const [files, wire] = [await Client.dial(c.addr, { uname: "none" }), await lab.wire()];
 			open.push(files, wire);
-			const may = ["agents", "agents/worker-1", "agents/worker-1/status", "board", "board/events", "ndb"];
+			const ofWorker = ["agents/worker-1", "agents/worker-1/signed", "agents/worker-1/status"];
+			const may = ["agents", ...ofWorker, "board", "board/events", "ndb"];
 			// The user wrote there, and so can be answered: that computer has their name, and no more.
-			const named = ["agents/user", "agents/user/status"];
+			const named = ["agents/user", "agents/user/signed", "agents/user/status"];
 			expect((await tree(wire)).sort()).toEqual([...may, ...named].sort());
-			await expect(wire.readText("agents/user/status")).rejects.toThrow("its status is not offered");
+			for (const file of ["status", "signed"])
+				await expect(wire.readText(`agents/user/${file}`)).rejects.toThrow(/its (status|signed card) is not offered/);
 			const rest = (await tree(files)).filter((p) => !may.includes(p));
 			expect(rest).toEqual(
 				expect.arrayContaining(["novel/secret", "goal", "cs", "board/1", "board/log", "agents/worker-1/card"]),

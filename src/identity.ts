@@ -10,7 +10,7 @@
 //	agents/<id>/pubkey  its public key (x-only, 64 hex digits): the system's copy, and the cards'.
 //
 // Posts are events of the kinds in POST_KINDS, a block of regular kinds that swarmfs uses and that
-// is not registered with Nostr.
+// is not registered with Nostr. An agent's card is one too, once the agent signed it (CARD_KIND).
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,6 +50,9 @@ export const POST_KINDS: Readonly<Record<PostKind, number>> = {
 export function postKindOf(kind: number): PostKind | undefined {
 	return (Object.keys(POST_KINDS) as PostKind[]).find((k) => POST_KINDS[k] === kind);
 }
+
+/** The kind of a card that its agent signed (introduction.ts), next to the posts' kinds. */
+export const CARD_KIND = 4876;
 
 /** NIP-42's kind for the event that authenticates a client. */
 export const AUTH_KIND = 22242;

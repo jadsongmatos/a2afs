@@ -1,6 +1,6 @@
 // Another computer's agents, as this host has them: what Plan 9's import does with another machine's
 // files. They get one address here, a folder with two sockets like a run's, and it serves the files a
-// run serves: agents/<name>/{card,status,post,ctl}, a board, the post office. Whoever has the address
+// run serves: agents/<name>/{card,signed,status,post,ctl}, a board, the post office. Whoever has the address
 // cannot tell it from a run's, and never handles the other computer's.
 //
 // Behind it, a status line is asked of the other computer when it is read (peer.ts). A post to one of
@@ -39,8 +39,9 @@ export interface ImportOpts {
 	system: Signer;
 	/** Pass a post on to the other computer. */
 	send(letter: Letter): Promise<string>;
-	/** What an agent there is doing now, by its name here. */
+	/** What an agent there is doing now, and its signed card, by its name here. */
 	status(name: string): Promise<string>;
+	signed(name: string): Promise<string>;
 	/** Show the user an answer to what they wrote here. */
 	userPost(entry: BoardEntry): void;
 }
@@ -108,6 +109,7 @@ export class Import {
 			],
 			resolve: (query) => registry.resolve(query),
 			status: (id) => o.status(id),
+			signed: (id) => o.signed(id),
 			handle: (who, req) => {
 				mayPost(who);
 				if (req.op !== "post")

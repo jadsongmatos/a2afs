@@ -25,6 +25,7 @@ import {
 	soulSection,
 } from "./home.ts";
 import { signerOf } from "./identity.ts";
+import { thisComputer } from "./introduction.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { agentDir, Registry } from "./registry.ts";
@@ -220,8 +221,16 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}
 		return before ?? loadContacts(member);
 	};
+	// Its card, signed by it, for others to show who it is (introduction.ts): when it starts, and again at a
+	// turn when something in it changed. One that is joining the run can do it only once it is a member.
+	const sign = async () => {
+		const at = thisComputer();
+		if (at) await board.signCard(at);
+	};
+	pi.on("session_start", () => sign().catch(() => {}));
 	pi.on("before_agent_start", (event) => {
 		void meet();
+		void sign().catch(() => {});
 		const options = event.systemPromptOptions;
 		options.contextFiles = onlyAgentsMd(options.contextFiles);
 		options.sections = {
