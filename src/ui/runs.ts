@@ -560,7 +560,8 @@ export class RunsView {
 		const lower = ({ title, facts, body }: Full, n: number): string[] => {
 			this.scroll = Math.max(0, Math.min(this.scroll, body.length - n));
 			const shown = body.slice(this.scroll, this.scroll + n);
-			const cut = body.length > n ? [`lines ${this.scroll + 1}–${this.scroll + shown.length} of ${body.length}`] : [];
+			const last = this.scroll + shown.length;
+			const cut = shown.length && body.length > n ? [`lines ${this.scroll + 1}–${last} of ${body.length}`] : [];
 			return [` ${t.bold(title)}${t.fg("muted", [...facts, ...cut].map((f) => ` · ${f}`).join(""))}`, ...shown];
 		};
 		if (this.expanded && full)

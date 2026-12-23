@@ -354,10 +354,11 @@ describe("the runs that are up", () => {
 		await until(() => run(SITE)?.agents[1]?.standing?.state === "waiting");
 		site.set("worker-1", "tool", "bash npm test");
 		await until(() => run(SITE)!.agents[1]!.standing!.activity === "bash npm test");
+		const one = run(SITE)!.agents[1];
 		await site.join("worker-2");
 		await until(() => run(SITE)!.agents.find((a) => a.id === "worker-2")?.standing);
 		// The rest keep what is known of them.
-		expect(run(SITE)!.agents[1]!.standing!.activity).toBe("bash npm test");
+		expect(run(SITE)!.agents[1]).toBe(one);
 	});
 
 	it("says that a run has ended as soon as its files do, and drops it after a while", async () => {
@@ -369,7 +370,7 @@ describe("the runs that are up", () => {
 		await until(() => run(SITE)!.tasks.length);
 		const kept = run(SITE)!;
 		// It closes its files as soon as it has ended them, before anything more can be read there.
-		site.wire.cutAfter(/^\d+ state canceled$/m);
+		site.wire.cutAfter(/\d+ state canceled\n/);
 		await site.end();
 		await until(() => kept.endedAt);
 		expect(run(SITE)).toBe(kept);
@@ -1269,13 +1270,11 @@ describe("/swarm runs in a Pi session", () => {
 
 	it("looks at nothing any more once it is closed", async () => {
 		const [h, p] = [host(), project()];
-		await upRun(h, SITE, "Rewrite the site");
 		let changes = 0;
 		const feed = new RunsFeed(h.registry, p.dir, () => changes++, { ...QUICK, look: 5 });
 		await feed.ready();
-		// The times on the screen move, whatever happens or not.
-		const before = changes;
-		await until(() => changes > before + 5);
+		// Nothing happens, and it is still drawn again: the times on the screen move.
+		await until(() => changes > 5);
 		await feed.close();
 		const after = changes;
 		p.run(OLD);
