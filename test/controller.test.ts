@@ -241,6 +241,14 @@ function plan(): SwarmPlan {
 	};
 }
 
+/** The same team, with a second worker. */
+function withWorker2(): SwarmPlan {
+	const p = plan();
+	const workspace = { kind: "worktree" as const, branch: "swarm/worker-2" };
+	p.members.splice(2, 0, { id: "worker-2", role: "worker", workspace, brief: "Test reader.py" });
+	return p;
+}
+
 function controller(
 	cwd: string,
 	policy: Partial<SwarmPolicy> = {},
@@ -291,6 +299,7 @@ async function otherComputer(others = ["other"]) {
 	await until(() => agentsUp(Registry.forAgentDir(env.PI_CODING_AGENT_DIR)).some((a) => a.id === "tester"));
 	return {
 		run,
+		env: lab.env,
 		/** An agent of the tests' computer, as the registry of the other one has it. */
 		has: (id: string) => agentsUp(lab.registry).find((a) => a.id === id),
 		/** A connection on which the other computer may ask what its program does not. */
@@ -1017,6 +1026,50 @@ describe("SwarmController with real Pi children", () => {
 		} finally {
 			hook = undefined;
 			for (const fs of open) fs.close();
+			await c.stop();
+			await lab.close();
+		}
+	}, 120_000);
+
+	it("learns from a member who an agent of another computer is, and writes to it", async () => {
+		const lab = await otherComputer();
+		const c = controller(repo(), {}, [], undefined, undefined, { plan: withWorker2() });
+		const text = "@worker-2, @tester knows macOS";
+		const asks: Call[] = [
+			{ tool: "whois", args: { name: "@tester" } },
+			{ tool: "post_message", args: { text: "@tester which Python is there?" } },
+		];
+		hook = (r) => {
+			if (r.member === "worker-1" && r.turn === 0 && r.step === 0)
+				return { tool: "post_message", args: { text, introduces: "tester" } };
+			const met = r.member === "worker-2" && JSON.stringify(r.messages).includes("(introduces @tester)");
+			return (met ? asks.shift() : undefined) ?? { tool: r.step === 0 ? "read_board" : "swarm_wait" };
+		};
+		const from = stub.requests.length;
+		try {
+			await c.start();
+			const asked = await eventually(() => lab.run.board.entries[0]);
+			// The introduction itself was not for the agent it is about.
+			expect(asked).toMatchObject({ from: "worker-2", to: ["tester"], text: "@tester which Python is there?" });
+			const said = c.board.entries.find((e) => e.introduces)!;
+			expect(said).toMatchObject({ from: "worker-1", to: ["worker-2"], text, introduces: "tester" });
+			const mine = stub.requests.slice(from).filter((r) => r.member === "worker-2");
+			const answer = JSON.stringify(mine.find((r) => JSON.stringify(r.messages).includes('"whois"'))!.messages.at(-1));
+			const day = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" } as const;
+			expect(answer).toContain(
+				`You have not worked with @tester yet. @worker-1 introduced it to you on ${new Date(said.ts).toLocaleDateString("en-GB", day)}`,
+			);
+			// Its list has the keys, and no agent was shown a card or a signature.
+			const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+			const contact = loadContacts("worker-2", env).find((x) => x.name === "tester");
+			const by = publicKeyOf("worker-1", env)!;
+			expect(contact?.pubkey).toBe(publicKeyOf("tester", lab.env));
+			expect(contact?.introduced).toMatchObject({ by: "worker-1", bykey: by });
+			const [, card] = said.nostr!.tags.find((t) => t[0] === "card")!;
+			for (const secret of ["computer=", said.nostr!.sig, (JSON.parse(card!) as { sig: string }).sig])
+				expect(JSON.stringify(stub.requests.slice(from))).not.toContain(secret);
+		} finally {
+			hook = undefined;
 			await c.stop();
 			await lab.close();
 		}
