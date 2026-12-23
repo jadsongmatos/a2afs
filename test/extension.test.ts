@@ -77,6 +77,8 @@ function fakeFactory(
 		noMount?: string;
 		/** The running swarm's new agents: the rules are the controller's, and joining is only logged. */
 		suggestions?: Suggestions;
+		/** What the coordinator posted, as the board got it. */
+		drafts?: Parameters<LiveSwarm["post"]>[0][];
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -137,7 +139,9 @@ function fakeFactory(
 					? "Call swarm_finish when @verifier has signed off."
 					: `This run has a time budget: about ${seen.leftMs / 60_000} minutes remain.`,
 			stopMember: async (id) => `Stopped @${id}`,
+			whoCan: (skill) => `who can ${skill}`,
 			post: (d) => {
+				seen.drafts = [...(seen.drafts ?? []), d];
 				const e = {
 					seq: posts.length + 1,
 					ts: 0,
@@ -525,6 +529,22 @@ describe("extension wiring", () => {
 		await expect(f.swarmPlan()).rejects.toThrow(/already running/);
 		const done = await f.tool("swarm_finish", { summary: "merged" });
 		expect(done.content[0]?.text).toContain("finished (done)");
+	});
+
+	it("the coordinator's tools ask for work, hand it on and find who can do it, as a member's do", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		const from = Date.now();
+		const work = { text: "Write the docs", to: ["worker-1"], ref: 3, whole: true };
+		await f.tool("post_message", { ...work, due: 30 });
+		// Left empty, as models do, they are not there.
+		await f.tool("post_message", { text: "hi", whole: false, due: 0 });
+		const [{ due, ...asked }, plain] = f.seen.drafts as [{ due: number }, object];
+		expect(asked).toEqual({ ...work, kind: "brief" });
+		expect(due - 30 * 60_000).toBeGreaterThanOrEqual(from);
+		expect(due - 30 * 60_000).toBeLessThanOrEqual(Date.now());
+		expect(plain).toEqual({ text: "hi" });
+		expect((await f.tool("whois", { skill: "docs" })).content[0]?.text).toBe("who can docs");
 	});
 
 	it("a timed swarm tells the coordinator the time left, and swarm_finish needs a blocker to end it early", async () => {
