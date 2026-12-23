@@ -144,13 +144,14 @@ describe("contacts", () => {
 		makeHome("worker-2", env);
 		const file = () => readFileSync(join(homeOf("worker-2", env), "contacts"), "utf8");
 		const tester = { name: "tester", pubkey: K("5"), by: "worker-1", bykey: K("1"), at: DAY1 };
-		keepIntroduced("worker-2", [tester], env);
+		const again = { ...tester, by: "verifier", bykey: K("2"), at: DAY2 };
+		keepIntroduced("worker-2", [tester, again], env);
 		expect(file()).toBe(`pubkey=${K("5")} name=tester runs=0 introduced=2026-12-18 by=worker-1 bykey=${K("1")}\n`);
 		const introduced = { on: "2026-12-18", by: "worker-1", bykey: K("1") };
 		const contact = { pubkey: K("5"), name: "tester", first: "", last: "", runs: 0, introduced };
 		expect(loadContacts("worker-2", env)).toEqual([contact]);
-		// The first introduction stands.
-		keepIntroduced("worker-2", [{ ...tester, by: "verifier", bykey: K("2"), at: DAY2 }], env);
+		// The first introduction stands, whether the second is read with it or later.
+		keepIntroduced("worker-2", [again], env);
 		expect(loadContacts("worker-2", env)).toEqual([contact]);
 		// They meet in a run, and it stays known who introduced them.
 		expect(meetTeam("worker-2", "run-a", [["tester", K("5")]], env, DAY2)).toEqual([contact]);
@@ -187,6 +188,10 @@ describe("contacts", () => {
 		expect(knownAs("tester", K("5"), before, now())).toBe(`You have not worked with @tester before this run. ${by}`);
 		expect(knownAs("tester", K("5"), now(), now())).toBe(
 			"You have worked with this @tester, the same key, in 1 earlier run, on 2026-12-19.",
+		);
+		// From then on that is what counts, also for a name that is not in the run.
+		expect(knownAs("tester", undefined, now())).toBe(
+			`You worked with an @tester before, last on 2026-12-19, whose key is ${shortKey(K("5"))}.`,
 		);
 		for (const text of [by, knownAs("tester", K("5"), [], now())]) expect(text).not.toMatch(/trust|safe|may|can /i);
 	});

@@ -184,7 +184,7 @@ describe("an agent on a computer that the user has not accepted", () => {
 	});
 
 	it("stays as it was after a no, which reaches the one that introduced it", async () => {
-		const { home, here, there, door, tester, introduce } = await three();
+		const { home, lab, here, there, door, tester, introduce } = await three();
 		const files = () => [readFileSync(home.hosts, "utf8"), readFileSync(join(home.dir, "ndb", "names"), "utf8")];
 		const before = { files: files(), up: home.names().sort() };
 		const { say } = await introduce();
@@ -195,8 +195,9 @@ describe("an agent on a computer that the user has not accepted", () => {
 			"No: mac is not accepted here, so no one in this run can write to it: ask worker-2 which Mac it is.",
 		);
 		expect(there.board.unreadFor("tester")).toEqual([no.seq]);
-		// At home it is on the board, and wakes no one.
+		// At home it is on the board as a post to tester alone, and wakes no one.
 		expect(here.board.entries.at(-1)).toMatchObject({ from: "user", to: ["tester"] });
+		expect(here.board.entries.at(-1)!.nostr!.tags).toContainEqual(["p", publicKeyOf("tester", lab.env)]);
 		expect(here.board.unreadFor("worker-2")).toEqual([]);
 		expect(here.board.entries.filter((e) => e.introduces)).toEqual([]);
 		// The same computer is not asked about again: the post does not arrive, and its author hears why.
@@ -345,6 +346,8 @@ describe("the questions about them", () => {
 	it("end with the run: the question is taken away, and nothing is written", async () => {
 		const { home, u, here, agent, introduce } = await asked();
 		introduce(agent("mac").card);
+		// Even with a yes that comes as the run ends: no one is left to write to mac.
+		u.asked[0]!.say({ accept: true, sys: "far" });
 		await here.suggestions.end("the run is over");
 		expect(u.asked[0]!.signal.aborted).toBe(true);
 		expect(here.board.entries.at(-1)).toMatchObject({
@@ -443,7 +446,11 @@ describe("the question", () => {
 		text: "@worker-1, @mac knows macOS",
 	};
 	/** The user picks these, in turn, and types `typed`. */
-	const answers = async (picks: string[], typed: (string | undefined)[] = []) => {
+	const answers = async (
+		picks: string[],
+		typed: (string | undefined)[] = [],
+		signal = new AbortController().signal,
+	) => {
 		const seen: { titles: string[]; labels: string[][]; notes: string[] } = { titles: [], labels: [], notes: [] };
 		const ui = {
 			select: async (title: string, labels: string[]) => {
@@ -455,7 +462,7 @@ describe("the question", () => {
 			input: async () => typed.shift(),
 			notify: (text: string) => void seen.notes.push(text),
 		};
-		return { said: await askComputer(ui, ask, new AbortController().signal), ...seen };
+		return { said: await askComputer(ui, ask, signal), ...seen };
 	};
 
 	it("shows the computer's key and address, what a yes means, and the agent's words last", () => {
@@ -481,6 +488,8 @@ describe("the question", () => {
 		expect(computerChoices(ask)[0]![1]).toMatch(/^Decide later/);
 		expect((await answers(["Decide later"])).said).toBeUndefined();
 		expect((await answers([])).said).toBeUndefined();
+		// What is picked as the run ends does not count.
+		expect((await answers(["Accept it"], [], AbortSignal.abort())).said).toBeUndefined();
 		expect((await answers(["Accept it"])).said).toEqual({ accept: true, sys: "pc-aaaaaa" });
 		expect((await answers(["No  ·"])).said).toEqual({ accept: false });
 		expect((await answers(["No, and take no more"])).said).toEqual({ accept: false, noMore: true });
