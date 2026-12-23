@@ -520,8 +520,9 @@ export function taskFiles(
 	}
 
 	/**
-	 * The time of one or more tasks is over. Those still open are canceled: the alarm hands that state to
-	 * the reads that wait for it, and then one post tells who asked for them and who had them.
+	 * The time of one or more tasks is over. Those still open are canceled, and one post tells who asked
+	 * for them and who had them. That post itself changes the states (onPost), once it has woken those it
+	 * is for: else the task of the one that asked would look, for a moment, as if that one stood still.
 	 */
 	function timeUp(): void {
 		const now = src.now();
@@ -530,7 +531,6 @@ export function taskFiles(
 		for (const t of over) t.late = true;
 		setAlarm();
 		if (!open.length) return;
-		check(now);
 		const here = (id: string) => id === USER || board.roster.includes(id);
 		const said = open.map((t) => `#${t.n}, which @${t.brief.from} asked of ${t.parts.map(who).join(" and ")}`);
 		board.postSync("system", {
