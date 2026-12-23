@@ -977,6 +977,8 @@ export class BoardFiles {
 	 */
 	async post(post: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
+		// An agent outside the run may have a new key since the last post (../keys/changes.ts).
+		this.keys = undefined;
 		const draft = await withCard(post, (id) => this.signedCard(c, id));
 		const d = draft.kind === "brief" ? await this.aboutTask(c, draft) : draft;
 		const signed = this.signer ? await signDraft(c, this.signer, d, (id) => this.keyOf(c, id)) : d;

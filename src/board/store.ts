@@ -57,6 +57,8 @@ export interface BoardKeys {
 	signer(author: string): Signer | undefined;
 	/** Why nothing that is signed with a key counts here, once the user has revoked it (../keys/revoked.ts). */
 	refused?(pubkey: string): string | undefined;
+	/** The key that an agent has now, from one that it has or had (../keys/changes.ts). */
+	latest?(pubkey: string): string;
 }
 
 /** The most characters a post to an agent outside the run may have: it goes to another board as one message (outside.ts). */
@@ -349,10 +351,11 @@ export class LocalBoard implements BoardBackend {
 					? `Post not sent: #${task.n} was needed by ${new Date(due).toISOString()}, and that time is over.`
 					: `Post not sent: due is ${new Date(due).toISOString()}, and that time is over. Give one that is still to come.`,
 			);
-		// Nobody gets the same work twice.
-		const again = task && asked.find((id) => task.had.includes(this.keyOf(id) ?? ""));
-		if (again) {
-			const who = task.had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
+		// Nobody gets the same work twice, whatever key it has by now.
+		const had = task?.had.map((key) => this.latest(key)) ?? [];
+		const again = asked.find((id) => had.includes(this.keyOf(id) ?? ""));
+		if (task && again) {
+			const who = had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
 			throw new Error(
 				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. Do it yourself, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}. To ask @${again} something, post a message.`,
 			);
@@ -370,9 +373,14 @@ export class LocalBoard implements BoardBackend {
 		return this.keys?.pubkeyOf(id) ?? this.outside?.keyOf(id);
 	}
 
-	/** Who has a public key: an author here, or an agent outside the run; undefined when it is no one known here. */
+	private latest(key: string): string {
+		return this.keys?.latest?.(key) ?? key;
+	}
+
+	/** Who has a public key, or had it: an author here, or an agent outside the run; undefined when it is no one known here. */
 	nameOf(key: string): string | undefined {
-		return [...this.roster, USER].find((id) => this.keys?.pubkeyOf(id) === key) ?? this.outside?.nameOf(key);
+		const now = this.latest(key);
+		return [...this.roster, USER].find((id) => this.keys?.pubkeyOf(id) === now) ?? this.outside?.nameOf(now);
 	}
 
 	/** Throws when a post is too long for one of those it is to: an agent outside the run gets it as one message. */

@@ -23,7 +23,7 @@ import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, wh
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
 import { cardContent, introducedTo, signCard, thisComputer, withCard } from "../introduction.ts";
-import { aboutKey } from "../keys/changes.ts";
+import { aboutKey, latestKey } from "../keys/changes.ts";
 import { mailboxes } from "../mail/maildir.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
@@ -991,6 +991,7 @@ export class SwarmController implements SwarmSource {
 			pubkeyOf: (id) => this.pubkeys.get(id) ?? this.outside?.keyOf(id),
 			signer: (id) => signers.get(id),
 			refused: this.revoked.refused,
+			latest: (key) => latestKey(key, env),
 		};
 		// The coordinator is this process, so its contacts are kept here; a member's, by its own process.
 		try {

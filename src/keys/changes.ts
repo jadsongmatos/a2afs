@@ -266,6 +266,10 @@ export function giveKey(
 	}
 }
 
+/** The key that an agent has now, from one that it has or had. */
+export const latestKey = (pubkey: string, env: NodeJS.ProcessEnv = process.env): string =>
+	KeyChanges.forAgentDir(agentDir(env)).latest(pubkey);
+
 /**
  * What the user's files say of a key, for contacts/<name> in a run's files, from which whois has it: when its
  * agent got it in the place of another, and when the user revoked it.
@@ -279,5 +283,6 @@ export function aboutKey(pubkey: string, env: NodeJS.ProcessEnv = process.env): 
 		...(gone ? [{ attr: REVOKED, val: gone.at || "yes" }] : []),
 	];
 }
+/** The attributes that say so there: a time, or "yes" when it is not known when. */
 export const CHANGED = "changed";
 export const REVOKED = "revoked";

@@ -105,7 +105,6 @@ describe("the file of revoked keys", () => {
 	});
 });
 
-const _lab = { pubkey: Signer.generate().pubkey };
 const cardOf = (id: string, pubkey: string) => ({
 	...memberCard({ id, role: "worker", brief: id }, { version: "0.1.0", addr: "unix!/tmp/x/swarm" }),
 	pubkey,
@@ -443,5 +442,78 @@ describe("a new key", () => {
 		revoke(h, "tester");
 		keepIntroduced("worker-2", [shown("verifier")], h.env);
 		expect(loadContacts("worker-2", h.env)).toEqual([]);
+	});
+
+	/** A message to verifier's mailbox, signed with the key that its author has now. */
+	const write = (h: Host, from: string, text: string) => {
+		const ts = Date.now();
+		const { id, pubkey, created_at, tags, sig } = signerOf(from, h.env).sign(
+			postTemplate(
+				{ kind: "message", text, to: ["verifier"], created_at: Math.floor(ts / 1000) },
+				(name) => publicKeyOf(name, h.env),
+				() => undefined,
+			),
+		);
+		const nostr = { id, pubkey, created_at, tags, sig };
+		deliver("verifier", { ts, from, to: ["verifier"], kind: "message", text, nostr }, h.env);
+	};
+
+	it("leaves a message that waits in a mailbox from its author, unless the key that signed it is revoked", () => {
+		const h = host();
+		const old = agent(h, "worker-1");
+		for (const id of ["verifier", "user", "tester"]) agent(h, id);
+		write(h, "worker-1", "from the first key");
+		write(h, "user", "from the user's first key");
+		write(h, "tester", "from a key that its owner lost");
+		giveKey("worker-1", h.env);
+		giveKey("user", h.env);
+		write(h, "worker-1", "from the second");
+		// The tester's old key was revoked first, so nothing says that the new one is of the same agent.
+		revoke(h, "tester");
+		giveKey("tester", h.env);
+		const read = () => waiting("verifier", h.env).map((m) => m.message?.text ?? m.bad);
+		expect(read()).toEqual(["from the first key", "from the user's first key", gone("tester"), "from the second"]);
+		h.registry.revoked.add(old, { name: "worker-1" }, DAY);
+		expect(read()).toEqual([gone("worker-1"), "from the user's first key", gone("tester"), "from the second"]);
+	});
+
+	it("is not the one of an agent of the same name that nobody vouches for: its mail is not from the one before", () => {
+		const h = host();
+		for (const id of ["verifier", "worker-1"]) agent(h, id);
+		write(h, "worker-1", "from the first one");
+		rmSync(homeOf("worker-1", h.env), { recursive: true });
+		agent(h, "worker-1");
+		expect(waiting("verifier", h.env).map((m) => m.bad)).toEqual(["the key that signed it is not worker-1's"]);
+	});
+
+	it("keeps an agent's place on a board that it wrote to from its last run, and the work that it had", async () => {
+		const h = host();
+		const first = await run(h, ["worker-1"]);
+		const b = await run(h, ["coordinator", "tester"]);
+		await first.member("worker-1").post({ to: ["tester"], kind: "brief", text: "test the parser" });
+		const asked = await b.postBy("worker-1");
+		await first.end();
+		const old = publicKeyOf("worker-1", h.env)!;
+		const { pubkey } = giveKey("worker-1", h.env);
+		const again = await run(h, ["worker-1"]);
+		// It is up with its new key: under its name, on that board too, and what is written to it arrives.
+		expect(b.outside.list().find((a) => a.id === "worker-1")).toMatchObject({ pubkey });
+		expect([old, pubkey].map((k) => b.outside.nameOf(k))).toEqual(["worker-1", "worker-1"]);
+		await b.member("tester").post({ to: ["worker-1"], ref: asked.seq, text: "which parser?" });
+		const got = await again.postBy("tester");
+		expect(got).toMatchObject({ to: ["worker-1"], text: "which parser?" });
+		await again.member("worker-1").post({ to: ["tester"], ref: got.seq, text: "the one for ndb" });
+		expect(await b.postBy("worker-1", "the one for ndb")).toMatchObject({ to: ["tester"] });
+		// Nobody gets the same work twice, with a new key neither.
+		await expect(
+			b.member("tester").post({ to: ["worker-1"], kind: "brief", whole: true, ref: asked.seq, text: "you do it" }),
+		).rejects.toThrow(
+			"@worker-1 had this work before you, and nobody gets the same work twice: #1 went from @worker-1 to you",
+		);
+		// Another agent that has the name, and that no key vouches for, is not the one that wrote there.
+		await again.end();
+		rmSync(homeOf("worker-1", h.env), { recursive: true });
+		await run(h, ["worker-1"]);
+		expect(b.outside.list().find((a) => a.id === "worker-1")).toBeUndefined();
 	});
 });

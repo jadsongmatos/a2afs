@@ -41,7 +41,7 @@ import { type Introduced, keepIntroduced } from "../contacts.ts";
 import { hasHome, mailboxOf } from "../home.ts";
 import { eventOf, makeKey, POST_KINDS, publicKeyOf, verifyEvent } from "../identity.ts";
 import { introducedTo, postRefused } from "../introduction.ts";
-import { KeyChanges } from "../keys/changes.ts";
+import { latestKey } from "../keys/changes.ts";
 import { RevokedKeys } from "../keys/revoked.ts";
 import { namesIn, shownText, signatureIn, signatureLines, splitMessage } from "../message.ts";
 import { RESERVED } from "../plan.ts";
@@ -119,7 +119,7 @@ export function parseMail(text: string): Message {
  * this host, or another computer's agent that has that name here.
  */
 function isKeyOf(name: string, pubkey: string, env: NodeJS.ProcessEnv): boolean {
-	const keys = [pubkey, KeyChanges.forAgentDir(agentDir(env)).latest(pubkey)];
+	const keys = [pubkey, latestKey(pubkey, env)];
 	const own = publicKeyOf(name, env);
 	if (own) return keys.includes(own);
 	const names = new Names(namesPath(agentDir(env)), () => false);

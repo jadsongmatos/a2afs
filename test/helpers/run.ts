@@ -14,7 +14,7 @@ import { Suggestions } from "../../src/controller/suggestions.ts";
 import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
 import { cardContent, signCard, thisComputer, withCard } from "../../src/introduction.ts";
-import { aboutKey } from "../../src/keys/changes.ts";
+import { aboutKey, latestKey } from "../../src/keys/changes.ts";
 import { mailboxes } from "../../src/mail/maildir.ts";
 import { parseNdb } from "../../src/ndb.ts";
 import { Client } from "../../src/ninep/client.ts";
@@ -108,7 +108,12 @@ export async function startRun(
 	});
 	board.outside = outside;
 	const refused = registry.revoked.why;
-	board.keys = { pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id), signer: (id) => signers.get(id), refused };
+	board.keys = {
+		pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id),
+		signer: (id) => signers.get(id),
+		refused,
+		latest: (key) => latestKey(key, env),
+	};
 	const views = ids.map(
 		(id): MemberView => ({
 			id,
