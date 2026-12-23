@@ -9,6 +9,15 @@ import type { BoardEntry } from "../src/types.ts";
 import { type Host, newHost, type Run, startRun } from "./helpers/run.ts";
 
 const NOW = Date.UTC(2026, 11, 23, 12);
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => {
+	for (const fn of cleanups.splice(0).reverse()) await fn();
+});
+const run = async (h: Host, ids: string[]): Promise<Run> => {
+	const r = await startRun(h, ids);
+	cleanups.push(() => r.end());
+	return r;
+};
 const brief = (more: Partial<BoardEntry> = {}): BoardEntry => ({
 	seq: 5,
 	ts: NOW,
@@ -47,6 +56,19 @@ describe("asking for work", () => {
 		expect(postedText(brief({ kind: "result" }))).toBe("Posted #5 to @worker-2.");
 	});
 
+	it("is about its author's one open task, and gives no more time than that has left", async () => {
+		const h = newHost();
+		cleanups.push(() => h.remove());
+		const here = await run(h, ["coordinator", "worker-1", "worker-2"]);
+		const due = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+		here.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Write the docs", due });
+		// The member's own process signs both, so it has to know them.
+		const ask = { kind: "brief" as const, to: ["worker-2"], text: "The examples, please" };
+		const part = await here.member("worker-1").post({ ...ask, due: due + 3_600_000 });
+		expect(part.entry).toMatchObject({ ref: 1, due });
+		expect(await here.status(2)).toMatchObject({ parent: "1", agent: "worker-2" });
+	});
+
 	it("takes the user's, typed on one line, for the agents it names first", () => {
 		expect(userDraft("brief: @worker-1, @verifier: agree on the tests, @worker-2 has them")).toEqual({
 			kind: "brief",
@@ -60,15 +82,6 @@ describe("asking for work", () => {
 });
 
 describe("finding who can do it", () => {
-	const cleanups: (() => unknown)[] = [];
-	afterEach(async () => {
-		for (const fn of cleanups.splice(0).reverse()) await fn();
-	});
-	const run = async (h: Host, ids: string[]): Promise<Run> => {
-		const r = await startRun(h, ids);
-		cleanups.push(() => r.end());
-		return r;
-	};
 	const agent = (id: string, role: string, about = "Does it") => ({
 		id,
 		card: memberCard({ id, role, brief: about }, { version: "0.1.0" }),
