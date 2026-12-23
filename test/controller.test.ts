@@ -495,7 +495,7 @@ describe("SwarmController with real Pi children", () => {
 		"mounts its files as a folder where the user's shell posts, until the run ends",
 		async () => {
 			const cwd = repo();
-			const c = controller(cwd);
+			const c = controller(cwd, { userPosts: "via-coordinator" });
 			await c.start();
 			const folder = join(mkdtempSync(join(tmpdir(), "swarm-user-")), "swarm");
 			const sh = promisify(execFile);
@@ -512,7 +512,7 @@ describe("SwarmController with real Pi children", () => {
 				await expect(c.mount(`${folder}-2`)).rejects.toThrow(`they are at ${folder} already`);
 				expect(await shell('cat "$1/goal"')).toContain(c.plan.goal);
 
-				// The policy sends the user's words through the coordinator, until the user says otherwise.
+				// This policy sends the user's words through the coordinator, until the user says otherwise.
 				expect(await shell(`echo 'use only the standard library' > ${post}`)).toContain("Permission denied");
 				expect(await shell(`cat ${post}`)).toMatch(/^Refused: permission denied: this run takes your posts through/);
 				c.takeUserPosts();
