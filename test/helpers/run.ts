@@ -160,6 +160,7 @@ export async function startRun(
 		// Its members do no work here: they are in no turn, and deliver nothing.
 		tasks: {
 			run: "run",
+			lead: "coordinator",
 			now: Date.now,
 			standing: (id) =>
 				ids.includes(id) ? { told: board.cursors.get(id) ?? 0, busy: false, activity: "parked" } : undefined,

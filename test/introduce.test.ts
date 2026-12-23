@@ -77,7 +77,10 @@ describe("a signed card", () => {
 		const refused = (text: string, why: RegExp) => expect(() => checkCard(text), text).toThrow(why);
 		refused(JSON.stringify({ ...e, content: content.replace("macOS", "Linux") }), /its id is not the hash/);
 		refused(JSON.stringify({ ...e, pubkey: other.pubkey }), /its id is not the hash/);
-		refused(JSON.stringify({ ...e, sig: e.sig.replace(/^../, "00") }), /its signature is not its pubkey's/);
+		refused(
+			JSON.stringify({ ...e, sig: e.sig.replace(/^../, (x) => (x === "00" ? "01" : "00")) }),
+			/its signature is not its pubkey's/,
+		);
 		// Whoever passes it on can sign a card of their own, but not one of this key, or with this key in it.
 		refused(signCard(other, content), /names another key than the one that signed it/);
 		refused(

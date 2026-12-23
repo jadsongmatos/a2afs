@@ -1,6 +1,6 @@
 # A run from your shell
 
-Your Pi session is one way into a run: you talk to the coordinator there, a text that starts with `@worker-1` goes to that agent alone, and `/swarm board` shows the board. The run's [files](files.md) are another. While a swarm runs, type this in Pi:
+Your Pi session is one way into a run: a text that starts with `@worker-1` goes to that agent alone there, any other goes to your session's own agent, which coordinates the run unless you start it without a coordinator, and `/swarm board` shows the board. The run's [files](files.md) are another. While a swarm runs, type this in Pi:
 
 ```text
 /swarm mount
@@ -159,13 +159,14 @@ pi -p "/swarm runs"
 
 It prints the list once and ends. Inside Pi, `/swarm runs` opens it as [a screen that follows the runs](swarm-md.md#every-run-at-once).
 
-A script that needs only some of it can ask the files. Every run has a `coordinator`, so the host's registry has the address of each run under that name:
+A script that needs only some of it can ask the files. Every run has a worker, so the host's registry has the address of each run under that skill:
 
 ```sh
-ndbquery -f ~/.pi/agent/ndb/agents agent coordinator | sed 's/.* addr=\([^ ]*\) .*/\1/' | while read -r addr; do
+ndbquery -f ~/.pi/agent/ndb/agents skill worker |
+	sed -n '/ run=/s/.* addr=\([^ ]*\) .*/\1/p' | sort -u | while read -r addr; do
 	timeout 5 9p -a "$addr" read goal
 	timeout 5 9p -a "$addr" read tasks/ndb
 done
 ```
 
-`timeout` is for a run that does not answer: the loop goes on to the next one.
+`sed` keeps the agents that are in a run on this computer, and `sort -u` is for a run with several workers. `timeout` is for a run that does not answer: the loop goes on to the next one.

@@ -131,6 +131,7 @@ async function upRun(h: Host, id: string, goal: string, others = ["worker-1", "v
 		card: () => undefined,
 		tasks: {
 			run: id,
+			lead: "coordinator",
 			now: Date.now,
 			standing: () => ({ told: 1000, busy: true, activity: "at work" }),
 			delivered: async () => ({ artifacts: [], left: [] }),
@@ -1152,6 +1153,23 @@ describe("the screen of the runs", () => {
 			" Its files are in .pi/swarms/site-20261223-081500-77aa/",
 			" esc back · tab members · ↑↓ select · enter expand",
 		]);
+	});
+
+	it("says of a finished run without a coordinator what came of it, and not what a coordinator said", () => {
+		const now = picture();
+		const s = screen(now);
+		const run = now.finished[0]!;
+		const alone = {
+			...run,
+			members: run.members.filter((m) => m.id !== "coordinator"),
+			summary: "- @worker-1, #1: done",
+		};
+		s.keys(...Array(5).fill(DOWN), ENTER);
+		s.update({ finished: [alone, ...now.finished.slice(1)] });
+		const lines = s.lines(80, 20);
+		expect(lines).toContain(" What came of it · 08:23");
+		expect(lines.join("\n")).toContain("@worker-1, #1: done");
+		expect(lines.join("\n")).not.toContain("coordinator");
 	});
 
 	it("puts a run and what it is for on one line where there is room", () => {

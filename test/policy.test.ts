@@ -7,6 +7,7 @@ import { applyPolicy, DEFAULT_POLICY, loadPolicy } from "../src/policy.ts";
 describe("policy", () => {
 	it("defaults match the decisions for v1", () => {
 		expect(DEFAULT_POLICY).toEqual({
+			coordinator: true,
 			merge: "user",
 			userPosts: "direct",
 			stallTriage: "shortcut",
@@ -19,6 +20,16 @@ describe("policy", () => {
 			modelSilenceS: 240,
 			suggestAgents: 3,
 		});
+	});
+
+	it("takes whether a run has a coordinator as true or false", () => {
+		const warnings: string[] = [];
+		const has = (v: unknown) =>
+			applyPolicy({ ...DEFAULT_POLICY }, { coordinator: v }, "x", (m) => warnings.push(m)).coordinator;
+		expect([has(false), has(true)]).toEqual([false, true]);
+		expect(warnings).toEqual([]);
+		for (const bad of ["no", 0, null]) expect(has(bad)).toBe(true);
+		expect(warnings).toEqual(Array(3).fill("x: coordinator must be true or false"));
 	});
 
 	it("takes how many agents may be suggested as an integer ≥ 0, and 0 to turn suggestions off", () => {

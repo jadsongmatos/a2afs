@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { fixturePlan, fixtureSnapshot, SCENES, type Scene } from "../src/fixtures/gguf-peek.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import type { AgentAsk } from "../src/suggestion.ts";
-import type { HostedModel } from "../src/types.ts";
+import type { HostedModel, SwarmPlan } from "../src/types.ts";
 import { BoardView } from "../src/ui/board.ts";
 import { clip, duration, type RenderKit, type Th, tokens, usd } from "../src/ui/format.ts";
 import { plainKit } from "../src/ui/plain.ts";
-import { planLines, SNAPSHOT_NOTICE, startChoices, toggleWorkspaces } from "../src/ui/plan.ts";
+import { planChanges, planLines, SNAPSHOT_NOTICE, startChoices, toggleWorkspaces } from "../src/ui/plan.ts";
 import { addArgs, askChoices, askText, askUser, suggestionsText } from "../src/ui/suggest.ts";
 import { statusText, trayLines } from "../src/ui/tray.ts";
 import { TriageView } from "../src/ui/triage.ts";
@@ -103,6 +103,33 @@ describe("screen text", () => {
 		expect(toggleWorkspaces(shared).members).toEqual(plan.members);
 	});
 
+	it("start choices take the coordinator out of a plan, and put it back", () => {
+		const plan = fixturePlan();
+		const without = "Run it without a coordinator  · members share out the work, and it ends by itself";
+		const back = "Coordinate it from this session";
+		expect(startChoices(plan)).toEqual([
+			startChoices(plan)[0],
+			"Edit a brief",
+			"Use one shared checkout instead of worktrees",
+			without,
+			"Cancel",
+		]);
+		const change = (p: SwarmPlan, words: string) => planChanges(p).find(([w]) => w === words)![1];
+		const alone = change(plan, without);
+		expect(alone.noCoordinator).toBe(true);
+		expect(alone.members.map((m) => m.id)).toEqual(plan.members.slice(1).map((m) => m.id));
+		expect(startChoices(alone)[0]).toContain("spawns 3 Pi members");
+		expect(startChoices(alone)[3]).toBe(back);
+		const text = plain(planLines(plainKit, alone, policy, { expanded: true, started: false }, 148));
+		expect(text).toContain("3 members + monitor, no coordinator");
+		expect(text).toContain("the run ends by itself once the work is done and checked");
+		expect(text).not.toMatch(/@coordinator|coordinator proposes|coordinator \+/);
+		const again = change(alone, back);
+		expect(again.noCoordinator).toBeUndefined();
+		expect(again.members.map((m) => m.id)).toEqual(plan.members.map((m) => m.id));
+		expect(again.estimatedCostUsd).toBe(plan.estimatedCostUsd);
+	});
+
 	it("start choices name the new agents that Start makes", () => {
 		const plan = fixturePlan();
 		expect(startChoices(plan)[0]).not.toContain("new agent");
@@ -115,7 +142,12 @@ describe("screen text", () => {
 		const text = plain(planLines(plainKit, plan, policy, { expanded: true, started: false }, 148));
 		expect(text).toContain(SNAPSHOT_NOTICE);
 		expect(text).toContain("git worktree per member, your checkout untouched");
-		expect(startChoices(plan)).toEqual([startChoices(plan)[0], "Edit a brief", "Cancel"]);
+		expect(startChoices(plan)).toEqual([
+			startChoices(plan)[0],
+			"Edit a brief",
+			expect.stringMatching(/^Run it without a coordinator/),
+			"Cancel",
+		]);
 		expect(plain(planLines(plainKit, fixturePlan(), policy, { expanded: true, started: false }, 148))).not.toContain(
 			SNAPSHOT_NOTICE,
 		);

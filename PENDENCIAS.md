@@ -562,11 +562,11 @@ O que falta, em ordem:
 8. ~~Caixa postal fora de uma execução, na mesma máquina~~: feita em 23 de dezembro de 2026.
 9. Entrega a uma máquina fora do ar, com fila e devolução, como o correio do Plan 9 (grande; depende da 8).
 10. A2A por HTTP, com agentes que não são o Pi (grande).
-11. Uma execução sem o coordenador (grande; depende da 3 e da 6).
+11. ~~Uma execução sem o coordenador~~: feita em 23 de dezembro de 2026.
 
 O usuário decidiu, em 23 de dezembro de 2026:
 
-- **A 11, no lugar da 3:** permitir uma execução sem o coordenador. Passa a valer no lugar do "centralizado em coordenador" de 18 de dezembro.
+- **A 11, no lugar da 3:** permitir uma execução sem o coordenador. Passa a valer no lugar do "centralizado em coordenador" de 18 de dezembro. Ver [Execução sem coordenador](#execução-sem-coordenador).
 - **Quando o Pi fecha, nada mais continua rodando.** Então a 11 não tem um processo separado: o quadro e os agentes continuam dentro do Pi do usuário, e não é preciso guardar em disco o estado dos membros, que era a parte da 3. Ver [Fechar o Pi](#fechar-o-pi).
 - **O que se digita no Pi sem `@` de um agente vai para o geral, e o geral vai só para o agente padrão**, não para todos.
 - **O template de agente padrão vai para a pasta em que o Pi abre.** Toda vez que o Pi abre numa pasta, o swarmfs copia o template para lá. Ver [o agente padrão](#o-agente-padrão-e-o-template).
@@ -577,6 +577,27 @@ O usuário ainda decide:
 
 - **A 9.** Recomendação: só quando houver duas máquinas em uso.
 - **A 10.** Recomendação: esperar até haver um agente que não seja o Pi.
+
+### Execução sem coordenador
+
+Feita em 23 de dezembro de 2026. Pedido: "permitir execução sem coordenador".
+
+- **Você escolhe ao começar.** Com o plano na tela, a opção "Run it without a coordinator" tira o coordenador, e "Coordinate it from this session" o põe de volta. Com `coordinator: false` na configuração, as execuções já começam sem ele. O `plan.json` guarda a escolha.
+- **Os briefs são seus,** assinados com a sua chave. Os membros sabem pelo prompt (a seção `no coordinator` do SWARM.md) que ninguém distribui trabalho, repassa recados nem diz quando acabou, e combinam entre si quem faz o quê.
+- **A sua sessão fica livre.** O agente padrão não é membro da execução: ele só lê o quadro. Nenhum post o acorda, e os turnos dele não contam no custo nem nos limites da execução. O que os membros escrevem para `@user` aparece na sessão, e você fala com um deles com `@worker-1 …`.
+- **Termina sozinha.** O monitor olha a cada 30 segundos. Se ninguém está trabalhando, cada tarefa tem resultado e nada falta do que o `swarm_finish` exige, a execução termina como `done`, e a sessão mostra o que saiu de cada tarefa e qual branch juntar.
+- **Quando falta algo,** o swarmfs acorda quem pode fazer e diz o que é, no máximo duas vezes pela mesma coisa enquanto o trabalho não muda. A tarefa de um agente que sumiu de vez vai para outro worker. Se nem assim, termina como `stopped` e diz o que falta.
+- **Quando só você pode seguir,** a execução espera e avisa uma vez. É o caso de uma recusa de um brief seu e de um agente que terminou o turno com uma pergunta a `@user`.
+- **Fecha junto com o Pi,** como qualquer execução.
+
+Escolhas que fiz (dá para mudar):
+
+- Sem dizer nada, uma execução continua tendo coordenador.
+- O prazo é só um limite: sem coordenador, ninguém procura mais o que melhorar, e a execução termina antes se o trabalho ficou pronto.
+- O que você escreve a um agente que recusou um brief seu conta como resposta à recusa, mesmo sem o número do post.
+- Um `result` com o número do brief de outro agente vale para a tarefa daquele agente, também numa execução com coordenador. Se o número é de um recado, o resultado é da tarefa de quem escreveu, como antes: nas execuções com modelo de verdade, foi assim que os agentes usaram o `Ref`.
+
+Ainda falta: rodar com um modelo de verdade.
 
 ### Caixa postal
 

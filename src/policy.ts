@@ -6,6 +6,12 @@ import { join } from "node:path";
 
 export interface SwarmPolicy {
 	/**
+	 * Whether a run has a coordinator, your own session. With false, its members share the work out
+	 * among themselves, and it ends by itself once that is done and checked. The plan's dialog can
+	 * change it for one run.
+	 */
+	coordinator: boolean;
+	/**
 	 * Who merges verified branches. `user`: the coordinator proposes the merge and the
 	 * user runs it. `coordinator`: the coordinator merges after the user approves.
 	 */
@@ -29,7 +35,7 @@ export interface SwarmPolicy {
 	warnMinutes: number;
 	/** After the final round, how long members get to land work before a timed run stops. */
 	finalMinutes: number;
-	/** When every member is parked and time is left, wake the coordinator with the keep-going section. */
+	/** When every member is parked and time is left, wake the coordinator, if there is one, with the keep-going section. */
 	keepGoing: boolean;
 	/**
 	 * When the model's API fails a turn and Pi's own retries give up, resume the turn in the same
@@ -66,6 +72,7 @@ export interface BoardRules {
 }
 
 export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
+	coordinator: true,
 	merge: "user",
 	userPosts: "direct",
 	stallTriage: "shortcut",
@@ -130,9 +137,9 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "timeLimitMinutes" || key === "warnMinutes" || key === "finalMinutes") {
 			if (typeof v === "number" && v > 0) out[key] = v;
 			else warn(`${source}: ${k} must be a positive number`);
-		} else if (key === "keepGoing") {
-			if (typeof v === "boolean") out.keepGoing = v;
-			else warn(`${source}: keepGoing must be true or false`);
+		} else if (key === "keepGoing" || key === "coordinator") {
+			if (typeof v === "boolean") out[key] = v;
+			else warn(`${source}: ${k} must be true or false`);
 		} else if (key === "budgetUsd") {
 			if (typeof v === "number" && v > 0) out.budgetUsd = v;
 			else warn(`${source}: budgetUsd must be a positive number`);
