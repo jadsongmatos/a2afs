@@ -17,10 +17,11 @@ import {
 import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
 import type { Standing, TaskSource } from "../board/tasks.ts";
-import { memberCard, writesSpecs } from "../card.ts";
-import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
+import { cardText, memberCard, writesSpecs } from "../card.ts";
+import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
+import { cardContent, introducedTo, signCard, thisComputer, withCard } from "../introduction.ts";
 import { mailboxes } from "../mail/maildir.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
@@ -69,6 +70,7 @@ import {
 	snapshotCommit,
 	type Worktree,
 } from "./git.ts";
+import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
 import { checkMonitor, DEFAULT_RULES, ModelWait, type MonitorRules } from "./monitor.ts";
 import { clockTime, ENDED, endedText, lastingError, shortError, waitText } from "./resume.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
@@ -133,6 +135,11 @@ export interface ControllerOptions {
 	 * ask, and the answer is no.
 	 */
 	onSuggestion?: (ask: AgentAsk, signal: AbortSignal) => Promise<Decision | undefined>;
+	/**
+	 * Asks the user whether they accept the computer of an agent that one outside the run introduces
+	 * (introductions.ts), as onSuggestion asks about a new agent.
+	 */
+	onIntroduction?: (ask: ComputerAsk, signal: AbortSignal) => Promise<Acceptance | undefined>;
 	/** Every RPC event from a member's Pi, for measuring a run (counting tool calls, say). */
 	onMemberEvent?: (member: MemberId, e: RpcEvent) => void;
 	/** The SWARM.md prompt layer. Default: the bundled one with the project's SWARM.md over it. */
@@ -637,9 +644,20 @@ export class SwarmController implements SwarmSource {
 				this.emit();
 			},
 		});
+		const introductions =
+			this.registry &&
+			new Introductions({
+				suggestions: this.suggestions,
+				registry: this.registry,
+				env: this.env,
+				...(opts.onIntroduction ? { ask: opts.onIntroduction } : {}),
+				post: (author, draft) => this.board.postSync(author, draft),
+				notice: (text) => opts.onNotice?.(text),
+			});
 		this.outside =
 			this.registry &&
 			new Outside({
+				introduced: (who, by) => introductions!.met(who, by),
 				board: this.board,
 				registry: this.registry,
 				addr: () => this.addr,
@@ -657,6 +675,7 @@ export class SwarmController implements SwarmSource {
 			views: () => this.snapshot().members,
 			card: (id) => this.cardOf(id),
 			keys: () => [...this.pubkeys],
+			signed: (id) => this.signedHere(id),
 			resolve: (query) => {
 				if (!this.registry) throw new Error("this run has no registry");
 				return this.registry.resolve(query);
@@ -1266,6 +1285,14 @@ export class SwarmController implements SwarmSource {
 		return pubkey ? { ...card, pubkey } : card;
 	}
 
+	/** The signed card (introduction.ts) of an agent whose key this process has, the coordinator; a member signs its own. */
+	private signedHere(id: MemberId): string | undefined {
+		const signer = this.board.keys?.signer(id);
+		const card = signer && this.cardOf(id);
+		const at = card && thisComputer(this.env);
+		return at ? signCard(signer!, cardContent(cardText(id, card!), at)) : undefined;
+	}
+
 	/**
 	 * How `uname` authenticates to the run's files, once per connection (NIP-42 over Tauth): a
 	 * member that runs as a child process, or the user. Its answer must be an event signed with its
@@ -1661,12 +1688,17 @@ export class SwarmController implements SwarmSource {
 	};
 
 	/** The user's request through the files: a post signed with the user's key, if the run takes the user's posts. */
-	private userRequest(req: BoardRequest): BoardReply {
+	private async userRequest(req: BoardRequest): Promise<BoardReply> {
 		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
 		this.mayPost("user");
-		const entry = this.board.postSync("user", req.draft);
+		const entry = this.board.postSync("user", await this.withCard(req.draft));
 		const note = this.noteOn(entry.seq);
 		return note ? { entry, note } : { entry };
+	}
+
+	/** A post that is made in this process, the coordinator's or the user's, with the signed card of the agent it introduces. */
+	withCard<T extends Pick<BoardDraft, "introduces">>(draft: T): Promise<T> {
+		return withCard(draft, (id) => this.files.signed(id));
 	}
 
 	/** What the author of a post is to know about it: that it waits in the mailbox of an agent that is not up. */
@@ -1675,6 +1707,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private onPost(e: BoardEntry): void {
+		if (e.introduces) this.introduceToCoordinator(e);
 		const author = this.members.get(e.from);
 		// A sign-off in subfolder mode speaks for the folders as they are now (later edits undo it), and
 		// only if the verifier's folder holds the workers' files as they are.
@@ -1841,7 +1874,18 @@ export class SwarmController implements SwarmSource {
 			here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
 			this.coordinatorContacts,
 			here ? [] : registryCards(this.registry, id),
+			loadContacts("coordinator", this.env),
 		);
+	}
+
+	/** Whom a post introduces to the coordinator goes in its contacts, as a member's own process does it. */
+	private introduceToCoordinator(e: BoardEntry): void {
+		try {
+			const who = introducedTo("coordinator", e, e.ref ? this.board.entries[e.ref - 1] : undefined);
+			if (who) keepIntroduced("coordinator", [who], this.env);
+		} catch {
+			// The coordinator works without its contacts, as from the start.
+		}
 	}
 
 	/** The coordinator's placeholder values, with the run's live finish rule. */

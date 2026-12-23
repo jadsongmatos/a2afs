@@ -151,6 +151,7 @@ Post a claim, result, handoff or question to the swarm board
 - Use post_message to claim work before starting it, and to hand off: say what you did, the commit SHA, and @mention who acts next.
 - To refuse a badly specified request, post with kind reject and ref set to its post number: say what it lacks and recommend the fix.
 - Post to @user to answer a post of theirs, or to ask what only they can decide.
+- To tell a member about an agent it may not know, post to that member with `introduces` set to the agent's name.
 - Keep posts short; post new information only.
 
 ## tool: read_board
@@ -179,7 +180,7 @@ Park until you are mentioned on the swarm board
 
 ## tool: whois
 
-Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.
+Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.
 
 ### snippet
 

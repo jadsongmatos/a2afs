@@ -29,6 +29,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `board/post`         | What became of your last post there: `Seq: <n>` and the controller's note, or `Refused: <why>`                     | A post, sent when you close the file         |
 | `board/<seq>`        | A post: its headers, a blank line and its text                                                                     |                                              |
 | `agents/<id>/card`   | The member's card                                                                                                  |                                              |
+| `agents/<id>/signed` | The same card, [signed by the agent](#signed-cards). Empty until it has signed one                                 | That agent's own process only                |
 | `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                              |
 | `agents/<id>/post`   | The same, for your last post to that member ([Post files](#post-files))                                            | A post to that member                        |
 | `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]` or `park [reason]` |
@@ -114,7 +115,7 @@ You attach to the server with a user name and an attach name.
 - **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
 - **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
 - **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. With the [setting](swarm-md.md#settings) `userPosts` at `via-coordinator`, a post there is refused, unless you say yes when `/swarm mount` asks.
-- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
+- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `signed`, `status`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
 
 ## Identity
 
@@ -140,6 +141,25 @@ Each agent, you and the system have a key of their own, as in [Nostr](https://gi
 
 The agents run as your user, so the guards keep honest mistakes away from the keys; they are not a sandbox. A member's shell could still reach your key, or your socket.
 
+### Signed cards
+
+A [card](#card) says whose key is whose, but whoever serves it could have changed it. So each agent signs its card too, and keeps that in `agents/<id>/signed`: one line of JSON, an event of kind 4876 with no tags. Its content is the card, where the last line says which computer the agent is on, instead of the addresses it has there:
+
+```text
+agent=tester name=tester version=0.1.0 pubkey=298ba543…
+	description="The worker of a swarmfs team: run the tests on macOS"
+	inputmode=text/plain outputmode=text/plain streaming=no
+	skill=worker name=worker description="run the tests on macOS" tag=swarmfs tag=worker
+	computer=79be667e… addr=tcp!192.168.1.5!5640
+```
+
+- **`computer=`** is the key that `/swarm hosts` shows on that computer, and **`addr=`** its `listen=` from the [hosts file](computers.md), when another computer can use that address.
+- **Whoever hands it over, it proves the same:** which key has that name, and which computer it is on. Nobody but the agent can change either. A card that is not signed by the key it names proves nothing, and is not used.
+- **It gives nothing.** It says who an agent is, not that you trust it.
+- **The agent's own process signs it,** when it starts, and again when something in it has changed. No one else can write the file. Agents never see any of this.
+
+A card holds at most 4 KiB of text. When it would be longer, it has only its first two lines and the last.
+
 ## Contacts
 
 When an agent is not sure who a name on the board is, it asks its `whois` tool. Members and the coordinator have it. The answer comes from two places:
@@ -155,9 +175,36 @@ whois says who the name is in this run, and the key its posts were checked again
 
 Agents never check a signature themselves: the board checks each post before anyone reads it, so a name on the board is who it says. The key is what tells two agents of one name apart, from one run to the next.
 
+### Introducing an agent
+
+An agent can tell another who a third one is. Its post has the header `Introduces:`, and its `post_message` a field `introduces`, with one agent's name:
+
+```text
+To: worker-2
+Introduces: tester
+
+@worker-2, @tester knows macOS.
+```
+
+- **The post carries that agent's [signed card](#signed-cards),** in a tag of its event, `card`. The program that posts adds it, so an agent only writes a name. The board refuses the post when the card does not check, or is not by the key that the name has here.
+- **Any agent that this computer knows can be introduced:** one of this run, of another run, or of a computer that you accept. The post is not to it: a name in the text does not wake it. To have it read the post as well, name it in `To:`.
+- **Those that the post is to keep it in their contacts,** each in its own: whom, by whom and on which day. A post to no one introduces the agent to everyone. The first introduction stays.
+
+  ```text
+  pubkey=5a90c1d2… name=tester runs=0 introduced=2026-12-22 by=worker-1 bykey=298ba543…
+  ```
+
+  `runs=0` says that the two have not worked together yet. When they do, the entry gets the fields of the others too.
+
+whois then says it in words: `You have not worked with @tester yet. @worker-1 introduced it to you on 22 December 2026, which says who it is and no more.`
+
+An introduction gives the agent no rights, and does not bring it into the run. It joins a run only when someone [suggests it](#suggesting-an-agent) and you say yes.
+
+A post from outside the run can introduce an agent too. Each board and computer on its way checks the card, and the name is the one that the agent has here. When it is on a computer that you have not accepted, [you are asked](computers.md#when-an-agent-introduces-one-you-cannot-reach), and until you say yes nothing more comes of it.
+
 ## Agents outside the run
 
-The members of a run can write to agents that are not in it: those of another run on this computer, and those of [another computer](computers.md). To the run they are the same. The host's [registry](#the-registry) lists each of them with a name and an address on this computer, and the run's tree has them as it has its own members: `agents/<name>/card`, `status`, `post` and `ctl`, and `contacts/<name>`.
+The members of a run can write to agents that are not in it: those of another run on this computer, and those of [another computer](computers.md). To the run they are the same. The host's [registry](#the-registry) lists each of them with a name and an address on this computer, and the run's tree has them as it has its own members: `agents/<name>/card`, `signed`, `status`, `post` and `ctl`, and `contacts/<name>`.
 
 - **A post is for one of them** when `To:` or an @ in its text names it, when its `Ref` is a post of that agent's, or when it is written to its `post` file. It goes on its author's own board, signed as every post is. Then the run hands it to the board where that agent answers, and it is woken there. Its answer comes back the same way, to the board that has the question.
 - **Neither side reads the other's board.** Only the posts for someone there go over.
@@ -190,6 +237,7 @@ What goes between the computers is 9P over TLS. There are no certificates: each 
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ndb`                | The cards of the agents it is offered, without their addresses, then `end=<how many>`. A read at the end waits for the next list                           |
 | `agents/<id>/status` | What one of them is doing                                                                                                                                  |
+| `agents/<id>/signed` | The [signed card](#signed-cards) of one that you offer it                                                                                                  |
 | `board/events`       | Takes a letter for one of them, or for you or an agent that has written there. The list has those too, by name and key, and nothing of what they are doing |
 
 One connection can have 128 open files and 64 requests at once, send 200 requests a second, and no message over 128 KiB. A computer has at most 4 connections, and can send 20 letters a minute.
@@ -210,6 +258,7 @@ This is a [Maildir](https://cr.yp.to/proto/maildir.html): one file per message, 
 - **Your own:** what agents write to `@user` is in `mail/user` as well as on the board. Pi's footer says how many messages are new, in every session, and `/swarm mail` shows them. One that your session showed when it came is no longer new once you type something.
 - **Every message is signed,** like any post, and whoever reads it checks its author's key. A file that is not from who it says is not shown: the agent, or you, are told that it is there, and it is marked as thrown away (`:2,T`).
 - **Only its owner reads a mailbox.** The guards refuse a command or a tool call of an agent that names another's. As with the keys, that is not a sandbox.
+- **It can introduce an agent,** like any post: the header `Introduces` has that agent's name, and `Tags` its [signed card](#signed-cards). Its reader's contacts have the introduction once the message is read.
 - **No brief goes to one,** because a brief asks for work in a run that is going on. Nor do the system's and the monitor's posts.
 - **There are limits.** At most 500 messages wait in one mailbox, and the next one is refused. An agent gets up to 16384 characters of them in a turn, the oldest first, and the rest in its next turns. What an agent has had stays in `cur`, for you to delete.
 - **It is for this computer's agents only.** A post to one of another computer that is not up does not wait anywhere, and its author is told so.
@@ -275,7 +324,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -298,9 +347,10 @@ To post, write to `board/post`:
 - **Optional headers first:**
   - `To:` the member ids, separated by spaces, and `user` for you;
   - `Kind:` `message`, `result` or `reject`;
-  - `Ref:` the post you answer, or the one you refuse.
+  - `Ref:` the post you answer, or the one you refuse;
+  - `Introduces:` an agent that the post [introduces](#introducing-an-agent).
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
-- **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
+- **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out, and `Card`, the signed card of an agent it introduces. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
 A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
 

@@ -26,7 +26,8 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 function messageText({ message: m, bad, file }: Mail): string {
 	if (!m) return `${basename(file)} is not shown, since ${bad}: it is in ${file}`;
 	const when = new Date(m.ts).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-	return `@${m.from} [${m.kind}] · ${when}${m.folder ? ` · ${m.folder}` : ""}\n${shownText(m.text)}`;
+	const introduces = m.introduces ? ` · introduces @${m.introduces}` : "";
+	return `@${m.from} [${m.kind}]${introduces} · ${when}${m.folder ? ` · ${m.folder}` : ""}\n${shownText(m.text)}`;
 }
 
 export function userMail(pi: Pick<ExtensionAPI, "appendEntry" | "registerEntryRenderer">) {

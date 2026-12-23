@@ -455,7 +455,7 @@ Feito em 22 de dezembro de 2026. Pedido: "Um agente local, um agente remoto deve
 - **Trabalho também atravessa.** Um brief do coordenador para um agente de fora é uma [tarefa](#tarefas-e-artefatos-como-arquivos) nos dois lados: na execução de quem pediu e na de quem faz. A resposta volta para quem pediu, mesmo que só cite o número do pedido. Era o critério de saída da Fase 3, e tem um teste com o Pi de verdade nos dois sentidos.
 - **Quem aceita um computador é o usuário,** no arquivo `~/.pi/agent/ndb/hosts`: a chave do outro usuário, onde ele responde e que agentes daqui ele pode usar. Sem o arquivo, nada escuta e nada conecta. Um projeto não liga isso, nem um repositório clonado. O `/swarm hosts` mostra a sua chave, o que escrever e como está cada computador.
 - **A conexão é cifrada, e cada lado prova a chave antes de abrir qualquer arquivo.** É TLS com uma chave que só os dois calculam. Quem está no meio não lê, não altera e não toma a conexão. Vê que os dois conversam, quando e quanto, e pode cortar.
-- **O outro computador abre três arquivos e nenhum outro:** a lista dos agentes oferecidos, o estado de cada um e o arquivo que recebe os posts. Uma pasta nova na árvore da execução não aparece para ele, porque a regra lista o que pode, e não o que não pode.
+- **O outro computador abre quatro arquivos e nenhum outro:** a lista dos agentes oferecidos, o estado e o cartão assinado de cada um, e o arquivo que recebe os posts. Uma pasta nova na árvore da execução não aparece para ele, porque a regra lista o que pode, e não o que não pode.
 - **Nomes.** O agente mantém o nome que tem lá, a não ser que um agente daqui já tenha esse nome. Aí ele ganha o nome do computador no fim, como `worker-1-lab`. O nome fica com a chave, em `~/.pi/agent/ndb/names`.
 - **DNS e `$a2a`.** O endereço de um computador pode ser um nome: vale primeiro o ndb e depois o DNS, e quem responde é conferido pela chave. No `cs`, `a2a!$a2a` dá o agente de entrada deste computador ou da rede dele, como o `$auth` do Plan 9. Uma execução funciona sem os dois.
 
@@ -489,6 +489,29 @@ Falta:
 - **Testar com duas máquinas de verdade,** e no macOS.
 - **Um membro de uma execução daqui que rode no outro computador.** É bem maior. Precisa do sim do usuário de lá para iniciar um processo, de iniciar, parar e medir esse processo de longe, da chave do membro abrindo de lá a conexão com o quadro daqui, de um checkout do git lá com o transporte dos commits, do modelo de lá e das conferências do controlador, que hoje leem a pasta de cada membro neste disco.
 
+## Um agente apresenta outro
+
+Feito em 23 de dezembro de 2026 por um subagente e revisado na sessão principal (`src/introduction.ts`, `src/controller/introductions.ts`). Referência: [docs/files.md](docs/files.md#signed-cards).
+
+- **Cada agente assina o próprio cartão,** em `agents/<id>/signed`: o nome, a chave e o computador dele. Quem repassa não consegue trocar nada.
+- **Para apresentar, basta um nome:** o campo `introduces` do `post_message` ou o cabeçalho `Introduces:`. O programa junta o cartão e o quadro confere. Nenhum agente vê chave nem assinatura.
+- **A lista de contatos guarda quem apresentou e quando,** e o `whois` diz. Isso não dá confiança nem direitos, e não põe ninguém na execução.
+- **Vale também pela caixa postal:** quem recebe a mensagem aprende a apresentação quando a lê.
+- **Se o computador do agente não foi aceito, o Pi pergunta.** Antes do sim, nada conecta nem é gravado. O sim grava o computador no `hosts`, sem `offer=`. O não chega a quem apresentou.
+- **Os limites são os das sugestões, somados:** uma pergunta por vez, 3 por execução. Sem tela, a resposta é não.
+
+Escolhas que dá para mudar:
+
+- Um não vale para aquele computador só nesta execução.
+- Um computador novo recebe o nome `pc-` e seis dígitos da chave dele, se o usuário não der outro.
+- Um agente daqui só é apresentado a agentes de outro computador se for oferecido a ele.
+- Cada post apresenta um agente, que só é acordado se o `To:` também o nomear.
+
+Falta:
+
+- Testar entre duas máquinas de verdade.
+- O outro usuário também precisa aceitar este computador: a apresentação não faz isso por ele.
+
 ## Fases 2 a 5
 
 Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas parte de cada uma já existe.
@@ -503,7 +526,7 @@ O que falta, em ordem:
 1. ~~Um membro que morre volta sozinho~~: feito em 22 de dezembro de 2026.
 2. Dividir e encaminhar tarefas, com limites de profundidade e de prazo (média).
 3. Reabrir uma execução depois de fechar o Pi (grande; depende da 1).
-4. Um agente apresenta outro, com o cartão assinado e a confirmação do usuário (média).
+4. ~~Um agente apresenta outro, com o cartão assinado e a confirmação do usuário~~: feito em 23 de dezembro de 2026.
 5. Revogar e trocar chaves (pequena).
 6. Revisão e conclusão como tarefas (grande; depende da 2).
 7. ~~Um painel de várias execuções, só para ler~~: feito em 23 de dezembro de 2026.

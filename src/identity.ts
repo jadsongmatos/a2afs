@@ -10,7 +10,7 @@
 //	agents/<id>/pubkey  its public key (x-only, 64 hex digits): the system's copy, and the cards'.
 //
 // Posts are events of the kinds in POST_KINDS, a block of regular kinds that swarmfs uses and that
-// is not registered with Nostr.
+// is not registered with Nostr. An agent's card is one too, once the agent signed it (CARD_KIND).
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,6 +50,9 @@ export const POST_KINDS: Readonly<Record<PostKind, number>> = {
 export function postKindOf(kind: number): PostKind | undefined {
 	return (Object.keys(POST_KINDS) as PostKind[]).find((k) => POST_KINDS[k] === kind);
 }
+
+/** The kind of a card that its agent signed (introduction.ts), next to the posts' kinds. */
+export const CARD_KIND = 4876;
 
 /** NIP-42's kind for the event that authenticates a client. */
 export const AUTH_KIND = 22242;
@@ -162,9 +165,16 @@ export function verifyEvent(e: NostrEvent): string | undefined {
 	return "its signature is not its pubkey's";
 }
 
-/** A post's tags: a p tag for each recipient named in To, member or user, by key, and an e tag for the post it refs. */
-export function postTags(recipients: readonly string[], ref?: string): string[][] {
-	return [...recipients.map((p) => ["p", p]), ...(ref ? [["e", ref, "", "reply"]] : [])];
+/**
+ * A post's tags: a p tag for each recipient named in To, member or user, by key, an e tag for the post it
+ * refs, and a card tag with the signed card (introduction.ts) of the agent it introduces.
+ */
+export function postTags(recipients: readonly string[], ref?: string, card?: string): string[][] {
+	return [
+		...recipients.map((p) => ["p", p]),
+		...(ref ? [["e", ref, "", "reply"]] : []),
+		...(card ? [["card", card]] : []),
+	];
 }
 
 /**
@@ -173,7 +183,7 @@ export function postTags(recipients: readonly string[], ref?: string): string[][
  * the event id of the post it refs, if that post is signed.
  */
 export function postTemplate(
-	post: { kind: PostKind; text: string; to: readonly string[]; ref?: number; created_at: number },
+	post: { kind: PostKind; text: string; to: readonly string[]; ref?: number; card?: string; created_at: number },
 	keyOf: (id: string) => string | undefined,
 	idOf: (seq: number) => string | undefined,
 ): EventTemplate {
@@ -186,7 +196,7 @@ export function postTemplate(
 	return {
 		kind: POST_KINDS[post.kind],
 		created_at: post.created_at,
-		tags: postTags(keys, post.ref ? idOf(post.ref) : undefined),
+		tags: postTags(keys, post.ref ? idOf(post.ref) : undefined, post.card),
 		content: post.text,
 	};
 }

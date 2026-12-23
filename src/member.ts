@@ -10,7 +10,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
-import { type Contact, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
+import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
 import {
@@ -25,6 +25,7 @@ import {
 	soulSection,
 } from "./home.ts";
 import { signerOf } from "./identity.ts";
+import { thisComputer } from "./introduction.ts";
 import { mailFor } from "./mail/maildir.ts";
 import { shownText } from "./message.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
@@ -109,7 +110,8 @@ export const onlyAgentsMd = <T extends { path: string }>(files: readonly T[]): T
 export const formatEntry = (e: BoardEntry): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
 	const ref = e.ref ? ` (re #${e.ref})` : "";
-	return `#${e.seq} @${e.from}${to} [${e.kind}]${ref}\n${shownText(e.text)}`;
+	const introduces = e.introduces ? ` (introduces @${e.introduces})` : "";
+	return `#${e.seq} @${e.from}${to} [${e.kind}]${ref}${introduces}\n${shownText(e.text)}`;
 };
 
 /** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
@@ -153,10 +155,14 @@ export function outsideWorkspace(path: string, cwd: string, scratch?: string, ho
 /** Pi's tools that take a file or folder in `path`. */
 const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
+/** What post_message's `introduces` is for, for members and the coordinator. */
+export const INTRODUCES =
+	"An agent, such as tester, that this post introduces to those it is for: they learn who it is, and whois tells them later that you introduced it. It is not woken unless `to` names it.";
+
 /** The whois tool's texts, for members and the coordinator. */
 export const WHOIS = {
 	description:
-		"Look up who a name on the board is: what it does in this run, its key, and whether you have worked with it before, from your contacts. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.",
+		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself.",
 	snippet: "Look up who a name on the board is",
 	guidelines: [
 		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
@@ -235,8 +241,24 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		mail?.taken();
 		mail = undefined;
 	});
+	// Its card, signed by it, for others to show who it is (introduction.ts): when it starts, and again at a
+	// turn when something in it changed. One that is joining the run can do it only once it is a member.
+	const sign = async () => {
+		const at = thisComputer();
+		if (at) await board.signCard(at);
+	};
+	pi.on("session_start", () => sign().catch(() => {}));
+	/** The posts it has just read: whom they introduce to it goes in its contacts. */
+	const learn = async (posts: BoardEntry[]) => {
+		try {
+			keepIntroduced(member, await board.introduced(posts));
+		} catch {
+			// It reads the board without them, as it works without its contacts.
+		}
+	};
 	pi.on("before_agent_start", (event) => {
 		void meet();
+		void sign().catch(() => {});
 		const options = event.systemPromptOptions;
 		options.contextFiles = onlyAgentsMd(options.contextFiles);
 		options.sections = {
@@ -344,6 +366,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				}),
 			),
 			ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
+			introduces: Type.Optional(Type.String({ description: INTRODUCES })),
 		}),
 		// One at a time with the member's other calls: a bash command in the same batch has ended
 		// (and `tested` says where) before the post is made.
@@ -354,6 +377,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				...(params.to ? { to: params.to } : {}),
 				...(params.kind ? { kind: params.kind } : {}),
 				...(params.ref ? { ref: params.ref } : {}),
+				...(params.introduces ? { introduces: params.introduces } : {}),
 				...(follows && tested ? { tested } : {}),
 				...(byFolder && ran ? { ran } : {}),
 			});
@@ -370,7 +394,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const name = params.name.trim().replace(/^@/, "");
 			const contacts = await meet();
 			const here = await board.contact(name);
-			const answer = whoisText(name, here ? { text: here } : undefined, contacts, here ? [] : hostCards(name));
+			const cards = here ? [] : hostCards(name);
+			const answer = whoisText(name, here ? { text: here } : undefined, contacts, cards, loadContacts(member));
 			return { content: text(answer), details: {} };
 		},
 	});
@@ -414,6 +439,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}),
 		async execute(_id, params) {
 			const { page, note } = await board.read(params.after, params.limit);
+			await learn(page.entries);
 			return { content: text(withNote(formatPage(page), note)), details: { last: page.last } };
 		},
 	});
@@ -437,6 +463,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		executionMode: "sequential",
 		async execute(_id, params) {
 			const reply = await board.park(params.reason);
+			await learn(reply.unread);
 			if (!reply.parked) {
 				// A mention landed while we were finishing: hand it over instead of parking.
 				return {

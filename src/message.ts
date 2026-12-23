@@ -8,6 +8,7 @@
 //	To: verifier coordinator
 //	Kind: result
 //	Ref: 10
+//	Introduces: tester
 //	Id: 5c83…
 //	Pubkey: 3bf0…
 //	Created: 1766072400
@@ -18,7 +19,8 @@
 //
 // The last five headers are the post's Nostr event (identity.ts): with the kind and the text, they
 // are the whole signed event, so anyone can check a post from its file alone. A member signs what it
-// writes with Pubkey, Created and Sig; the board rebuilds the tags from To and Ref.
+// writes with Pubkey, Created and Sig; the board rebuilds the tags from To, Ref and Card, which has the
+// signed card (introduction.ts) of the agent that the post introduces.
 import type { Message } from "./a2a.ts";
 import { POST_KINDS } from "./identity.ts";
 import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
@@ -33,6 +35,9 @@ export interface Draft {
 	tested?: string;
 	/** Without git: the member's folder just before its last bash command started and just after it ended. */
 	ran?: { before: Record<string, string>; after: Record<string, string> };
+	/** An agent that the post introduces to those it is for, and that agent's signed card, as text (introduction.ts). */
+	introduces?: string;
+	card?: string;
 	/** The author's signature of the post as a Nostr event: its key, when it signed, and the signature. */
 	signed?: Signed;
 }
@@ -51,6 +56,7 @@ const ENTRY_HEADERS = [
 	"to",
 	"kind",
 	"ref",
+	"introduces",
 	"wake",
 	"id",
 	"pubkey",
@@ -58,7 +64,7 @@ const ENTRY_HEADERS = [
 	"tags",
 	"sig",
 ] as const;
-const DRAFT_HEADERS = ["to", "kind", "ref", "tested", "ran", "pubkey", "created", "sig"] as const;
+const DRAFT_HEADERS = ["to", "kind", "ref", "introduces", "card", "tested", "ran", "pubkey", "created", "sig"] as const;
 const KINDS: PostKind[] = ["brief", "result", "message", "reject", "system", "alert"];
 
 /** `line` as one of the headers `known` (any case), or undefined when it is not one. */
@@ -107,6 +113,13 @@ export const namesIn = (v: string | undefined): MemberId[] =>
 		.map((t) => t.replace(/^@/, ""))
 		.filter(Boolean);
 
+/** The agent that a post introduces: one name. */
+function introduced(h: Map<string, string>): MemberId | undefined {
+	const [id, ...more] = namesIn(h.get("introduces"));
+	if (more.length) throw new Error("Introduces takes one agent's name: make a post for each one you introduce");
+	return id;
+}
+
 function positive(name: string, v: string): number {
 	const n = Number(v);
 	if (!Number.isSafeInteger(n) || n < 1) throw new Error(`${name} must be a post number, not ${JSON.stringify(v)}`);
@@ -138,6 +151,7 @@ export function entryText(e: BoardEntry, opts: { event?: boolean } = {}): string
 		...(e.to.length ? [`To: ${e.to.join(" ")}`] : []),
 		`Kind: ${e.kind}`,
 		...(e.ref ? [`Ref: ${e.ref}`] : []),
+		...(e.introduces ? [`Introduces: ${e.introduces}`] : []),
 		...(e.wake ? [`Wake: ${e.wake.join(" ")}`] : []),
 		...(opts.event === false ? [] : signatureLines(e.nostr)),
 	];
@@ -183,6 +197,7 @@ export function parseEntry(text: string): BoardEntry {
 	const ts = Date.parse(date);
 	if (Number.isNaN(ts)) throw new Error(`Bad date ${date}`);
 	const ref = h.get("ref");
+	const introduces = introduced(h);
 	const wake = h.get("wake");
 	const nostr = signatureIn(h);
 	return {
@@ -193,6 +208,7 @@ export function parseEntry(text: string): BoardEntry {
 		kind,
 		text: body,
 		...(ref ? { ref: positive("Ref", ref) } : {}),
+		...(introduces ? { introduces } : {}),
 		...(wake !== undefined ? { wake: namesIn(wake) } : {}),
 		...(nostr ? { nostr } : {}),
 	};
@@ -204,6 +220,8 @@ export function draftText(d: Draft): string {
 		...(d.to?.length ? [`To: ${d.to.join(" ")}`] : []),
 		...(d.kind ? [`Kind: ${d.kind}`] : []),
 		...(d.ref ? [`Ref: ${d.ref}`] : []),
+		...(d.introduces ? [`Introduces: ${d.introduces}`] : []),
+		...(d.card ? [`Card: ${d.card}`] : []),
 		...(d.tested ? [`Tested: ${d.tested}`] : []),
 		...(d.ran ? [`Ran: ${JSON.stringify(d.ran)}`] : []),
 		...(d.signed ? [`Pubkey: ${d.signed.pubkey}`, `Created: ${d.signed.created_at}`, `Sig: ${d.signed.sig}`] : []),
@@ -236,6 +254,13 @@ export function parseDraft(text: string): Draft {
 	}
 	const ref = h.get("ref");
 	if (ref) d.ref = positive("Ref", ref);
+	const introduces = introduced(h);
+	const card = h.get("card");
+	if (introduces) d.introduces = introduces;
+	if (card) {
+		if (!introduces) throw new Error("Card goes with Introduces: it is the signed card of the agent named there");
+		d.card = card;
+	}
 	const tested = h.get("tested");
 	if (tested) d.tested = tested;
 	const ran = h.get("ran");

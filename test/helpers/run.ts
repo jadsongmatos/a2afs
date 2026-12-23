@@ -8,9 +8,12 @@ import { join } from "node:path";
 import { authFor, BoardFiles, type BoardHandler, swarmFiles } from "../../src/board/files.ts";
 import { Outside } from "../../src/board/outside.ts";
 import { LocalBoard } from "../../src/board/store.ts";
-import { memberCard } from "../../src/card.ts";
+import { cardText, memberCard } from "../../src/card.ts";
+import { Introductions, type IntroductionsHost } from "../../src/controller/introductions.ts";
+import { Suggestions } from "../../src/controller/suggestions.ts";
 import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
+import { cardContent, signCard, thisComputer, withCard } from "../../src/introduction.ts";
 import { mailboxes } from "../../src/mail/maildir.ts";
 import { Client } from "../../src/ninep/client.ts";
 import { NONE, Server } from "../../src/ninep/server.ts";
@@ -39,11 +42,21 @@ export function newHost(): { dir: string; env: NodeJS.ProcessEnv; registry: Regi
 export type Host = ReturnType<typeof newHost>;
 export type Run = Awaited<ReturnType<typeof startRun>>;
 
-/** Start a run of `ids` on `host`. `rules` are its board's, and `userPosts` whether it takes the user's own posts. */
+/**
+ * Start a run of `ids` on `host`. `rules` are its board's, `userPosts` whether it takes the user's own
+ * posts, and `ask` how the user answers about the computer of an agent that was introduced, if there is a
+ * screen to ask them on; `most` is how often they may be asked.
+ */
 export async function startRun(
 	host: Host,
 	ids: string[],
-	opts: { rules?: BoardRules; userPosts?: boolean; status?: (id: string) => string } = {},
+	opts: {
+		rules?: BoardRules;
+		userPosts?: boolean;
+		status?: (id: string) => string;
+		ask?: IntroductionsHost["ask"];
+		most?: number;
+	} = {},
 ) {
 	const { env, registry } = host;
 	const folder = mkdtempSync(join(tmpdir(), "swarmfs-"));
@@ -58,6 +71,29 @@ export async function startRun(
 		if (author === NONE) throw new Error("permission denied: authenticate first");
 		if (author === "user" && opts.userPosts === false) throw new Error("permission denied: through the coordinator");
 	};
+	const notices: string[] = [];
+	const suggestions = new Suggestions({
+		most: opts.most ?? 3,
+		closed: () => undefined,
+		member: ({ id, role, brief }) => ({ id, role, brief, workspace: { kind: "none" } }),
+		known: () => false,
+		minutesLeft: () => undefined,
+		ask: async () => undefined,
+		join: () => Promise.reject(new Error("no agent joins here")),
+		post: (text, wake, ref) =>
+			board.postSync("system", { kind: "system", to: wake, wake, text, ...(ref ? { ref } : {}) }),
+		notice: (text) => notices.push(text),
+		changed: () => {},
+	});
+	const introductions = new Introductions({
+		suggestions,
+		registry,
+		env,
+		...(opts.ask ? { ask: opts.ask } : {}),
+		post: (author, draft) => board.postSync(author, draft),
+		notice: (text) => notices.push(text),
+		lookMs: 20,
+	});
 	const outside = new Outside({
 		board,
 		registry,
@@ -66,6 +102,7 @@ export async function startRun(
 		user: () => signers.get("user"),
 		mayPost,
 		mail: mailboxes(folder, env),
+		introduced: (who, by) => introductions.met(who, by),
 	});
 	board.outside = outside;
 	board.keys = { pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id), signer: (id) => signers.get(id) };
@@ -90,22 +127,28 @@ export async function startRun(
 		if (!v || !pubkey) return undefined;
 		return { ...memberCard({ id, role: v.role, brief: v.brief }, { version: "0.1.0", addr }), pubkey };
 	};
-	const handle: BoardHandler = (who, req) => {
+	const handle: BoardHandler = async (who, req) => {
 		mayPost(who);
 		if (req.op === "read") return { page: board.readSync(req.since ?? 0, who, req.limit) };
 		if (req.op !== "post") throw new Error("only posts and reads here");
 		if (who !== "user") board.checkRules(who, req.draft.text ?? "");
-		const entry = board.postSync(who, req.draft);
+		const draft = signers.has(who) ? await withCard(req.draft, (id) => files.signed(id)) : req.draft;
+		const entry = board.postSync(who, draft);
 		const note = outside.note(entry.seq);
 		return note ? { entry, note } : { entry };
 	};
-	const files = swarmFiles({
+	const files: ReturnType<typeof swarmFiles> = swarmFiles({
 		board,
 		handle,
 		goal: "Test the posts between boards",
 		views: () => views.map((v) => ({ ...v, activity: opts.status?.(v.id) ?? v.activity })),
 		card: cardOf,
 		keys: () => [...keys],
+		signed: (id) => {
+			const signer = signers.get(id);
+			const card = signer && cardOf(id);
+			return card ? signCard(signer!, cardContent(cardText(id, card), thisComputer(env)!)) : undefined;
+		},
 		resolve: (query) => registry.resolve(query),
 		check: (author, draft) => {
 			mayPost(author);
@@ -137,6 +180,12 @@ export async function startRun(
 		id,
 		ids.map((x) => ({ id: x, card: cardOf(x)! })),
 	);
+	// Each member's process signs its card as it starts (src/member.ts).
+	for (const who of ids.filter((x) => !signers.has(x))) {
+		const b = new BoardFiles(addr, who, signerOf(who, env));
+		await b.signCard(thisComputer(env)!);
+		b.close();
+	}
 	const open: { close(): void }[] = [];
 	let ended = false;
 	return {
@@ -144,6 +193,9 @@ export async function startRun(
 		board,
 		files,
 		outside,
+		/** The questions to the user, and what they were told. */
+		suggestions,
+		notices,
 		/** A member's side, as its process has it: its tools, and its key. */
 		member(who: string): BoardFiles {
 			const b = new BoardFiles(addr, who, signerOf(who, env));
@@ -168,6 +220,7 @@ export async function startRun(
 		async end(): Promise<void> {
 			if (ended) return;
 			ended = true;
+			await suggestions.end("the run is over");
 			files.end();
 			outside.end();
 			await registry.unregister(id);

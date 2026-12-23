@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { memberCard } from "../src/card.ts";
-import { whoisText } from "../src/contacts.ts";
+import { loadContacts, whoisText } from "../src/contacts.ts";
 import { mailboxOf, makeHome } from "../src/home.ts";
 import { makeKey, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
+import { thisComputer } from "../src/introduction.ts";
 import {
 	deliver,
 	had,
@@ -271,6 +272,28 @@ describe("a post to an agent of this host that is not up", () => {
 		expect(entry.to).toEqual([]);
 		expect(note).toBeUndefined();
 		expect(existsSync(join(h.dir, "mail"))).toBe(false);
+	});
+
+	it("introduces an agent to it as well: it learns whom once it has the message", async () => {
+		const h = host("tester");
+		const a = await run(h, ["worker-1", "writer"]);
+		await a.member("writer").signCard(thisComputer(h.env)!);
+		await a.member("worker-1").post({ to: ["tester"], introduces: "writer", text: "ask it about the guide" });
+		const { text, taken } = mailFor("tester", h.env)!;
+		expect(text).toMatch(/\n@worker-1 \[message\] \(introduces @writer\) on .*\nask it about the guide$/);
+		expect(loadContacts("tester", h.env)).toEqual([]);
+		taken();
+		expect(loadContacts("tester", h.env)).toMatchObject([
+			{ name: "writer", pubkey: publicKeyOf("writer", h.env), runs: 0, introduced: { by: "worker-1" } },
+		]);
+
+		// The name in the file is not signed, as the card is: another one in its place is not shown.
+		const { message } = had("tester", 1, h.env)[0]!;
+		for (const introduces of ["worker-1", "coordinator"]) deliver("tester", { ...message!, introduces }, h.env);
+		expect(waiting("tester", h.env).map((m) => m.bad)).toEqual([
+			"the card in it is not worker-1's",
+			"the card in it is not coordinator's",
+		]);
 	});
 
 	it("says when it could not go there either", async () => {

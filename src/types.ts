@@ -116,6 +116,8 @@ export interface BoardEntry {
 	text: string;
 	/** Post this one answers or refers to. */
 	ref?: number;
+	/** The agent that this post introduces to those it is for (introduction.ts), by its name on this host. */
+	introduces?: MemberId;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**

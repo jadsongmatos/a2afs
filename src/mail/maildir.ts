@@ -28,14 +28,17 @@
 // hand for instance, is nobody's word: it is set aside, and not shown as from anyone.
 //
 // Agents that are up get a post on their board. A brief goes to no mailbox: it asks for work in a run
-// that is going on.
+// that is going on. A message that introduces an agent (../introduction.ts) has the header Introduces, and
+// that agent's signed card among its tags: its reader's contacts have the introduction once it is read.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isAgentId } from "../a2a.ts";
+import { type Introduced, keepIntroduced } from "../contacts.ts";
 import { hasHome, mailboxOf } from "../home.ts";
 import { eventOf, makeKey, POST_KINDS, publicKeyOf, verifyEvent } from "../identity.ts";
+import { introducedTo } from "../introduction.ts";
 import { namesIn, shownText, signatureIn, signatureLines, splitMessage } from "../message.ts";
 import { RESERVED } from "../plan.ts";
 import { agentDir } from "../registry.ts";
@@ -48,10 +51,25 @@ export const MAILBOX_MAX = 500;
 /** The most text of its mailbox that an agent is given in one turn, in characters; one longer message comes alone. */
 export const MAIL_MAX = 16 * 1024;
 
-const HEADERS = ["date", "from", "to", "kind", "folder", "content-type", "id", "pubkey", "created", "tags", "sig"];
+const HEADERS = [
+	"date",
+	"from",
+	"to",
+	"kind",
+	"introduces",
+	"folder",
+	"content-type",
+	"id",
+	"pubkey",
+	"created",
+	"tags",
+	"sig",
+];
 
 /** A post as a mailbox keeps it. Its number is left out: it counts only on the board it came from. */
-export type Message = Pick<BoardEntry, "ts" | "from" | "to" | "kind" | "text" | "nostr"> & { folder?: string };
+export type Message = Pick<BoardEntry, "ts" | "from" | "to" | "kind" | "text" | "introduces" | "nostr"> & {
+	folder?: string;
+};
 
 /** A file of a mailbox: a message, or why it is none, or not from who it says. */
 export type Mail = { file: string } & ({ message: Message; bad?: undefined } | { bad: string; message?: undefined });
@@ -66,6 +84,7 @@ export function mailText(m: Message): string {
 		`From: ${m.from}`,
 		`To: ${m.to.join(", ")}`,
 		`Kind: ${m.kind}`,
+		...(m.introduces ? [`Introduces: ${m.introduces}`] : []),
 		...(m.folder ? [`Folder: ${m.folder.replace(/\s+/g, " ")}`] : []),
 		"Content-Type: text/plain; charset=utf-8",
 		...signatureLines(m.nostr),
@@ -75,7 +94,7 @@ export function mailText(m: Message): string {
 
 export function parseMail(text: string): Message {
 	const { headers: h, body } = splitMessage(text, HEADERS);
-	const [date, from, kind, folder] = ["date", "from", "kind", "folder"].map((name) => h.get(name));
+	const [date, from, kind, introduces, folder] = ["date", "from", "kind", "introduces", "folder"].map((n) => h.get(n));
 	const ts = Date.parse(date ?? "");
 	if (!from || Number.isNaN(ts) || !Object.hasOwn(POST_KINDS, kind ?? "")) throw new Error("it is no message");
 	const nostr = signatureIn(h);
@@ -85,26 +104,36 @@ export function parseMail(text: string): Message {
 		to: namesIn(h.get("to")),
 		kind: kind as PostKind,
 		text: body.replace(/\n$/, ""),
+		...(introduces ? { introduces } : {}),
 		...(folder ? { folder } : {}),
 		...(nostr ? { nostr } : {}),
 	};
 }
 
-/** Throws, with why, unless a message is from who it says: an author of this host, or another computer's agent that has a name here. */
-function check(m: Message, env: NodeJS.ProcessEnv): void {
+/** Whether `pubkey` is the key of `name` here: an author of this host, or another computer's agent that has that name here. */
+function isKeyOf(name: string, pubkey: string, env: NodeJS.ProcessEnv): boolean {
+	const own = publicKeyOf(name, env);
+	return own ? own === pubkey : new Names(namesPath(agentDir(env)), () => false).of(pubkey)?.name === name;
+}
+
+/** Whom the message introduces to `id`, for its contacts, if anyone. */
+const introducedBy = (id: string, m: Message): Introduced | undefined => introducedTo(id, { ...m, seq: 0 });
+
+/** Throws, with why, unless a message to `id` is from who it says, and introduces whom it says. */
+function check(id: string, m: Message, env: NodeJS.ProcessEnv): void {
 	const e = eventOf(m);
 	if (!e) throw new Error("it is not signed");
 	const bad = verifyEvent(e);
 	if (bad) throw new Error(`its signature does not check, since ${bad}`);
-	const own = publicKeyOf(m.from, env);
-	const far = () => new Names(namesPath(agentDir(env)), () => false).of(e.pubkey)?.name;
-	if (own ? own !== e.pubkey : far() !== m.from) throw new Error(`the key that signed it is not ${m.from}'s`);
+	if (!isKeyOf(m.from, e.pubkey, env)) throw new Error(`the key that signed it is not ${m.from}'s`);
+	const who = introducedBy(id, m);
+	if (who && !isKeyOf(who.name, who.pubkey, env)) throw new Error(`the card in it is not ${who.name}'s`);
 }
 
-function open(file: string, env: NodeJS.ProcessEnv): Mail {
+function open(id: string, file: string, env: NodeJS.ProcessEnv): Mail {
 	try {
 		const message = parseMail(readFileSync(file, "utf8"));
-		check(message, env);
+		check(id, message, env);
 		return { file, message };
 	} catch (err) {
 		return { file, bad: (err as Error).message };
@@ -148,13 +177,13 @@ function filesIn(dir: string): string[] {
 
 /** The messages that wait in `id`'s mailbox, the oldest first. */
 export const waiting = (id: string, env: NodeJS.ProcessEnv = process.env): Mail[] =>
-	filesIn(join(mailboxOf(id, env), "new")).map((f) => open(f, env));
+	filesIn(join(mailboxOf(id, env), "new")).map((f) => open(id, f, env));
 
 /** The last `n` messages that `id` has had, the oldest first. */
 export const had = (id: string, n: number, env: NodeJS.ProcessEnv = process.env): Mail[] =>
 	filesIn(join(mailboxOf(id, env), "cur"))
 		.slice(-n)
-		.map((f) => open(f, env));
+		.map((f) => open(id, f, env));
 
 /** The owner of the mailbox has it now. One that is not from who it says goes with it, marked as thrown away. */
 export function take({ file, bad }: Pick<Mail, "file" | "bad">): void {
@@ -167,8 +196,11 @@ export function take({ file, bad }: Pick<Mail, "file" | "bad">): void {
 }
 
 /** One message, as an agent is given it. */
-const given = (m: Message): string =>
-	`@${m.from} [${m.kind}] on ${new Date(m.ts).toISOString().slice(0, 16).replace("T", " at ")} UTC${m.folder ? `, in ${m.folder}` : ""}\n${shownText(m.text)}`;
+function given(m: Message): string {
+	const on = `on ${new Date(m.ts).toISOString().slice(0, 16).replace("T", " at ")} UTC`;
+	const introduces = m.introduces ? ` (introduces @${m.introduces})` : "";
+	return `@${m.from} [${m.kind}]${introduces} ${on}${m.folder ? `, in ${m.folder}` : ""}\n${shownText(m.text)}`;
+}
 
 /** What an agent is told of the files that are not from who they say, which are in `cur` from now on. */
 function notShown(odd: Mail[], cur: string): string {
@@ -215,7 +247,16 @@ export function mailFor(
 				]
 			: []),
 	];
-	return { text: parts.join("\n\n"), taken: () => now.forEach(take) };
+	const taken = () => {
+		now.forEach(take);
+		const met = now.flatMap((m) => (m.message && introducedBy(id, m.message)) || []);
+		try {
+			keepIntroduced(id, met, env);
+		} catch {
+			// It has its mail all the same, as it works without its contacts.
+		}
+	};
+	return { text: parts.join("\n\n"), taken };
 }
 
 /** The mailboxes of this host's agents, as the board of a run in `folder` uses them for those that are not up (../board/outside.ts). */

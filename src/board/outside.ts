@@ -9,6 +9,10 @@
 // author's key has on its host. So an answer finds its way back the same way, and nobody reads the
 // other's board: only the posts for its own agents reach it.
 //
+// A post that introduces an agent (../introduction.ts) has that agent's signed card with it, which every
+// board and computer on the way checks. The name in it is one on its author's board: this one finds the
+// name here by the key.
+//
 // A post on its way is a letter, written to board/events in one write by a process of this user's,
 // which authenticates as the user. The answer is the post's number on that board:
 //
@@ -32,6 +36,7 @@ import {
 	SKEW_S,
 	verifyEvent,
 } from "../identity.ts";
+import { checkCard, type SignedCard } from "../introduction.ts";
 import type { Mailboxes } from "../mail/maildir.ts";
 import { splitMessage } from "../message.ts";
 import { attrValue } from "../ndb.ts";
@@ -83,15 +88,25 @@ export function agentsUp(registry: Registry): AgentUp[] {
 	return [...out.values()];
 }
 
-/** An agent's status line now, from where it answers. */
-export async function statusOf(a: AgentUp): Promise<string> {
+/** One of an agent's files, from where it answers. */
+async function fileOf(a: AgentUp, file: string): Promise<string> {
 	const signal = AbortSignal.timeout(STATUS_MS);
 	const c = await Client.dial(a.addr, { uname: NONE, aname: a.tenant, signal });
 	try {
-		return await c.readText("status", signal);
+		return await c.readText(file, signal);
 	} finally {
 		c.close();
 	}
+}
+
+/** An agent's status line now. */
+export const statusOf = (a: AgentUp): Promise<string> => fileOf(a, "status");
+
+/** An agent's signed card (../introduction.ts), by the key that this host knows the agent by; empty when it has not signed one. */
+export async function signedOf(a: AgentUp): Promise<string> {
+	const text = (await fileOf(a, "signed")).trim();
+	if (text && checkCard(text).pubkey !== a.pubkey) throw new Error(`the signed card of ${a.id} is by another key`);
+	return text;
 }
 
 /** A signed post on its way to another board. */
@@ -112,7 +127,17 @@ export const letterText = (l: Letter): string =>
 		...(l.replyTo ? [`Reply-To: ${l.replyTo}`] : []),
 	].join("\n")}\n\n${JSON.stringify(l.event)}`;
 
-/** A letter, with its event checked: its author signed it, just now, and it is a post that may go from board to board. */
+/** The agent that a post introduces, from the signed card in its event, if it introduces one. */
+export function introducedIn({ tags }: Pick<NostrEvent, "tags">): SignedCard | undefined {
+	const [card, ...more] = tags.filter((t) => t[0] === "card");
+	if (more.length) throw new Error("a post introduces one agent");
+	return card && checkCard(card[1] ?? "");
+}
+
+/**
+ * A letter, with its event checked: its author signed it, just now, and it is a post that may go from board
+ * to board. So is the signed card of the agent that it introduces.
+ */
 export function parseLetter(text: string, now = Date.now()): Letter {
 	const { headers, body } = splitMessage(text, ["to", "from", "reply-to"]);
 	let v: unknown;
@@ -133,6 +158,7 @@ export function parseLetter(text: string, now = Date.now()): Letter {
 	if (cleanText(v.content) !== v.content) throw new Error("the post's text has control characters");
 	if (Math.abs(v.created_at - now / 1000) > SKEW_S)
 		throw new Error("the post's date is more than 10 minutes from this clock: set both computers' clocks right");
+	introducedIn(v);
 	const replyTo = headers.get("reply-to");
 	const from = headers.get("from");
 	return { event: v, to, ...(replyTo ? { replyTo } : {}), ...(from ? { from } : {}) };
@@ -188,6 +214,17 @@ export interface OutsideOpts {
 	mayPost?(author: string): void;
 	/** The mailboxes of this host's agents, for those that are not up. */
 	mail?: Mailboxes;
+	/**
+	 * What to make of an introduction, by the agent called `by`, of one that this host has no agent up for
+	 * (../controller/introductions.ts). Throws when the run does not take it.
+	 */
+	introduced(who: SignedCard, by: string): Met;
+}
+
+/** An agent that a post from outside introduces: the name it has here, if it has one, and what follows once the post is on the board. */
+export interface Met {
+	name?: string;
+	posted?(entry: BoardEntry): void;
 }
 
 export class Outside implements OutsideNames {
@@ -258,6 +295,10 @@ export class Outside implements OutsideNames {
 		return statusOf(this.find(id));
 	}
 
+	async signed(id: string): Promise<string> {
+		return signedOf(this.find(id));
+	}
+
 	/** Take a letter handed to this board: record its post, once, and answer with its number. */
 	take(text: string): string {
 		const { board } = this.o;
@@ -273,11 +314,20 @@ export class Outside implements OutsideNames {
 		const to = keys.map(of).filter((id) => id !== undefined);
 		if (!to.length) throw new Error("the post is for no one in that run");
 		if (own) this.o.mayPost?.(USER);
-		else {
-			board.checkRules(from, event.content);
-			this.guests.set(from, event.pubkey);
-		}
-		return letterAnswer(board.take(from, event, to).seq);
+		else board.checkRules(from, event.content);
+		const who = introducedIn(event);
+		const met = who && this.met(who, from, of);
+		if (!own) this.guests.set(from, event.pubkey);
+		const entry = board.take(from, event, to, met?.name);
+		met?.posted?.(entry);
+		return letterAnswer(entry.seq);
+	}
+
+	/** Who a post from outside introduces, by the name that the key has here (`of`: in the run). */
+	private met(who: SignedCard, by: string, of: (key: string) => string | undefined): Met {
+		const guest = () => [...this.guests].find(([, key]) => key === who.pubkey)?.[0];
+		const name = of(who.pubkey) ?? this.list().find((a) => a.pubkey === who.pubkey)?.id ?? guest();
+		return name ? { name } : this.o.introduced(who, by);
 	}
 
 	/** A post was made: hand it to those outside that it is for, where each answers. What does not arrive is said to its author. */

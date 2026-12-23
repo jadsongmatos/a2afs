@@ -41,6 +41,21 @@ export interface SuggestionsHost {
 	changed(): void;
 }
 
+/**
+ * The other thing that agents ask of the user through a run: to accept the computer of an agent that a
+ * post introduces (introductions.ts). It is a question like a suggestion, within the same limits.
+ */
+export interface AlsoAsked {
+	/** The one that waits for the user's answer, in a few words. */
+	readonly waiting: string | undefined;
+	/** Put it on the user's screen again. */
+	review(): Promise<void>;
+	/** The user takes no more of these: it is answered no. */
+	refuse(reason: string): void;
+	/** The run is ending. */
+	end(why: string): void;
+}
+
 /** What a suggestion came to: the answer, once there is one, and the reads that wait for it. */
 interface Outcome {
 	answer?: string;
@@ -63,9 +78,9 @@ interface Open extends Outcome {
 }
 
 /** Who suggests, in a sentence: without an @, so that the name wakes no one. */
-const named = (id: MemberId | "user") => (id === "coordinator" || id === "user" ? `the ${id}` : id);
+export const named = (id: MemberId | "user") => (id === "coordinator" || id === "user" ? `the ${id}` : id);
 /** An agent's words inside a sentence of a post: its names wake no one, and the sentence ends once. */
-const quoted = (s: string) => s.replace(/@([\w-]+)/g, "$1").replace(/[\s.]+$/, "");
+export const quoted = (s: string) => s.replace(/@([\w-]+)/g, "$1").replace(/[\s.]+$/, "");
 /** What makes a suggestion the same as an earlier one: the work, whatever its name and reason are now. */
 const work = (m: PlanMember) => `${m.role} ${m.brief.toLowerCase().replace(/\s+/g, " ")}`;
 
@@ -95,6 +110,8 @@ export class Suggestions {
 	private off: boolean;
 	/** Why no agent joins any more, once the run is ending. */
 	private over: string | undefined;
+	/** The introductions that the user is asked about. */
+	also: AlsoAsked | undefined;
 
 	constructor(host: SuggestionsHost) {
 		this.host = host;
@@ -105,6 +122,29 @@ export class Suggestions {
 	get waiting(): AgentAsk | undefined {
 		const o = this.theirs();
 		return o && this.askOf(o);
+	}
+
+	/** What the user has to decide, a suggestion or an introduction, in a few words; undefined when nothing waits. */
+	get question(): string | undefined {
+		const o = this.theirs();
+		return o ? `new agent @${o.member.id}?` : this.also?.waiting;
+	}
+
+	/**
+	 * Why the user cannot be asked about an introduction now, or undefined when they can. It is said to an
+	 * agent outside the run, so it tells nothing of what else they were asked.
+	 */
+	get barred(): string | undefined {
+		if (this.over) return this.over;
+		if (this.off) return "they take no suggestions";
+		if (this.question) return "they have another question to decide first: try again later";
+		if (this.made >= this.host.most) return "they were asked as often as this run may ask them";
+		return undefined;
+	}
+
+	/** An introduction has reached the user: it counts as a suggestion does. */
+	count(): void {
+		this.made++;
 	}
 
 	/** Whether an agent may still come: the user has one to decide, their own request included, or one is starting. */
@@ -163,6 +203,10 @@ export class Suggestions {
 			throw new Error(
 				`the user has one to decide already, ${other.member.id}, from ${other.by === by ? "you" : named(other.by!)}. One at a time: the board will say what became of it`,
 			);
+		if (this.also?.waiting)
+			throw new Error(
+				"the user has another question to decide first, of an agent that was introduced. One at a time: suggest this again once they have",
+			);
 		const member = this.member(asked);
 		const before = this.refused.get(work(member));
 		if (before)
@@ -214,11 +258,13 @@ export class Suggestions {
 		return o;
 	}
 
-	/** Put the suggestion that waits on the user's screen again. False when none waits. */
+	/** Put the question that waits on the user's screen again. False when none waits. */
 	async review(): Promise<boolean> {
 		const o = this.theirs();
+		const waits = this.question !== undefined;
 		if (o) await this.show(o);
-		return o !== undefined;
+		else if (waits) await this.also?.review();
+		return waits;
 	}
 
 	/**
@@ -229,7 +275,10 @@ export class Suggestions {
 		this.off = !on || this.host.most === 0;
 		const o = this.theirs();
 		if (on) this.made = 0;
-		else if (o) this.refuse(o, "they take no more suggestions in this run");
+		else {
+			if (o) this.refuse(o, "they take no more suggestions in this run");
+			this.also?.refuse("they take no more suggestions in this run");
+		}
 		this.host.changed();
 	}
 
@@ -239,6 +288,7 @@ export class Suggestions {
 	 */
 	async end(why: string): Promise<void> {
 		this.over ??= why;
+		this.also?.end(why);
 		const all = [...this.open];
 		for (const o of all) {
 			o.stop.abort(new Error(why));

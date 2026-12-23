@@ -18,14 +18,17 @@ import {
 	type AgentUp,
 	agentsUp,
 	handOver,
+	introducedIn,
 	type Letter,
 	letterText,
 	parseLetter,
 	plainReason,
+	signedOf,
 	statusOf,
 } from "../board/outside.ts";
-import { cardFromNdb, cardText, ndbText } from "../card.ts";
+import { cardFromNdb, cardText, travelling } from "../card.ts";
 import { cleanText, type NostrEvent, type Signer } from "../identity.ts";
+import { checkCard } from "../introduction.ts";
 import { attrValue, attrValues, type Entry } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
 import { OREAD } from "../ninep/fcall.ts";
@@ -111,16 +114,9 @@ export interface PeerOpts {
 	changed(peer: Peer): void;
 }
 
-/** Text from another computer, fit for one value here. */
-const oneLine = (text: string, max: number): string => cleanText(ndbText(cleanText(text)).slice(0, max));
-
 /** The card in an entry of the other's list, with no more text than a card needs, and no address. */
 export function cardFrom(entry: Entry): AgentCard {
-	const lines = entry
-		.filter((l) => l.some((p) => p.attr === "skill") || !l.some((p) => p.attr === "addr"))
-		.slice(0, 40)
-		.map((l) => l.slice(0, 40).map(({ attr, val }) => ({ attr, val: oneLine(val, 500) })));
-	const { id, card } = cardFromNdb(lines);
+	const { id, card } = cardFromNdb(travelling(entry));
 	if (cardText(id, card).length <= CARD_MAX) return card;
 	return { ...card, skills: [], defaultInputModes: [], defaultOutputModes: [] };
 }
@@ -160,7 +156,8 @@ export class Peer {
 	private sent = new Map<string, string>();
 	/** The times of the last posts from there. */
 	private taken: number[] = [];
-	private statuses = new Map<string, { at: number; text: Promise<string> }>();
+	/** What the other computer read last of the agents here, and when. */
+	private given = new Map<string, { at: number; text: Promise<string> }>();
 	/** The changes to what this host shows of the other computer, one at a time, and whether it shows any agent. */
 	private work: Promise<unknown> = Promise.resolve();
 	private shown = false;
@@ -175,7 +172,8 @@ export class Peer {
 		this.down = o.host.addrs.length ? "not reached yet" : "it has not connected to this computer yet";
 		this.offer = new Offer({
 			agents: () => this.mine(),
-			status: (id) => this.ownStatus(id),
+			status: (id) => this.own(id, "status", statusOf),
+			signed: (id) => this.own(id, "signed card", signedOf),
 			take: (letter) => this.receive(letter),
 			againMs: o.times.againMs,
 		});
@@ -367,6 +365,7 @@ export class Peer {
 			system,
 			send: (letter) => this.send(letter),
 			status: (name) => this.status(name),
+			signed: (name) => this.signed(name),
 			userPost: (entry) => this.o.userPost(entry),
 		});
 		if (!c || this.asking !== c) return;
@@ -423,6 +422,17 @@ export class Peer {
 		return `${line.replace(/^agent=\S+/, `agent=${name}`)}\n`;
 	}
 
+	/** The signed card of its agent `name`, asked for now. It is by the key on that computer's list, and names that computer. */
+	private async signed(name: string): Promise<string> {
+		const l = this.here.get(name);
+		if (!l) throw new Error(`${name} is not up now`);
+		const text = (await this.asked((c, signal) => c.readText(`agents/${l.agent}/signed`, signal))).trim();
+		const card = text ? checkCard(text) : undefined;
+		if (card && (card.pubkey !== l.pubkey || card.computer.pubkey !== this.host.pubkey))
+			throw new Error(`${this.sys} gave the signed card of an agent that is not its ${l.agent}`);
+		return text;
+	}
+
 	// ── This host's agents, there ────────────────────────────────────────────
 
 	/** The agents here that the other computer may write to: those that wrote there, and those the user offers it. */
@@ -439,16 +449,16 @@ export class Peer {
 		];
 	}
 
-	/** The status line of an agent here, for the other computer. One asked for again at once is not read again. */
-	private ownStatus(id: string): Promise<string> {
+	/** A file of an agent here that the user offers, for the other computer. One asked for again at once is not read again. */
+	private own(id: string, what: string, read: (a: AgentUp) => Promise<string>): Promise<string> {
 		const now = Date.now();
-		const had = this.statuses.get(id);
+		const had = this.given.get(`${id} ${what}`);
 		if (had && now - had.at < 1000) return had.text;
 		const a: AgentUp | undefined = agentsUp(this.o.registry).find((x) => !x.sys && x.id === id);
-		if (!a || !offers(this.host, id)) return Promise.reject(new Error("permission denied: its status is not offered"));
-		const text = statusOf(a);
+		if (!a || !offers(this.host, id)) return Promise.reject(new Error(`permission denied: its ${what} is not offered`));
+		const text = read(a);
 		text.catch(() => {});
-		this.statuses.set(id, { at: now, text });
+		this.given.set(`${id} ${what}`, { at: now, text });
 		return text;
 	}
 
@@ -460,6 +470,10 @@ export class Peer {
 		const name =
 			event.pubkey === user.pubkey ? USER : agentsUp(registry).find((a) => !a.sys && a.pubkey === event.pubkey)?.id;
 		if (!name) throw new Error("the post's author is no agent of this computer");
+		// The user says which agents of this computer the other one gets to know, not an agent that introduces one.
+		const who = introducedIn(event);
+		if (who?.computer.pubkey === user.pubkey && !offers(this.host, who.agent))
+			throw new Error(`it introduces ${who.agent}, whom the user does not offer to ${this.sys}`);
 		remember(this.writers, event.pubkey, { name, addr: replyTo ?? "" }, WRITERS_MAX);
 		if (replyTo) remember(this.sent, event.id, replyTo, SENT_MAX);
 		// The other end takes a post only from an author on the list, so it gets the new list now.

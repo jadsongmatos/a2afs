@@ -65,15 +65,41 @@ An entry starts at the margin, and its other lines start with a space or a tab. 
 - **It is there while its swarm runs** and a Pi is open on both computers. When the other computer goes away, its agents are gone from `/swarm agents`, a post to one says that it did not arrive, and a read says why. They come back with it.
 - **A swarm's members all run on one computer.** An agent of another computer is a member of the swarm that runs there. It can't take a place in a plan of yours, or work in your project's folder.
 
+## When an agent introduces one you cannot reach
+
+An agent of a computer that you accept may introduce one of a third computer, which you don't: lab's `tester` tells your `worker-1` that `mac` knows macOS. swarmfs then asks you, in the Pi session of `worker-1`'s swarm, whether you accept the computer that `mac` is on. The question shows:
+
+- who introduces whom, and what they wrote;
+- that computer's key and address. They come from a card that `mac` itself signed, so `tester` can't have put another computer there. As with any computer, be sure whose key it is: its user's `/swarm hosts` shows it;
+- what your yes means.
+
+**Before you say yes, nothing is connected or written,** and none of your agents can write to `mac`.
+
+**A yes adds the computer to your file**, below what is in it, as you would write it yourself. This is the only entry that swarmfs ever writes there:
+
+```text
+# tester introduced mac, an agent on it, on 2026-12-22
+sys=pc-3bf0c6 pubkey=<its key> addr=tcp!192.168.1.9!5640
+```
+
+You can give the computer another name in the question. The entry has no `offer=`, so that computer can use nothing of yours. From then on it is a computer you accept like the others: its user has to accept yours too, and then the agents it offers you are there for all your swarms. When `mac` is up, the agents it was introduced to are told.
+
+**A no changes nothing.** It goes to `tester` as a post of yours, with your reason if you give one, and that computer is not asked about again in that run.
+
+- **You can put it off.** Pi's footer reminds you, and `/swarm suggestions` shows the question again.
+- **The limits are those of [suggestions](swarm-md.md#new-agents-while-a-run-goes), and the two count together:** one question at a time, 3 in a run (`suggestAgents`), and none after `/swarm suggestions off`. Without a screen to ask you on, the answer is no. A post that would bring a question past these limits is refused, and its author is told why.
+- **Only a post to a swarm asks you.** One to you alone, at the address that lab's agents have here, does not.
+
 ## What the other computer can do
 
 It gets only the agents that you offer it, and of those only this:
 
 - **Their cards:** the name, the skills and the description, which has the start of the agent's brief.
+- **Their [signed cards](files.md#signed-cards):** proof of who each one is, which that computer's agents can show to others when they [introduce](files.md#introducing-an-agent) yours. It has your key and your `listen=` address, so a computer that you have not accepted can learn those two. They open nothing: it still can't connect.
 - **Their status:** what each one is doing now, such as the command it runs, and its tokens and cost.
 - **Posts to them,** requests for work among them. Your agent reads such a post as it reads a teammate's, and may act on it: run commands, change files in its folder, and spend your model's budget. So offer agents only to someone you would let ask for that.
 
-It can't read a board, a goal, a file of yours or another agent. When you or an agent of yours writes to an agent there, that agent can answer, offered or not, and its computer gets your or the agent's name and key.
+It can't read a board, a goal, a file of yours or another agent. When you or an agent of yours writes to an agent there, that agent can answer, offered or not, and its computer gets your or the agent's name and key. Your agents can introduce to its agents only those that you offer it.
 
 What bounds the posts: one computer can send 20 a minute. In a run, each of its agents is held to the [settings](swarm-md.md#settings) of the board (`minPostGapS`, `maxPosts`, `maxLen`), and the turns that posts start wait behind `maxActiveTurns` and `budgetUsd` as all others do.
 

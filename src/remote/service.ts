@@ -3,7 +3,7 @@
 // another takes over when it ends. The agents of those computers are then in this host's registry,
 // for every session and run here.
 //
-// All of it follows the hosts file (hosts.ts), which only the user writes. Without one nothing here
+// All of it follows the hosts file (hosts.ts), which has only what the user accepts. Without one nothing here
 // happens at all: no timer, no key, no connection. A change to it is followed within two looks, also
 // on the connections that are open: a computer taken out is cut off, and an agent no longer offered
 // is off the list the other end has.

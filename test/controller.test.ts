@@ -27,6 +27,7 @@ import {
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
+import type { Acceptance, ComputerAsk } from "../src/controller/introductions.ts";
 import { mailboxOf, makeHome } from "../src/home.ts";
 import {
 	cleanText,
@@ -38,6 +39,7 @@ import {
 	signerOf,
 	verifyEvent,
 } from "../src/identity.ts";
+import { checkCard } from "../src/introduction.ts";
 import { waiting } from "../src/mail/maildir.ts";
 import { sendTyped } from "../src/mail/typed.ts";
 import { draftText, parseEntry } from "../src/message.ts";
@@ -49,7 +51,7 @@ import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { Registry } from "../src/registry.ts";
 import { dialTls } from "../src/remote/channel.ts";
-import { hostsPath, namesPath } from "../src/remote/hosts.ts";
+import { acceptHost, hostsPath, namesPath } from "../src/remote/hosts.ts";
 import { Remote } from "../src/remote/service.ts";
 import { RunsFeed } from "../src/runs/session.ts";
 import {
@@ -245,6 +247,14 @@ function plan(): SwarmPlan {
 	};
 }
 
+/** The same team, with a second worker. */
+function withWorker2(): SwarmPlan {
+	const p = plan();
+	const workspace = { kind: "worktree" as const, branch: "swarm/worker-2" };
+	p.members.splice(2, 0, { id: "worker-2", role: "worker", workspace, brief: "Test reader.py" });
+	return p;
+}
+
 function controller(
 	cwd: string,
 	policy: Partial<SwarmPolicy> = {},
@@ -295,6 +305,7 @@ async function otherComputer(others = ["other"]) {
 	await until(() => agentsUp(Registry.forAgentDir(env.PI_CODING_AGENT_DIR)).some((a) => a.id === "tester"));
 	return {
 		run,
+		env: lab.env,
 		/** An agent of the tests' computer, as the registry of the other one has it. */
 		has: (id: string) => agentsUp(lab.registry).find((a) => a.id === id),
 		/** A connection on which the other computer may ask what its program does not. */
@@ -1057,7 +1068,7 @@ describe("SwarmController with real Pi children", () => {
 			await until(() => told.length > 0, 10_000, "the answer to the user");
 			expect(told).toMatchObject([{ from: "tester", to: ["user"], text: "bash" }]);
 
-			// Of all the files the run has, the other computer may open three. A folder that is new at the
+			// Of all the files the run has, the other computer may open four. A folder that is new at the
 			// root, which no one thought of there, is not among them: what is not named for it is not there.
 			const own = (c as unknown as { files: { attach(uname: string, aname: string): Node } }).files;
 			const attach = own.attach;
@@ -1075,11 +1086,13 @@ describe("SwarmController with real Pi children", () => {
 			};
 			const [files, wire] = [await Client.dial(c.addr, { uname: "none" }), await lab.wire()];
 			open.push(files, wire);
-			const may = ["agents", "agents/worker-1", "agents/worker-1/status", "board", "board/events", "ndb"];
+			const ofWorker = ["agents/worker-1", "agents/worker-1/signed", "agents/worker-1/status"];
+			const may = ["agents", ...ofWorker, "board", "board/events", "ndb"];
 			// The user wrote there, and so can be answered: that computer has their name, and no more.
-			const named = ["agents/user", "agents/user/status"];
+			const named = ["agents/user", "agents/user/signed", "agents/user/status"];
 			expect((await tree(wire)).sort()).toEqual([...may, ...named].sort());
-			await expect(wire.readText("agents/user/status")).rejects.toThrow("its status is not offered");
+			for (const file of ["status", "signed"])
+				await expect(wire.readText(`agents/user/${file}`)).rejects.toThrow(/its (status|signed card) is not offered/);
 			const rest = (await tree(files)).filter((p) => !may.includes(p));
 			expect(rest).toEqual(
 				expect.arrayContaining(["novel/secret", "goal", "cs", "board/1", "board/log", "agents/worker-1/card"]),
@@ -1091,6 +1104,149 @@ describe("SwarmController with real Pi children", () => {
 			for (const fs of open) fs.close();
 			await c.stop();
 			await lab.close();
+		}
+	}, 120_000);
+
+	it("learns from a member who an agent of another computer is, and writes to it", async () => {
+		const lab = await otherComputer();
+		const c = controller(repo(), {}, [], undefined, undefined, { plan: withWorker2() });
+		const text = "@worker-2, @tester knows macOS";
+		const asks: Call[] = [
+			{ tool: "whois", args: { name: "@tester" } },
+			{ tool: "post_message", args: { text: "@tester which Python is there?" } },
+		];
+		hook = (r) => {
+			if (r.member === "worker-1" && r.turn === 0 && r.step === 0)
+				return { tool: "post_message", args: { text, introduces: "tester" } };
+			const met = r.member === "worker-2" && JSON.stringify(r.messages).includes("(introduces @tester)");
+			return (met ? asks.shift() : undefined) ?? { tool: r.step === 0 ? "read_board" : "swarm_wait" };
+		};
+		const from = stub.requests.length;
+		try {
+			await c.start();
+			const asked = await eventually(() => lab.run.board.entries[0]);
+			// The introduction itself was not for the agent it is about.
+			expect(asked).toMatchObject({ from: "worker-2", to: ["tester"], text: "@tester which Python is there?" });
+			const said = c.board.entries.find((e) => e.introduces)!;
+			expect(said).toMatchObject({ from: "worker-1", to: ["worker-2"], text, introduces: "tester" });
+			const mine = stub.requests.slice(from).filter((r) => r.member === "worker-2");
+			const answer = JSON.stringify(mine.find((r) => JSON.stringify(r.messages).includes('"whois"'))!.messages.at(-1));
+			const day = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" } as const;
+			expect(answer).toContain(
+				`You have not worked with @tester yet. @worker-1 introduced it to you on ${new Date(said.ts).toLocaleDateString("en-GB", day)}`,
+			);
+			// Its list has the keys, and no agent was shown a card or a signature.
+			const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+			const contact = loadContacts("worker-2", env).find((x) => x.name === "tester");
+			const by = publicKeyOf("worker-1", env)!;
+			expect(contact?.pubkey).toBe(publicKeyOf("tester", lab.env));
+			expect(contact?.introduced).toMatchObject({ by: "worker-1", bykey: by });
+			const [, card] = said.nostr!.tags.find((t) => t[0] === "card")!;
+			for (const secret of ["computer=", said.nostr!.sig, (JSON.parse(card!) as { sig: string }).sig])
+				expect(JSON.stringify(stub.requests.slice(from))).not.toContain(secret);
+
+			// The coordinator has no process of its own: this one keeps its contacts, signs its card, and
+			// adds the card of whom it introduces to its posts.
+			await new BoardFiles(c.addr, "verifier", signerOf("verifier", env)).post({
+				to: ["coordinator"],
+				text: "@tester knows macOS",
+				introduces: "tester",
+			});
+			expect(c.whois("tester")).toContain("You have not worked with @tester yet. @verifier introduced it to you on");
+			const told = c.post(await c.withCard({ to: ["verifier"], text: "@tester knows macOS", introduces: "@tester" }));
+			expect(told).toMatchObject({ from: "coordinator", to: ["verifier"], introduces: "tester" });
+			const files = await Client.dial(c.addr, { uname: "none" });
+			const own = await files.readText("agents/coordinator/signed").finally(() => files.close());
+			expect(checkCard(own)).toMatchObject({ agent: "coordinator", pubkey: publicKeyOf("coordinator", env) });
+		} finally {
+			hook = undefined;
+			await c.stop();
+			await lab.close();
+		}
+	}, 120_000);
+
+	it("asks the user before an agent of a computer they have not accepted can be written to", async () => {
+		const lab = await otherComputer();
+		// A third computer, which lab's user accepts and the tests' user does not. Its own user accepts both.
+		const far = newHost();
+		const theirs = new Remote({ env: far.env });
+		const env = { ...process.env, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		const file = hostsPath(env.PI_CODING_AGENT_DIR);
+		const key = (e: NodeJS.ProcessEnv) => publicKeyOf("user", e)!;
+		const asks: ComputerAsk[] = [];
+		let answer: (a: Acceptance) => void = () => {};
+		const c = controller(repo(), {}, [], undefined, undefined, {
+			onIntroduction: (ask) => {
+				asks.push(ask);
+				return new Promise((r) => {
+					answer = r;
+				});
+			},
+		});
+		const does: Call[] = [
+			{ tool: "whois", args: { name: "mac" } },
+			{ tool: "post_message", args: { text: "@mac which macOS is it?" } },
+		];
+		hook = (r) => {
+			const up = r.member === "worker-1" && JSON.stringify(r.messages).includes("mac is up: write to it");
+			return (up ? does.shift() : undefined) ?? { tool: r.step === 0 ? "read_board" : "swarm_wait" };
+		};
+		const from = stub.requests.length;
+		const read = (text: string) =>
+			stub.requests.slice(from).some((r) => r.member === "worker-1" && JSON.stringify(r.messages).includes(text));
+		const beyond = await startRun(far, ["mac"]);
+		try {
+			const user = `sys=home pubkey=${key(env)}\n\toffer=mac\n`;
+			const accepts = `listen=tcp!127.0.0.1!0\n\nsys=lab pubkey=${key(lab.env)}\n\toffer=mac\n\n${user}`;
+			writeFileSync(hostsPath(far.dir), accepts, { mode: 0o600 });
+			await theirs.start();
+			const at = { pubkey: key(far.env), addr: theirs.listening! };
+			acceptHost(hostsPath(lab.env.PI_CODING_AGENT_DIR!), { sys: "far", ...at }, "the tests' own", key(lab.env));
+			// A card leaves out an address on 127.0.0.1, so mac signs one with it here.
+			await beyond.member("mac").signCard(at);
+			await c.start();
+			await until(() => parked(c, "worker-1"), 30_000, "worker-1 parked");
+			const tester = lab.run.member("tester");
+			const introduced = () =>
+				tester
+					.post({ to: ["worker-1"], text: "@worker-1, @mac knows macOS", introduces: "mac" })
+					.catch(() => undefined);
+			await eventually(introduced, "mac on lab");
+
+			/** What Pi's footer has: it is drawn again each time the run says that something changed. */
+			let footer = c.suggestions?.question;
+			c.subscribe(() => {
+				footer = c.suggestions?.question;
+			});
+			const asked = await eventually(() => asks[0]);
+			expect(asked).toMatchObject({ by: "tester", on: "lab", agent: "mac", ...at });
+			await until(() => footer === "accept the computer of mac?", 10_000, "the reminder");
+			const before = readFileSync(file, "utf8");
+			// worker-1 has the post by now. It cannot write to mac, and nothing was said of whose it is.
+			await until(() => read("The user decides, and until then no one here can write to mac"), 30_000, "the note");
+			expect(before).not.toContain(at.pubkey);
+			expect(c.whois("mac")).toContain("No one is called @mac in this run");
+			answer({ accept: true, sys: "far" });
+
+			const got = await eventually(() => beyond.board.entries[0]);
+			expect(got).toMatchObject({ from: "worker-1", to: ["mac"], text: "@mac which macOS is it?" });
+			expect(footer).toBeUndefined();
+			expect(read("You have not worked with @mac yet. @tester introduced it to you on")).toBe(true);
+			expect(readFileSync(file, "utf8").slice(before.length)).toMatch(
+				new RegExp(`^\\n# tester introduced mac.*\\nsys=far pubkey=${at.pubkey} addr=${at.addr}\\n$`),
+			);
+			// Its answer comes back as a local agent's does.
+			await beyond.member("mac").post({ ref: got.seq, text: "macOS 27" });
+			await until(() => read("macOS 27"), 30_000, "worker-1 reads the answer");
+			for (const secret of [at.pubkey, at.addr])
+				expect(JSON.stringify(stub.requests.slice(from)), secret).not.toContain(secret);
+		} finally {
+			hook = undefined;
+			await c.stop();
+			await beyond.end();
+			await theirs.stop();
+			await lab.close();
+			far.remove();
 		}
 	}, 120_000);
 
@@ -1333,8 +1489,10 @@ describe("SwarmController with real Pi children", () => {
 			if (r.member !== "worker-1") return undefined;
 			if (r.step === 0) return { tool: "read_board" };
 			if (r.step === 1) {
-				// The coordinator posts after worker-1 read the board, just before it parks.
+				// The coordinator posts after worker-1 read the board, just before it parks. So does the user.
 				c.post({ text: "@worker-1 late note: use little-endian" });
+				const card = (c as unknown as { signedHere(id: string): string }).signedHere("coordinator");
+				c.board.postSync("user", { to: ["worker-1"], text: "it plans the work", introduces: "coordinator", card });
 				raced = true;
 				return { tool: "swarm_wait" };
 			}
@@ -1350,6 +1508,9 @@ describe("SwarmController with real Pi children", () => {
 			const toolText = JSON.stringify(handed.messages.at(-1));
 			expect(toolText).toContain("not parked");
 			expect(toolText).toContain("late note");
+			// Whom a post introduces is learned here as in read_board.
+			const contacts = loadContacts("worker-1", { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") });
+			expect(contacts.find((x) => x.name === "coordinator")?.introduced).toMatchObject({ by: "user" });
 			// Handled inside the same turn: no second wake, nothing left unread.
 			expect(c.snapshot().members.find((m) => m.id === "worker-1")!.wakes).toBe(1);
 			expect(c.board.unreadFor("worker-1")).toEqual([]);

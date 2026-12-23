@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
+import type { ComputerAsk } from "../src/controller/introductions.ts";
 import { Suggestions } from "../src/controller/suggestions.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
 import { makeHome } from "../src/home.ts";
@@ -152,9 +153,10 @@ function fakeFactory(
 					text: d.text,
 				} as BoardEntry;
 				posts.push(e);
-				log.push(`post ${d.text}`);
+				log.push(`post ${d.text}${"card" in d ? ` with ${d.card}` : ""}`);
 				return e;
 			},
+			withCard: async (d) => ({ ...d, card: `the card of ${d.introduces}` }),
 			// Like the board: posts after `after` (all of them by default), at most `limit`.
 			read: (after = 0, limit?: number) => {
 				const entries = posts.filter((e) => e.seq > after).slice(0, limit);
@@ -552,6 +554,10 @@ describe("extension wiring", () => {
 		expect(f.active()).toEqual(expect.arrayContaining(["post_message", "read_board", "swarm_finish"]));
 		await f.tool("post_message", { text: "@worker-2 sizes in GiB" });
 		expect(f.log).toContain("post @worker-2 sizes in GiB");
+		// One that introduces an agent goes with that agent's signed card, which the model never sees.
+		const posted = await f.tool("post_message", { text: "@tester knows macOS", introduces: "tester" });
+		expect(f.log).toContain("post @tester knows macOS with the card of tester");
+		expect(posted.content[0]?.text).not.toContain("card");
 		await expect(f.swarmPlan()).rejects.toThrow(/already running/);
 		const done = await f.tool("swarm_finish", { summary: "merged" });
 		expect(done.content[0]?.text).toContain("finished (done)");
@@ -1476,6 +1482,40 @@ describe("a new agent for a run that is going", () => {
 			await idle.commands.get("swarm")!.handler(sub, idle.ctx);
 			expect(idle.notes.at(-1)).toContain("No swarm is running, so there is none to add an agent to.");
 		}
+	});
+
+	it("is not the only question: the computer of an agent that was introduced is another, on the same screen", async () => {
+		const { f, swarm, suggestions } = await running();
+		const ask: ComputerAsk = {
+			by: "tester",
+			agent: "mac",
+			pubkey: "a".repeat(64),
+			listens: false,
+			sys: "pc-aaaaaa",
+			wrong: () => undefined,
+			file: "/x/ndb/hosts",
+			text: "@worker-1, @mac knows macOS",
+		};
+		const signal = new AbortController().signal;
+		const onIntroduction = f.seen.opts!.onIntroduction!;
+		f.answer(LATER);
+		expect(await onIntroduction(ask, signal)).toBeUndefined();
+		expect(f.titles[0]).toMatch(/^@tester introduces mac, an agent on a computer that you have not accepted\. Accept/);
+		f.answer((choices) => choices.find((c) => c.startsWith("Accept it")));
+		expect(await onIntroduction(ask, signal)).toEqual({ accept: true, sys: "pc-aaaaaa" });
+		// It does not take the keys of what the user is typing.
+		f.titles.length = 0;
+		f.ctx.ui.getEditorText = () => "just add the tests";
+		expect(await onIntroduction(ask, signal)).toBeUndefined();
+		expect(f.titles).toEqual([]);
+		expect(f.notes.at(-1)).toMatch(/^@tester introduces mac, .* \/swarm suggestions shows it, for you to decide\.$/);
+		// The footer has the one that waits, and /swarm suggestions shows it.
+		const review = vi.fn(async () => {});
+		suggestions.also = { waiting: "accept the computer of mac?", review, refuse: () => {}, end: () => {} };
+		suggestions.set(true);
+		expect(reminder(f)).toBe("accept the computer of mac? /swarm suggestions");
+		await swarm("suggestions");
+		expect(review).toHaveBeenCalledOnce();
 	});
 
 	it("/swarm suggestions off says no to the one that waits and to the next, until on", async () => {

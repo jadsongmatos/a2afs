@@ -15,6 +15,7 @@ import {
 	SwarmController,
 } from "../src/controller/controller.ts";
 import { publicKeyOf } from "../src/identity.ts";
+import { checkCard } from "../src/introduction.ts";
 import { Client } from "../src/ninep/client.ts";
 import { NONE } from "../src/ninep/server.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
@@ -304,7 +305,13 @@ describe("an agent that joins a run", () => {
 			]),
 		);
 		expect(t.c.board.roster).toEqual(["coordinator", "worker-1", "verifier", "docs", "monitor"]);
-		expect((await early.readdir("agents/docs")).map((d) => d.name)).toEqual(["card", "status", "post", "ctl"]);
+		expect((await early.readdir("agents/docs")).map((d) => d.name)).toEqual([
+			"card",
+			"signed",
+			"status",
+			"post",
+			"ctl",
+		]);
 		expect(await early.readText("agents/docs/card")).toMatch(/^agent=docs /);
 		expect(await early.readText("contacts/docs")).toContain(publicKeyOf("docs", t.env));
 		expect(await early.ask("cs", "a2a!docs")).toBe(`${t.c.addr} docs\n`);
@@ -313,6 +320,9 @@ describe("an agent that joins a run", () => {
 
 		await until(() => t.mentions.some((e) => e.from === "verifier"), "the sign-off", 60_000);
 		await until(() => t.c.idle(), "everyone idle");
+		// It has signed its card, which it could not do before it was a member.
+		const signed = { agent: "docs", pubkey: publicKeyOf("docs", t.env) };
+		expect(checkCard(await early.readText("agents/docs/signed"))).toMatchObject(signed);
 		const [brief] = t.c.board.entries.filter((e) => e.kind === "brief" && e.to[0] === "docs");
 		const [joined] = t.posts(/has joined the run/);
 		expect(brief).toMatchObject({ from: "coordinator", text: DOCS.brief, wake: ["docs"] });

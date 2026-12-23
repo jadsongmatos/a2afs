@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import {
 	type AutocompleteItem,
@@ -20,6 +20,7 @@ import {
 import { Type } from "typebox";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
+import type { Acceptance, ComputerAsk } from "./controller/introductions.ts";
 import { shortError } from "./controller/resume.ts";
 import { SilenceWatch } from "./controller/silence.ts";
 import type { Suggestions } from "./controller/suggestions.ts";
@@ -40,7 +41,7 @@ import {
 import { waiting } from "./mail/maildir.ts";
 import { userMail } from "./mail/session.ts";
 import { addressees, reachable, type Sent, sendTyped } from "./mail/typed.ts";
-import { formatEntry, formatPage, postedText, REMEMBER, WHOIS } from "./member.ts";
+import { formatEntry, formatPage, INTRODUCES, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { foldersOf } from "./mount.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
 import { inside, shellPath, toolPath } from "./paths.ts";
@@ -75,6 +76,7 @@ import {
 } from "./types.ts";
 import { BoardView } from "./ui/board.ts";
 import { clip, defaultClock, type RenderKit } from "./ui/format.ts";
+import { askComputer, computerLater } from "./ui/introduce.ts";
 import { plainKit } from "./ui/plain.ts";
 import { planLines, startChoices, toggleWorkspaces } from "./ui/plan.ts";
 import { print } from "./ui/print.ts";
@@ -185,7 +187,10 @@ export interface LiveSwarm extends SwarmSource {
 		text: string;
 		kind?: "message" | "result" | "reject" | "brief";
 		ref?: number;
+		introduces?: string;
 	}): BoardEntry;
+	/** A post with the signed card of the agent that it introduces, if it does, which that agent's own run gives. */
+	withCard?<T extends { introduces?: string }>(draft: T): Promise<T>;
 	/**
 	 * After a coordinator post, or an attempt the board refused (`failed`): a note for the coordinator
 	 * and whether its turn ends (it has posted many times this turn with no reply, has no posts left,
@@ -227,6 +232,7 @@ export type SwarmFactory = (
 		| "onUserPost"
 		| "onNotice"
 		| "onSuggestion"
+		| "onIntroduction"
 		| "coordinatorUsage"
 	>,
 ) => LiveSwarm;
@@ -453,8 +459,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const refresh = () => {
 			const ctx = uiCtx;
 			if (!ctx?.hasUI) return;
-			const asked = running()?.suggestions?.waiting?.member.id;
-			ctx.ui.setStatus(SUGGESTED, asked && ctx.ui.theme.fg("warning", `new agent @${asked}? /swarm suggestions`));
+			const asked = running()?.suggestions?.question;
+			ctx.ui.setStatus(SUGGESTED, asked && ctx.ui.theme.fg("warning", `${asked} /swarm suggestions`));
 			const snap = active();
 			if (!snap || snap.phase === "stopped" || snap.phase === "done") {
 				ctx.ui.setWidget(WIDGET, undefined);
@@ -885,17 +891,28 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			void stall;
 		};
 
+		/** The user's screen, for a question that opens by itself, once nothing covers it. */
+		const screen = async (signal: AbortSignal) => {
+			await uncovered();
+			return signal.aborted ? undefined : uiCtx?.ui;
+		};
+		/** Whether the user is typing. A question does not take those keys either: `later` says where it is. */
+		const typing = (ui: ExtensionUIContext, later: string): boolean => {
+			if (!ui.getEditorText().trim()) return false;
+			ui.notify(later, "info");
+			return true;
+		};
 		/** Ask the user about a new agent for the run. An agent's suggestion opens this by itself. */
 		const onSuggestion = async (ask: AgentAsk, signal: AbortSignal): Promise<Decision | undefined> => {
-			await uncovered();
-			const ui = uiCtx?.ui;
-			if (!ui || signal.aborted) return undefined;
-			// Nor does it take the keys of what the user is typing.
-			if (ask.by && ui.getEditorText().trim()) {
-				ui.notify(askLater(ask), "info");
-				return undefined;
-			}
+			const ui = await screen(signal);
+			if (!ui || (ask.by && typing(ui, askLater(ask)))) return undefined;
 			return askUser(ui, ask, signal);
+		};
+		/** Ask the user about the computer of an agent that was introduced, which they have not accepted. */
+		const onIntroduction = async (ask: ComputerAsk, signal: AbortSignal): Promise<Acceptance | undefined> => {
+			const ui = await screen(signal);
+			if (!ui || typing(ui, computerLater(ask))) return undefined;
+			return askComputer(ui, ask, signal);
 		};
 
 		/** The plan with absolute paths into the repository rewritten as repo-relative ones. */
@@ -930,7 +947,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				onAlert,
 				onUserPost: (e) => onUserPost(e, ctx.cwd),
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
-				...(ctx.hasUI ? { onSuggestion } : {}),
+				...(ctx.hasUI ? { onSuggestion, onIntroduction } : {}),
 				coordinatorUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1),
 			});
 			fixture.clear();
@@ -1087,6 +1104,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					}),
 				),
 				ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
+				introduces: Type.Optional(Type.String({ description: INTRODUCES })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, params) {
@@ -1094,7 +1112,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				let said: string;
 				let failed: string | undefined;
 				try {
-					const entry = swarm.post(params);
+					const entry = swarm.post(params.introduces && swarm.withCard ? await swarm.withCard(params) : params);
 					const note = swarm.noteOn?.(entry.seq);
 					said = note ? `${postedText(entry)}\n\n${note}` : postedText(entry);
 				} catch (err) {
