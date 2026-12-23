@@ -8,22 +8,17 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 ### Onde está o código
 
-- **`pi-swarm`:** tudo o que está pronto. O que está pela metade está em `wip/`, como patches.
-- **`main`:** parou no PR #1 (`543f8a0`).
+- **`main`:** tudo o que está pronto. O que está pela metade está em `wip/`, como patches.
+- **`pi-swarm`:** parou no `ccc2f4e`. O trabalho segue na `main`.
 - **`claude/sharp-ptolemy-a266do`:** a proposta de descoberta inspirada no DNS do Plan 9, `DESCOBERTA.md`, escrita sobre o a2afs antigo.
 
 ### Pronto
-
-Na `main` e na `pi-swarm`:
 
 - A execução servida como arquivos por 9P, o ndb, os cartões e o registro do host ([Fase 1](#fase-1)).
 - Uma chave por agente, cada post assinado, e os contatos com o `whois` ([identidade](#identidade-no-estilo-nostr), [contatos](#assinatura-transparente-e-contatos)).
 - Rascunhos e `inbox` no estilo de Hoare ([monitor](#postar-com-um-monitor-de-hoare)).
 - SOUL.md, memory.md, AGENTS.md e a recusa de um pedido mal especificado ([agentes](#agentes-soulmd-e-memorymd), [hierarquia](#sem-hierarquia-rígida)).
 - A retomada depois de uma queda da API ([quedas](#quedas-da-api-do-modelo)).
-
-Só na `pi-swarm`:
-
 - O arquivo [`post` de cada agente](#o-arquivo-post-de-cada-agente) e o [`/swarm mount`](#o-comando-swarm-mount).
 - [Tarefas e artefatos como arquivos](#tarefas-e-artefatos-como-arquivos) e [dividir e encaminhar tarefas](#dividir-e-encaminhar-tarefas).
 - Agente novo no meio de uma execução ([agentes](#agentes-soulmd-e-memorymd)) e [um agente apresenta outro](#um-agente-apresenta-outro).
@@ -41,22 +36,22 @@ As duas partes pararam no limite de uso, partindo do commit `2d4cffe`.
 
 - Feito: chave revogada não posta nem conecta (`ndb/revoked`); chave nova assinada pela velha (`ndb/keys`), que os contatos, a caixa e os outros computadores seguem; o membro revogado é parado durante a execução; `/swarm revoke` e `/swarm new-key`; `test/keys.test.ts`.
 - Estado: compila e passa no lint. Fora do `controller.test.ts`, 745 passam e 1 falha, porque a lista de renderizadores em `test/extension.test.ts`, linha 405, precisa do `swarm-keys`. No `controller.test.ts`, 90 de 92 passam:
-  - o da pasta montada falha só porque a branch saiu antes de um conserto que já está na `pi-swarm`; com ele, passa;
+  - o da pasta montada falha só porque a branch saiu antes de um conserto que já está na `main`; com ele, passa;
   - o da chave revogada durante a execução falhou uma vez com a máquina ocupada (o membro parado aparecia como `parked`) e passou 4 vezes sozinho. Ver se um evento atrasado sobrescreve a atividade depois da parada (linha 751).
 - Falta: essa correção; usar os dois comandos num Pi de verdade; documentar (`docs/files.md`, `docs/computers.md` e a tabela de comandos do README); resolver os conflitos em `src/home.ts` e `src/index.ts`.
 
 **2. Revisão e conclusão como tarefas** (`wip/revisao.patch`)
 
 - Feito: o cabeçalho `Review`; a revisão como tarefa (`src/board/review.ts`); quem pode pedir e responder (`src/controller/reviews.ts`); a decisão de terminar num lugar só, `stillMissing` (`src/controller/ending.ts`); `test/review.test.ts`.
-- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Fora do `controller.test.ts`, 729 passam. No `controller.test.ts`, 89 de 90 passam: falha só o da pasta montada, pelo mesmo motivo, e o conserto vem com o `git merge pi-swarm`.
+- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Fora do `controller.test.ts`, 729 passam. No `controller.test.ts`, 89 de 90 passam: falha só o da pasta montada, pelo mesmo motivo, e o conserto vem com o `git merge main`.
 - Falta: os testes com o Pi de verdade (um worker revisa depois que o verificador sai; a revisão do próprio autor é recusada; uma falha achada segura o fim até uma nova revisão); documentar (`docs/swarm-md.md` e `docs/files.md`); somar ao `stillMissing` as regras de `endGaps()` da execução sem coordenador; resolver os conflitos em `src/board/files.ts`, `src/board/tasks.ts` e `src/controller/controller.ts`.
 
 Para abrir uma delas (troque `chaves` por `revisao` para a outra):
 
 ```sh
 git checkout -b chaves 2d4cffe
-git show pi-swarm:wip/chaves.patch | git am
-git merge pi-swarm
+git show main:wip/chaves.patch | git am
+git merge main
 ```
 
 Depois de juntar, apague a pasta `wip/`.
@@ -71,7 +66,7 @@ Depois de juntar, apague a pasta `wip/`.
 
 ### Nunca testado
 
-- Com um modelo de verdade, nada do que veio depois de 22 de dezembro: a lista "Só na `pi-swarm`" acima.
+- Com um modelo de verdade, nada do que veio depois de 22 de dezembro, como tarefas como arquivos, outros computadores, caixa postal, agente padrão e execução sem coordenador.
 - Entre duas máquinas de verdade, e no macOS.
 - Que os testes da execução sem coordenador falham quando uma regra do controlador é desfeita. Isso foi conferido só nas regras das tarefas (11 de 11).
 
@@ -86,7 +81,6 @@ Depois de juntar, apague a pasta `wip/`.
 ```sh
 git clone https://github.com/jadsongmatos/a2afs.git swarmfs
 cd swarmfs
-git checkout pi-swarm
 npm ci
 npm run check
 ```
@@ -662,7 +656,7 @@ O usuário decidiu, em 23 de dezembro de 2026:
 - **O que se digita no Pi sem `@` de um agente vai para o geral, e o geral vai só para o agente padrão**, não para todos.
 - **O template de agente padrão vai para a pasta em que o Pi abre.** Toda vez que o Pi abre numa pasta, o swarmfs copia o template para lá. Ver [o agente padrão](#o-agente-padrão-e-o-template).
 - **A 8: fazer a caixa postal.** Ela continua existindo depois que a execução acaba, e é um Maildir, um arquivo por mensagem, em vez de um mbox.
-- **Sem PR da `pi-swarm` para a `main`.** O trabalho fica na `pi-swarm`.
+- **Sem PR da `pi-swarm` para a `main`.** Depois ele decidiu que o trabalho passa para a `main`, sem commits novos na `pi-swarm`.
 
 O usuário ainda decide:
 
