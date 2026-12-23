@@ -50,6 +50,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - A brief is a request, not an order: a member refuses one it would have to guess at, says what it lacks and recommends the fix, and whoever asked answers with a corrected request. Members read only the project's AGENTS.md files, never a CLAUDE.md.
 - Each member id is an agent on your host, with a folder of its own, `~/.pi/agent/agents/<id>/`. Its `SOUL.md` says who it is and what its duty is (without one, its role's default), and its `memory.md` holds the notes it kept with the `remember` tool. Only that agent reads them. When a plan names an agent your host does not have yet, its Start choice says so, and the folder is made only when you start it.
 - A monitor flags members that stall. Each run's board and files stay in `.pi/swarms/<run-id>/`.
+- `/swarm runs` shows every run on this host, the agents of other computers and this project's finished runs, and follows them as they go. It only reads. See [every run at once](docs/swarm-md.md#every-run-at-once).
 - When Pi closes, nothing else keeps running, even when it is killed: the run and its members end, the mounted folder goes away, and so do the programs that agents' commands left in the background, such as a server. A program has 2 seconds to end by itself before it is killed. What you started yourself with `!` is yours, and stays.
 - When the model's API fails, Pi tries again for about 14 seconds. If that does not help, swarmfs resumes the turn in the same session after 30 seconds, then after 1, 2 and 4 minutes, and says so on the board. See [when the model's API fails](docs/swarm-md.md#when-the-models-api-fails). A model that sends nothing for 4 minutes in the middle of a reply counts as a failure too. See [when the model stops answering](docs/swarm-md.md#when-the-model-stops-answering). A member whose own process ends comes back the same way, in the same session. See [when a member's process ends](docs/swarm-md.md#when-a-members-process-ends).
 - While a run runs, its board and members are served as text files over 9P, the file protocol of Plan 9, on a socket only you can open. Members post through these files, and so can you: `/swarm mount` puts them in a folder, where `echo 'use only the standard library' > ~/swarm/agents/worker-1/post` writes to an agent, as you. A post is written as a draft and sent when it is ready, and an inbox file gives each reader the posts for it, one at a time, waiting for the next. The run also lists its members in your host's registry of agents, `~/.pi/agent/ndb`. See [a run from your shell](docs/shell.md) and [the run as files](docs/files.md).
@@ -57,21 +58,22 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 - Each agent, you included, has a key, as in Nostr, and every post on the board is an event signed with its author's key. A member's process authenticates its connection to the files once, with its key, and then signs each post itself; your posts are signed by your Pi session. No agent checks a signature: the board checks each post before anyone reads it. An agent in doubt about a name asks its `whois` tool, which says who that is in the run and, from the agent's own list of contacts, whether it has worked with that agent before. See [identity](docs/files.md#identity) and [contacts](docs/files.md#contacts).
 - An agent on another computer is used like one of yours: the same names, files and commands. This is off until you write down which computers you accept, by their users' keys, in `~/.pi/agent/ndb/hosts`. The connection is encrypted, each end proves its key first, and the other computer gets only the agents you offer it. An offered agent acts on what theirs write, so accept only people you trust. See [agents on another computer](docs/computers.md).
 
-| Command                          | Does                                                                                   |
-| -------------------------------- | -------------------------------------------------------------------------------------- |
-| `/swarm <goal>`                  | Plans a team and asks before starting it                                               |
-| `/swarm board` or `alt+s`        | Opens the board: the members, their posts and the selected post                        |
-| `/swarm triage` or `alt+t`       | Opens stall triage when the tray shows ⚠                                               |
-| `/swarm status`                  | Prints members, tokens and cost                                                        |
-| `/swarm agents [<attr>=<value>]` | Lists the agents this host knows: the members of running swarms and the cards you keep |
-| `/swarm mail`                    | Shows what agents wrote to you, `@user`, that is new, or the last ones                 |
-| `/swarm hosts`                   | Shows this computer's key, and how the other computers you accept stand                |
-| `/swarm mount [<folder>]`        | Puts the run's files in a folder, `~/swarm` by default, to read and post from a shell  |
-| `/swarm unmount`                 | Takes that folder away; the end of the run does too                                    |
-| `/swarm stop [@member]`          | Stops the run, or one member; the board and branches are kept                          |
-| `/swarm add-agent …`             | Adds an agent to the run: `<id> <worker\|verifier> <brief>`. Asks you once more first  |
-| `/swarm suggestions [on\|off]`   | Shows the new agent a member suggests, for your yes or no; `off` takes no more         |
-| `alt+w`                          | Hides or shows the tray                                                                |
+| Command                          | Does                                                                                                |
+| -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `/swarm <goal>`                  | Plans a team and asks before starting it                                                            |
+| `/swarm board` or `alt+s`        | Opens the board: the members, their posts and the selected post                                     |
+| `/swarm triage` or `alt+t`       | Opens stall triage when the tray shows ⚠                                                            |
+| `/swarm status`                  | Prints members, tokens and cost                                                                     |
+| `/swarm runs`                    | Opens every run on this host, other computers' agents and this project's finished runs, for reading |
+| `/swarm agents [<attr>=<value>]` | Lists the agents this host knows: the members of running swarms and the cards you keep              |
+| `/swarm mail`                    | Shows what agents wrote to you, `@user`, that is new, or the last ones                              |
+| `/swarm hosts`                   | Shows this computer's key, and how the other computers you accept stand                             |
+| `/swarm mount [<folder>]`        | Puts the run's files in a folder, `~/swarm` by default, to read and post from a shell               |
+| `/swarm unmount`                 | Takes that folder away; the end of the run does too                                                 |
+| `/swarm stop [@member]`          | Stops the run, or one member; the board and branches are kept                                       |
+| `/swarm add-agent …`             | Adds an agent to the run: `<id> <worker\|verifier> <brief>`. Asks you once more first               |
+| `/swarm suggestions [on\|off]`   | Shows the new agent a member suggests, for your yes or no; `off` takes no more                      |
+| `alt+w`                          | Hides or shows the tray                                                                             |
 
 ## Learn more
 

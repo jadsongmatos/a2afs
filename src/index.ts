@@ -38,7 +38,7 @@ import {
 	usersFiles,
 } from "./home.ts";
 import { waiting } from "./mail/maildir.ts";
-import { print, userMail } from "./mail/session.ts";
+import { userMail } from "./mail/session.ts";
 import { addressees, reachable, type Sent, sendTyped } from "./mail/typed.ts";
 import { formatEntry, formatPage, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { foldersOf } from "./mount.ts";
@@ -57,6 +57,7 @@ import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { otherComputers } from "./remote/session.ts";
+import { allRuns } from "./runs/session.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
 import { type AgentAsk, type Decision, SUGGEST, SUGGEST_PARAMETERS, suggestedText } from "./suggestion.ts";
 import {
@@ -76,6 +77,7 @@ import { BoardView } from "./ui/board.ts";
 import { clip, defaultClock, type RenderKit } from "./ui/format.ts";
 import { plainKit } from "./ui/plain.ts";
 import { planLines, startChoices, toggleWorkspaces } from "./ui/plan.ts";
+import { print } from "./ui/print.ts";
 import { ADD_USAGE, addArgs, askLater, askUser, suggestionsText } from "./ui/suggest.ts";
 import { statusText, trayLines } from "./ui/tray.ts";
 import { TriageView } from "./ui/triage.ts";
@@ -91,6 +93,7 @@ const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep"
 export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
 	{ name: "status", description: "Show members, tokens and cost" },
+	{ name: "runs", description: "Read every run on this host, the agents of other computers and the finished runs" },
 	{ name: "agents", description: "List the agents this host knows: /swarm agents [<attr>=<value>]" },
 	{ name: "mail", description: "Show what agents wrote to you, also in runs that are over" },
 	{ name: "hosts", description: "Show this computer's key, and the other computers whose agents it may use" },
@@ -626,6 +629,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			mail.stop();
 			silence.settled(false);
 			const left = event.reason === "quit" ? programs.end() : undefined;
+			await runs.close();
 			if (running()) await live?.stop();
 			await computers.stop();
 			await left;
@@ -762,6 +766,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					plan,
 					plan.members.filter((m) => m.role !== "monitor" && !hasHome(m.id)).map((m) => m.id),
 				);
+				await uncovered();
 				const choice = await ctx.ui.select(`Start swarm ${plan.id}?`, choices, { blockedKind: "permission" });
 				if (choice === choices[0]) return { plan, cardId };
 				if (choice === choices[1]) {
@@ -867,16 +872,22 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		};
 		// The agents of the other computers that the user accepts (remote/).
 		const computers = otherComputers(pi, onUserPost);
+		// Every run that the user can read, this Pi's own among them (runs/).
+		const runs = allRuns(pi, kitFor);
+		/** The board and the runs cover the screen: a question behind them would take its keys unseen. */
+		const uncovered = async () => {
+			while (board || runs.open) await (board ?? runs.left());
+		};
 		const onAlert = (stall: StallReport, entry: BoardEntry) => {
 			onUserPost(entry);
-			if (policy.stallTriage === "auto-open" && uiCtx?.hasUI) void openTriage(uiCtx);
+			if (policy.stallTriage === "auto-open")
+				void uncovered().then(() => (uiCtx?.hasUI ? openTriage(uiCtx) : undefined));
 			void stall;
 		};
 
 		/** Ask the user about a new agent for the run. An agent's suggestion opens this by itself. */
 		const onSuggestion = async (ask: AgentAsk, signal: AbortSignal): Promise<Decision | undefined> => {
-			// The board covers the screen: a question behind it would take its keys unseen.
-			while (board) await board;
+			await uncovered();
 			const ui = uiCtx?.ui;
 			if (!ui || signal.aborted) return undefined;
 			// Nor does it take the keys of what the user is typing.
@@ -1680,7 +1691,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · agents · mail · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · runs · agents · mail · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1704,7 +1715,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					case "":
 						if (active()) return showStatus(ctx);
 						ctx.ui.notify(
-							"Usage: /swarm <goal> · board · status · agents · mail · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
+							"Usage: /swarm <goal> · board · status · runs · agents · mail · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
 							"info",
 						);
 						return;
@@ -1718,6 +1729,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return rest ? plan(args.trim(), ctx) : mail.show(ctx);
 					case "hosts":
 						return rest ? plan(args.trim(), ctx) : computers.show(ctx);
+					case "runs":
+						return rest ? plan(args.trim(), ctx) : runs.show(ctx);
 					case "mount": {
 						// The folder as typed: its spaces are its own. Several words that are no path are a goal.
 						const where = args.trim().slice(sub.length).trim();

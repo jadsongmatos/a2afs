@@ -148,3 +148,24 @@ the tests need Python 3.12
 An agent that is up in some run gets it on that run's board at once. When a message reaches nobody, the command says why on standard error and ends with 1.
 
 Give the text on standard input, as above. As an argument, `pi -p '@worker-1 …'` does not work, because Pi takes an argument that begins with `@` for a file's name. With a space first, `pi -p ' @worker-1 …'`, it does.
+
+## Every run on this host
+
+All of the above is about one run. This prints every run that is up on this computer, in any Pi and any project, then the agents of other computers, and then the finished runs of the project you are in:
+
+```sh
+pi -p "/swarm runs"
+```
+
+It prints the list once and ends. Inside Pi, `/swarm runs` opens it as [a screen that follows the runs](swarm-md.md#every-run-at-once).
+
+A script that needs only some of it can ask the files. Every run has a `coordinator`, so the host's registry has the address of each run under that name:
+
+```sh
+ndbquery -f ~/.pi/agent/ndb/agents agent coordinator | sed 's/.* addr=\([^ ]*\) .*/\1/' | while read -r addr; do
+	timeout 5 9p -a "$addr" read goal
+	timeout 5 9p -a "$addr" read tasks/ndb
+done
+```
+
+`timeout` is for a run that does not answer: the loop goes on to the next one.

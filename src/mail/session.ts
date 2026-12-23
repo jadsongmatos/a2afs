@@ -4,13 +4,14 @@
 // shows them. One that was shown here is no longer new once the user types something after it.
 //
 // It also draws what the user typed to an agent (typed.ts), which is in no model's context.
-import { type FSWatcher, mkdirSync, watch, writeSync } from "node:fs";
+import { type FSWatcher, mkdirSync, watch } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { mailboxOf } from "../home.ts";
 import { shownText } from "../message.ts";
 import { type BoardEntry, USER } from "../types.ts";
+import { print } from "../ui/print.ts";
 import { deliver, had, type Mail, take, waiting } from "./maildir.ts";
 
 const STATUS = "swarm-mail";
@@ -20,21 +21,6 @@ const TYPED = "swarm-typed";
 const LAST = 10;
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
-
-/**
- * Print an answer of the extension's own in Pi's print mode, where process.stdout goes to standard error:
- * only what the model says goes out there, and here no model runs.
- */
-export async function print(text: string): Promise<void> {
-	const bytes = Buffer.from(text);
-	for (let at = 0; at < bytes.length; )
-		try {
-			at += writeSync(1, bytes, at);
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "EAGAIN") throw err;
-			await new Promise((r) => setTimeout(r, 10));
-		}
-}
 
 /** A message as the user reads it. */
 function messageText({ message: m, bad, file }: Mail): string {

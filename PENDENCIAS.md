@@ -496,7 +496,7 @@ Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas 
 - **Fase 2, caixa postal local:** feita. Cada post é gravado antes de avisar os outros, há o `inbox` e os rascunhos, e cada agente tem uma [caixa postal](#caixa-postal) que continua existindo depois da execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
 - **Fase 3, outras máquinas e A2A:** quase toda. Agentes de computadores diferentes trocam posts e tarefas, com conexões cifradas e autenticadas, e as tarefas são arquivos. Falta falar A2A por HTTP com agentes que não são o Pi (item 10).
 - **Fase 4, delegação entre agentes:** em parte. Qualquer membro pede e recusa. Não há aceite, prazo por tarefa nem subtarefas.
-- **Fase 5, recuperação e confiança:** em parte. Há assinaturas, retomada depois de uma falha da API, o vigia do modelo que para de responder e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
+- **Fase 5, recuperação e confiança:** em parte. Há um [painel de todas as execuções](#painel-de-todas-as-execuções), assinaturas, retomada depois de uma falha da API, o vigia do modelo que para de responder e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 
 O que falta, em ordem:
 
@@ -506,7 +506,7 @@ O que falta, em ordem:
 4. Um agente apresenta outro, com o cartão assinado e a confirmação do usuário (média).
 5. Revogar e trocar chaves (pequena).
 6. Revisão e conclusão como tarefas (grande; depende da 2).
-7. Um painel de várias execuções, só para ler (média).
+7. ~~Um painel de várias execuções, só para ler~~: feito em 23 de dezembro de 2026.
 8. ~~Caixa postal fora de uma execução, na mesma máquina~~: feita em 23 de dezembro de 2026.
 9. Entrega a uma máquina fora do ar, com fila e devolução, como o correio do Plan 9 (grande; depende da 8).
 10. A2A por HTTP, com agentes que não são o Pi (grande).
@@ -558,6 +558,21 @@ Feito em 23 de dezembro de 2026 (`src/mail/typed.ts`). Pedido: "Todos os prompts
 - **Um texto não se passa por outro autor.** Uma linha que imita a primeira linha de um post, como `#13 @user [message]`, aparece para os agentes e para o usuário com `> ` na frente, como o mbox fazia com as linhas `From `.
 
 Testes: `test/typed.test.ts`, `test/extension.test.ts`, e `test/typing.test.ts`, com o Pi de verdade durante uma execução.
+
+### Painel de todas as execuções
+
+Feito em 23 de dezembro de 2026 por um subagente e revisado na sessão principal (`src/runs/`, `src/ui/runs.ts`). O `/swarm runs` mostra, só para ler, as execuções no ar neste computador, os agentes dos outros computadores e as execuções terminadas do projeto, e abre uma de perto. Tudo vem dos arquivos, pelo 9P.
+
+Escolhas que dá para mudar:
+
+- Uma pergunta que chega com o painel aberto espera o usuário sair dele. O painel avisa que ela está esperando.
+- Das execuções terminadas, mostra as 50 mais novas deste projeto.
+- É só um comando, sem tecla de atalho.
+
+Falta:
+
+- Guardar as tarefas de uma execução terminada: hoje nenhum arquivo as guarda.
+- Dizer em que projeto está a execução de outro Pi.
 
 ### Fechar o Pi
 

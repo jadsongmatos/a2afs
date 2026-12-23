@@ -397,7 +397,16 @@ describe("extension wiring", () => {
 		expect([...f.commands.keys()]).toEqual(["swarm"]);
 		expect([...f.shortcuts.keys()].sort()).toEqual(["alt+s", "alt+t", "alt+w"]);
 		expect(f.renderers).toEqual(
-			new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents", "swarm-hosts", "swarm-mail", "swarm-typed"]),
+			new Set([
+				"swarm-plan",
+				"swarm-open",
+				"swarm-status",
+				"swarm-agents",
+				"swarm-hosts",
+				"swarm-runs",
+				"swarm-mail",
+				"swarm-typed",
+			]),
 		);
 		expect([...f.tools.keys()].sort()).toEqual([
 			"post_message",
@@ -434,7 +443,7 @@ describe("extension wiring", () => {
 			return { editor, submitted, type };
 		};
 
-		it.each(["board", "status", "agents", "triage", "stop", "suggestions", "demo"])(
+		it.each(["board", "status", "runs", "agents", "triage", "stop", "suggestions", "demo"])(
 			"a fully typed /swarm %s runs on the first Enter",
 			async (sub) => {
 				const { submitted, type } = editorFor();
@@ -1515,6 +1524,65 @@ describe("a new agent for a run that is going", () => {
 		expect(none.f.notes.at(-1)).toContain("the setting suggestAgents is 0");
 		await none.swarm("add-agent docs worker Write README.md");
 		expect(none.f.log).toContain("join docs: Write README.md");
+	});
+});
+
+describe("/swarm runs", () => {
+	it("opens over the session, no question comes up behind it, and it closes with the session", async () => {
+		const f = fakePi();
+		mkdirSync(join(f.ctx.cwd, ".pi"));
+		writeFileSync(join(f.ctx.cwd, ".pi", "swarm.json"), JSON.stringify({ stallTriage: "auto-open" }));
+		f.handlers.get("session_start")!({}, f.ctx);
+		const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
+		interface Screen {
+			render(width: number): string[];
+			handleInput(data: string): void;
+		}
+		let screen: Screen | undefined;
+		const tui = { requestRender: () => {}, terminal: { rows: 24 } };
+		f.ctx.ui.custom = ((factory: (...args: unknown[]) => Screen) =>
+			new Promise((done) => {
+				screen = factory(tui, renderTheme, {}, done);
+			})) as never;
+		const title = () => screen!.render(80)[0]!;
+		const waits = () => until(() => title().includes("a question waits for you: esc"));
+
+		// The model's plan comes while the user reads: Enter opens a run here, and starts nothing there.
+		let reading = swarm("runs");
+		expect(title()).toMatch(/^ Swarm runs · none up · none finished +read only $/);
+		const planned = f.swarmPlan();
+		await waits();
+		screen!.handleInput("\r");
+		expect(f.titles).toEqual([]);
+		screen!.handleInput("\x1b");
+		await Promise.all([reading, planned]);
+		expect(f.titles).toEqual(["Start swarm gguf-peek?"]);
+
+		// An agent's suggestion, and triage, which this setting opens on a stall.
+		reading = swarm("runs");
+		f.answer((choices) => choices.find((c) => c.startsWith("Decide later")));
+		f.seen.suggestions!.suggest("worker-1", {
+			id: "docs",
+			role: "worker",
+			why: "nobody does",
+			brief: "Write README.md",
+		});
+		f.seen.opts!.onAlert!({} as never, { seq: 9, ts: 0, from: "monitor", to: [], kind: "alert", text: "stalled" });
+		await waits();
+		expect([f.titles.length, f.notes.some((n) => n.startsWith("No stall right now"))]).toEqual([1, false]);
+		screen!.handleInput("\x1b");
+		await reading;
+		await until(() => f.titles.length === 2 && f.notes.some((n) => n.startsWith("No stall right now")));
+
+		reading = swarm("runs");
+		await (f.handlers.get("session_shutdown")!({}, f.ctx) as unknown as Promise<void>);
+		await reading;
+	});
+
+	it("takes a goal that starts with the word for a goal", async () => {
+		const f = fakePi();
+		await f.commands.get("swarm")!.handler("runs of a marathon as a table", f.ctx);
+		expect(f.userMessages.at(-1)).toContain("runs of a marathon as a table");
 	});
 });
 
