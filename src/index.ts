@@ -50,6 +50,7 @@ import {
 	type SessionModel,
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
+import { Programs, runsCommands } from "./programs.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { otherComputers } from "./remote/session.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
@@ -498,7 +499,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// their whole batch sequential: the calls after the one that ended the turn are refused at once.
 		// While a swarm runs, a bash command that sleeps is a wait for members' posts: it is refused, and
 		// counts toward the turn's waits.
+		const programs = new Programs();
 		pi.on("tool_call", (event, ctx) => {
+			if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 			if (turnEnd) return { block: true, reason: `${TURN_OVER} ${turnEnd}`, terminate: true };
 			const command = event.toolName === "bash" ? (event.input as { command?: unknown }).command : undefined;
 			// While a swarm runs, the coordinator does not read the members' own files (home.ts). At any
@@ -582,12 +585,16 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
 			void computers.start(ctx);
 		});
-		pi.on("session_shutdown", async () => {
+		// When Pi closes, nothing else keeps running: neither the swarm, nor what this session's own agent
+		// left in the background (programs.ts).
+		pi.on("session_shutdown", async (event) => {
 			trayTui = undefined;
 			uiCtx = undefined;
 			silence.settled(false);
+			const left = event.reason === "quit" ? programs.end() : undefined;
 			if (running()) await live?.stop();
 			await computers.stop();
+			await left;
 		});
 
 		// The coordinator's own turns count toward the swarm's turn limit, and its cost toward the budget.

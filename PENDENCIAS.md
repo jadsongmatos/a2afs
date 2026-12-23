@@ -514,13 +514,25 @@ O que falta, em ordem:
 
 O usuário decidiu, em 23 de dezembro de 2026:
 
-- **A 11, no lugar da 3:** permitir uma execução sem o coordenador. Passa a valer no lugar do "centralizado em coordenador" de 18 de dezembro. A 11 precisa de uma parte da 3, que é guardar em disco o estado dos membros e a posição de leitura de cada um.
+- **A 11, no lugar da 3:** permitir uma execução sem o coordenador. Passa a valer no lugar do "centralizado em coordenador" de 18 de dezembro.
+- **Quando o Pi fecha, nada mais continua rodando.** Então a 11 não tem um processo separado: o quadro e os agentes continuam dentro do Pi do usuário, e não é preciso guardar em disco o estado dos membros, que era a parte da 3. Ver [Fechar o Pi](#fechar-o-pi).
+- **O que se digita no Pi sem `@` de um agente vai para o geral, e o geral vai só para o agente padrão**, não para todos.
 - **O template de agente padrão vai para a pasta em que o Pi abre.** Toda vez que o Pi abre numa pasta, o swarmfs copia o template para lá.
-- **O que se digita no Pi sem `@` de um agente vai para o geral.**
+- **A 8: fazer a caixa postal.** Ela continua existindo depois que a execução acaba, e é um Maildir, um arquivo por mensagem, em vez de um mbox.
 - **Sem PR da `pi-swarm` para a `main`.** O trabalho fica na `pi-swarm`.
 
 O usuário ainda decide:
 
-- **O geral e o template:** quem responde no geral, e que arquivos o template tem.
-- **A 8 e a 9.** Recomendação: fazer a 8, e a 9 só quando houver duas máquinas em uso.
+- **A 9.** Recomendação: só quando houver duas máquinas em uso.
 - **A 10.** Recomendação: esperar até haver um agente que não seja o Pi.
+
+### Fechar o Pi
+
+Medido em 23 de dezembro de 2026, com o Pi de verdade, fechado de quatro jeitos no meio de uma execução: SIGTERM, SIGHUP, SIGKILL e fim da entrada.
+
+- **Já paravam:** os processos dos membros, o comando que cada um rodava, a pasta montada e o vigia dela.
+- **Não paravam:** os programas que um agente deixava em segundo plano (`&`, `nohup`, `setsid`). O Pi esquece um comando assim que ele retorna.
+- **Agora nada continua** (`src/programs.ts`). O Pi põe o `PI_SESSION_ID` no ambiente de cada comando de um agente, e todo programa que o comando inicia herda essa marca. Um vigia em bash por agente, a partir do primeiro comando dele, espera o fim da entrada, que é o Pi daquele agente. Aí pede a cada programa marcado, e aos que ele iniciou, que termine, e mata depois de 2 s o que não terminou.
+- **O que fica:** o que o usuário iniciou com `!`, que não tem a marca, e o que outro programa já aberto iniciou a pedido de um comando, como um contêiner do Docker.
+- **Consequência:** no Linux, um aplicativo que um agente abriu, como o navegador com `xdg-open`, também fecha, se não estava aberto antes.
+- **Falta testar no macOS.** Lá as marcas vêm do `ps -E`, que não mostra o ambiente dos programas do próprio sistema.

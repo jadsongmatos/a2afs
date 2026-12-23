@@ -289,7 +289,7 @@ function fakePi() {
 	const ctx = {
 		hasUI: true,
 		cwd,
-		sessionManager: { getEntries: () => session },
+		sessionManager: { getEntries: () => session, getSessionId: () => "a-session" },
 		model: {
 			id: "Qwen/Qwen3.8-27B:wafer",
 			provider: "huggingface",
