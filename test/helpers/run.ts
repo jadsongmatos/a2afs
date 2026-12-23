@@ -11,6 +11,7 @@ import { LocalBoard } from "../../src/board/store.ts";
 import { memberCard } from "../../src/card.ts";
 import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
+import { mailboxes } from "../../src/mail/maildir.ts";
 import { Client } from "../../src/ninep/client.ts";
 import { NONE, Server } from "../../src/ninep/server.ts";
 import type { BoardRules } from "../../src/policy.ts";
@@ -64,6 +65,7 @@ export async function startRun(
 		keyOf: (id) => keys.get(id),
 		user: () => signers.get("user"),
 		mayPost,
+		mail: mailboxes(folder, env),
 	});
 	board.outside = outside;
 	board.keys = { pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id), signer: (id) => signers.get(id) };
@@ -93,7 +95,9 @@ export async function startRun(
 		if (req.op === "read") return { page: board.readSync(req.since ?? 0, who, req.limit) };
 		if (req.op !== "post") throw new Error("only posts and reads here");
 		if (who !== "user") board.checkRules(who, req.draft.text ?? "");
-		return { entry: board.postSync(who, req.draft) };
+		const entry = board.postSync(who, req.draft);
+		const note = outside.note(entry.seq);
+		return note ? { entry, note } : { entry };
 	};
 	const files = swarmFiles({
 		board,

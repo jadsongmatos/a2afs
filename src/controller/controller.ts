@@ -21,6 +21,7 @@ import { memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
+import { mailboxes } from "../mail/maildir.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
@@ -645,6 +646,7 @@ export class SwarmController implements SwarmSource {
 				keyOf: (id) => this.pubkeys.get(id),
 				user: () => this.board.keys?.signer("user"),
 				mayPost: (author) => this.mayPost(author),
+				mail: mailboxes(opts.cwd, this.env),
 			});
 		this.board.outside = this.outside;
 		this.files = swarmFiles({
@@ -1633,7 +1635,7 @@ export class SwarmController implements SwarmSource {
 				cov.tested =
 					ran !== undefined && [...cov.team].every(([rel, fp]) => ran.before[rel] === fp && ran.after[rel] === fp);
 			}
-			const note = await this.signOffNote(entry);
+			const note = [await this.signOffNote(entry), this.noteOn(entry.seq)].filter(Boolean).join("\n\n");
 			return note ? { entry, note } : { entry };
 		}
 		if (req.op === "read") {
@@ -1662,7 +1664,14 @@ export class SwarmController implements SwarmSource {
 	private userRequest(req: BoardRequest): BoardReply {
 		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
 		this.mayPost("user");
-		return { entry: this.board.postSync("user", req.draft) };
+		const entry = this.board.postSync("user", req.draft);
+		const note = this.noteOn(entry.seq);
+		return note ? { entry, note } : { entry };
+	}
+
+	/** What the author of a post is to know about it: that it waits in the mailbox of an agent that is not up. */
+	noteOn(seq: number): string | undefined {
+		return this.outside?.note(seq);
 	}
 
 	private onPost(e: BoardEntry): void {

@@ -81,6 +81,14 @@ describe("LocalBoard", () => {
 		expect(board.unreadFor("coordinator")).toEqual([1, 3]);
 	});
 
+	it("sends a toOnly post to those in `to` alone: an @name in its text is only a name", () => {
+		const board = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["channel"] });
+		const text = "@worker-1 ask @verifier, or @worker-2";
+		const typed = board.postSync("user", { to: ["worker-1"], text, toOnly: true });
+		expect([typed.to, typed.wake]).toEqual([["worker-1"], undefined]);
+		expect(["worker-1", "verifier", "worker-2"].map((id) => board.unreadFor(id))).toEqual([[1], [], []]);
+	});
+
 	it("wakes exactly those a post of the run's own says, whoever its text mentions", () => {
 		const board = new LocalBoard(tmp(), [...ROSTER], () => 0, { wake: ["channel"] });
 		const brief = board.postSync("coordinator", {

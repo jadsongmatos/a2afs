@@ -10,7 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	defaultSoul,
@@ -19,6 +19,7 @@ import {
 	loadMemory,
 	loadSoul,
 	MEMORY_MAX,
+	mailboxOf,
 	makeHome,
 	memorySection,
 	NOTE_MAX,
@@ -187,6 +188,28 @@ describe("other agents' files", () => {
 		// Without piSessions (the coordinator), Pi's sessions are not refused: its own session is there.
 		expect(othersFiles("coordinator", { env })(join(pi, "s.jsonl"))).toBeUndefined();
 		expect(othersFiles("coordinator", { env })(join(agents, "ana", "SOUL.md"))).toContain("is @ana's own");
+	});
+
+	it("are the mailboxes of others: an agent reads its own, and the coordinator the user's", () => {
+		const { env } = host();
+		for (const id of ["ana", "bruno", "coordinator"]) makeHome(id, env);
+		const letter = (id: string) => join(mailboxOf(id, env), "new", "1766454600.M1P1Q1R0.host");
+		mkdirSync(join(mailboxOf("bruno", env), "new"), { recursive: true });
+		writeFileSync(letter("bruno"), "From: user\n\nfor Bruno\n");
+		const ana = othersFiles("ana", { env });
+		expect(ana(letter("ana"))).toBeUndefined();
+		for (const path of [letter("bruno"), mailboxOf("bruno", env), dirname(mailboxOf("bruno", env)), letter("user")])
+			expect(ana(path)).toBe(
+				`${path} is not your mailbox, which is ${mailboxOf("ana", env)}: only its owner reads it. To write to an agent, post to it.`,
+			);
+		// A link from elsewhere is no way in.
+		const link = join(dirname(env.PI_CODING_AGENT_DIR), "link");
+		symlinkSync(mailboxOf("bruno", env), link);
+		expect(ana(join(link, "new"))).toContain("is not your mailbox");
+		// The coordinator is the user's own session, where what is written to the user is shown.
+		const coordinator = othersFiles("coordinator", { env });
+		expect(coordinator(letter("user"))).toBeUndefined();
+		expect(coordinator(letter("bruno"))).toContain(`is not your mailbox, which is ${mailboxOf("user", env)}`);
 	});
 
 	it("are the agent's own key too, and the user's socket for the shell", () => {

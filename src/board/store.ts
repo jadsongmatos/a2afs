@@ -29,6 +29,8 @@ export interface BoardDraft {
 	signed?: Signed;
 	/** Wakes only those it is for: the board's wake rules (threads, channel) add no one. */
 	mentionsOnly?: boolean;
+	/** It is for those in `to` and no one else: an @name in its text is only a name. */
+	toOnly?: boolean;
 	/** For the run's own posts: wakes exactly these, whoever its text mentions and whatever the wake rules. */
 	wake?: MemberId[];
 }
@@ -54,6 +56,8 @@ export interface OutsideNames {
 	names(): string[];
 	/** The public key of one, or undefined when there is no agent by that name. */
 	keyOf(id: string): string | undefined;
+	/** Whether it is an agent of this host that is not up. What is posted to it goes to its mailbox. */
+	away(id: string): boolean;
 }
 
 export interface BoardPage {
@@ -231,6 +235,11 @@ export class LocalBoard implements BoardBackend {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
 		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
+		const away = draft.kind === "brief" ? to.find((t) => !this.roster.includes(t) && this.outside?.away(t)) : undefined;
+		if (away)
+			throw new Error(
+				`Post not sent: @${away} is not up now, and a brief asks for work in this run. Suggest it for the run, or post it a message, which it has in its mailbox when it next joins one.`,
+			);
 		const named = [...new Set(to)];
 		const asked = draft.ref ? this.entries.find((e) => e.seq === draft.ref) : undefined;
 		if (draft.kind === "reject") {
@@ -274,9 +283,10 @@ export class LocalBoard implements BoardBackend {
 			text,
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
-		entry.to = this.recipients(entry);
+		if (!draft.toOnly) entry.to = this.recipients(entry);
 		this.checkOutside(entry.to, text);
-		this.setWake(entry, draft.wake ?? (draft.mentionsOnly ? this.members(entry.to) : this.wakeesFor(entry)));
+		const only = draft.toOnly || draft.mentionsOnly;
+		this.setWake(entry, draft.wake ?? (only ? this.members(entry.to) : this.wakeesFor(entry)));
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
 		return this.record(entry);
 	}

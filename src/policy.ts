@@ -11,8 +11,9 @@ export interface SwarmPolicy {
 	 */
 	merge: "user" | "coordinator";
 	/**
-	 * How user instructions reach the board. `via-coordinator`: the user talks to the
-	 * coordinator, which relays. `direct`: the board overlay also lets the user post.
+	 * How what the user says to one agent reaches it. `direct`: as a post of the user's own, typed as
+	 * "@worker-1 …", or made from the board or a shell. `via-coordinator`: only the coordinator hears the
+	 * user, and relays it.
 	 */
 	userPosts: "via-coordinator" | "direct";
 	/** On a stall: show an alert plus a shortcut (`shortcut`), or open triage (`auto-open`). */
@@ -66,7 +67,7 @@ export interface BoardRules {
 
 export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
 	merge: "user",
-	userPosts: "via-coordinator",
+	userPosts: "direct",
 	stallTriage: "shortcut",
 	maxActiveTurns: 2,
 	board: Object.freeze({ wake: ["mention"] }) as BoardRules,

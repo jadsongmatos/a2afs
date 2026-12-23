@@ -25,6 +25,7 @@ import {
 	soulSection,
 } from "./home.ts";
 import { signerOf } from "./identity.ts";
+import { mailFor } from "./mail/maildir.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
@@ -226,6 +227,13 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}
 		return before ?? loadContacts(member);
 	};
+	// What was written to the member while it was in no run (mail/maildir.ts) is given to it with the turn
+	// that starts, and has been read once the turn is going.
+	let mail: ReturnType<typeof mailFor>;
+	pi.on("agent_start", () => {
+		mail?.taken();
+		mail = undefined;
+	});
 	pi.on("before_agent_start", (event) => {
 		void meet();
 		const options = event.systemPromptOptions;
@@ -235,6 +243,13 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			...(soul ? { soul: soulSection(soul) } : {}),
 			...(memory ? { memory: memorySection(memory) } : {}),
 		};
+		try {
+			mail = mailFor(member);
+		} catch {
+			// It looks again at its next turn.
+			mail = undefined;
+		}
+		return mail && { message: { customType: "swarm-mail", content: mail.text, display: true } };
 	});
 	// Outside git, the verifier reports with each post its folder just before its last bash command
 	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in

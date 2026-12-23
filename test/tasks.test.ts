@@ -64,7 +64,7 @@ async function servedTasks(opts: { keys?: boolean } = {}) {
 	const tester = Signer.generate();
 	const missed = new Map<number, string>();
 	const keyOf = (id: string) => (id === "tester" ? tester.pubkey : undefined);
-	board.outside = { names: () => ["tester"], keyOf };
+	board.outside = { names: () => ["tester"], keyOf, away: () => false };
 	if (opts.keys !== false)
 		board.keys = { pubkeyOf: (id) => signers.get(id)?.pubkey ?? keyOf(id), signer: (id) => signers.get(id) };
 	const stand = new Map<string, Standing>(ROSTER.map((id) => [id, { told: 0, busy: false, activity: "parked" }]));

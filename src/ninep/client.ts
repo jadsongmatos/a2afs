@@ -44,6 +44,9 @@ export interface AttachOptions {
 	most?: number;
 }
 
+/** What a server says when it refuses a request, as opposed to a connection that fails. */
+export class Refusal extends Error {}
+
 export class Client {
 	private buf: Buffer = Buffer.alloc(0);
 	private waiters = new Map<number, Waiter>();
@@ -197,7 +200,7 @@ export class Client {
 		return this.lastFid;
 	}
 
-	/** Send `req` and wait for its answer of type `want`; an Rerror is thrown as its message. */
+	/** Send `req` and wait for its answer of type `want`; an Rerror is thrown as a Refusal with its message. */
 	async rpc<T extends FcallType>(
 		req: Request,
 		want: T,
@@ -221,7 +224,7 @@ export class Client {
 			signal?.addEventListener("abort", onAbort, { once: true });
 			this.sock.write(pack({ ...req, tag } as Fcall));
 		});
-		if (reply.type === "Rerror") throw new Error(reply.ename);
+		if (reply.type === "Rerror") throw new Refusal(reply.ename);
 		if (reply.type !== want) throw new Error(`9P: wanted ${want}, got ${reply.type}`);
 		return reply as FcallOf<T>;
 	}

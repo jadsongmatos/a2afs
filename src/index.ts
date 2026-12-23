@@ -37,6 +37,9 @@ import {
 	soulSection,
 	usersFiles,
 } from "./home.ts";
+import { waiting } from "./mail/maildir.ts";
+import { print, userMail } from "./mail/session.ts";
+import { addressees, reachable, type Sent, sendTyped } from "./mail/typed.ts";
 import { formatEntry, formatPage, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { foldersOf } from "./mount.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
@@ -46,6 +49,7 @@ import {
 	hostedModelFrom,
 	type PlanInput,
 	planningPrompt,
+	RESERVED,
 	relativeBriefs,
 	type SessionModel,
 } from "./plan.ts";
@@ -88,6 +92,7 @@ export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
 	{ name: "status", description: "Show members, tokens and cost" },
 	{ name: "agents", description: "List the agents this host knows: /swarm agents [<attr>=<value>]" },
+	{ name: "mail", description: "Show what agents wrote to you, also in runs that are over" },
 	{ name: "hosts", description: "Show this computer's key, and the other computers whose agents it may use" },
 	{ name: "mount", description: "Mount the swarm's files, to read and post from a shell: /swarm mount [~/swarm]" },
 	{ name: "unmount", description: "Take the mounted folder away" },
@@ -185,7 +190,7 @@ export interface LiveSwarm extends SwarmSource {
 	 */
 	afterCoordinatorPost?(failed?: string): Promise<{ note: string; endTurn: boolean } | undefined>;
 	read(since: number | undefined, limit?: number): { entries: BoardEntry[]; last: number };
-	postAsUser(text: string): BoardEntry;
+	postAsUser(text: string, to?: string[]): BoardEntry;
 	deliver(id: MemberId): Promise<string>;
 	nudge(id: MemberId): string;
 	compact(id: MemberId): Promise<string>;
@@ -198,6 +203,8 @@ export interface LiveSwarm extends SwarmSource {
 	 */
 	setCoordinatorBusy(busy: boolean, failed?: string): void;
 	recordCoordinatorUsage(delta: Usage): void;
+	/** What the author of a post is to know about it: that it waits in someone's mailbox. */
+	noteOn?(seq: number): string | undefined;
 	/** The coordinator's whois: who a name on the board is, from the run and its contacts. */
 	whois?(name: string): string;
 	/** The coordinator's SWARM.md prompt (team and board). Its soul comes in a section of its own. */
@@ -302,7 +309,8 @@ export const defaultFactory: SwarmFactory = (opts) => {
 	return Object.assign(c, {
 		read: (since: number | undefined, limit?: number) =>
 			c.board.readSync(since ?? c.board.cursors.get("coordinator") ?? 0, "coordinator", limit),
-		postAsUser: (text: string) => c.board.postSync("user", { text }),
+		postAsUser: (text: string, to?: string[]) =>
+			c.board.postSync("user", { text, ...(to ? { to, toOnly: true } : {}) }),
 	});
 };
 
@@ -402,8 +410,6 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// it; and how many of the turn's model replies have ended since.
 		let turnEnd: string | undefined;
 		let repliesSinceTurnEnd = 0;
-		// Whether Pi's file completion already keeps out of the mounted folder (keepCompletionOut).
-		let completionKeptOut = false;
 		// Waits for members' posts in the coordinator's current turn (see COORDINATOR_WAITS_PER_TURN).
 		let waits = 0;
 		// Why its last suggest_agent in this turn was refused.
@@ -581,15 +587,43 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.on("session_start", (_event, ctx) => {
 			uiCtx = ctx;
-			completionKeptOut = false;
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
 			void computers.start(ctx);
+			mail.start(ctx);
+			if (ctx.hasUI) completeNames(ctx);
+		});
+		// What the user types to an agent, its name first, goes to that agent and not to this session's
+		// model. Everything else is this session's, as in any Pi session (mail/typed.ts).
+		pi.on("input", async (event, ctx) => {
+			if (event.source === "extension") return;
+			mail.typed();
+			const swarm = running();
+			if (swarm && !swarm.takesUserPosts) return;
+			const known = agentNames();
+			const to = addressees(event.text, (id) => known.has(id));
+			if (!to.length) return;
+			const { notes, failed } = await sendToAgents(event.text, to, ctx);
+			if (event.images?.length) notes.push("Its images were not sent: a post is text.");
+			const note = notes.join("\n");
+			if (!ctx.hasUI) {
+				// `echo '@worker-1 …' | pi -p`: what became of it is the answer, or the reason it failed.
+				if (failed.length) {
+					process.stderr.write(`${note}\n`);
+					process.exitCode = 1;
+				} else if (ctx.mode === "print") await print(`${note}\n`);
+			} else if (failed.length === to.length) {
+				ctx.ui.notify(note, "error");
+				// What was typed is still to be sent: it goes back where it can be changed.
+				if (!ctx.ui.getEditorText().trim()) ctx.ui.setEditorText(event.text);
+			} else mail.sent(to, event.text.trim(), note);
+			return { action: "handled" };
 		});
 		// When Pi closes, nothing else keeps running: neither the swarm, nor what this session's own agent
 		// left in the background (programs.ts).
 		pi.on("session_shutdown", async (event) => {
 			trayTui = undefined;
 			uiCtx = undefined;
+			mail.stop();
 			silence.settled(false);
 			const left = event.reason === "quit" ? programs.end() : undefined;
 			if (running()) await live?.stop();
@@ -804,12 +838,33 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		 * A post for the user, in their session. It starts no turn, but the coordinator has it from the
 		 * next one on, so the user can answer in the session; @user tells the coordinator whom it is for.
 		 */
-		const onUserPost = (entry: BoardEntry) =>
+		const onUserPost = (entry: BoardEntry, folder?: string) => {
 			pi.sendMessage({
 				customType: "swarm",
 				content: `**@${entry.from} → you (@user) · #${entry.seq} · ${defaultClock(entry.ts)}** ${entry.text}`,
 				display: true,
 			});
+			mail.keep(entry, folder);
+		};
+		// The user's mailbox (mail/session.ts), and the agents they can write to.
+		const mail = userMail(pi);
+		/** The agents that the user can write to from this session, by name, and whether each is up. */
+		const agentNames = (): Map<string, boolean> => {
+			const members = running()?.snapshot().members ?? [];
+			const here = members.filter((m) => !RESERVED.has(m.id)).map((m): [string, boolean] => [m.id, true]);
+			return new Map([...reachable(Registry.forAgentDir(agentDir())), ...here]);
+		};
+		const sendToAgents = async (typed: string, to: string[], ctx: ExtensionContext): Promise<Sent> => {
+			const swarm = running();
+			if (!swarm) return sendTyped(typed, to, { registry: Registry.forAgentDir(agentDir()), folder: ctx.cwd });
+			try {
+				const { seq } = swarm.postAsUser(typed, to);
+				const note = swarm.noteOn?.(seq);
+				return { notes: [`#${seq} on this run's board.`, ...(note ? [note] : [])], failed: [] };
+			} catch (err) {
+				return { notes: [`Not sent: ${(err as Error).message}`], failed: to };
+			}
+		};
 		// The agents of the other computers that the user accepts (remote/).
 		const computers = otherComputers(pi, onUserPost);
 		const onAlert = (stall: StallReport, entry: BoardEntry) => {
@@ -862,7 +917,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				policy,
 				onCoordinatorMention: onMention,
 				onAlert,
-				onUserPost,
+				onUserPost: (e) => onUserPost(e, ctx.cwd),
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
 				...(ctx.hasUI ? { onSuggestion } : {}),
 				coordinatorUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1),
@@ -1028,7 +1083,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				let said: string;
 				let failed: string | undefined;
 				try {
-					said = postedText(swarm.post(params));
+					const entry = swarm.post(params);
+					const note = swarm.noteOn?.(entry.seq);
+					said = note ? `${postedText(entry)}\n\n${note}` : postedText(entry);
 				} catch (err) {
 					failed = (err as Error).message;
 					said = failed;
@@ -1234,8 +1291,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (action.type === "post") {
 				const msg = await ctx.ui.input("Post to the board as you", "@worker-1 …");
 				if (!msg?.trim()) return;
-				if (swarm) ctx.ui.notify(`Posted #${swarm.postAsUser(msg).seq}`, "info");
-				else ctx.ui.notify("Fixture mode: nothing is posted.", "info");
+				if (swarm) {
+					const { seq } = swarm.postAsUser(msg);
+					ctx.ui.notify([`Posted #${seq}`, swarm.noteOn?.(seq)].filter(Boolean).join(". "), "info");
+				} else ctx.ui.notify("Fixture mode: nothing is posted.", "info");
 				return;
 			}
 			if (!swarm) {
@@ -1320,34 +1379,46 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 							.filter((e) => attrValue(e, "agent") !== undefined)
 					: registry.entries();
 				const text = entries.length ? formatNdb(entries) : "";
-				pi.appendEntry("swarm-agents", { root: registry.root, query: pair ? `${pair[1]}=${pair[2]}` : "", text });
+				const away = pair ? [] : [...reachable(registry)].filter(([, up]) => !up).map(([id]) => id);
+				pi.appendEntry("swarm-agents", {
+					root: registry.root,
+					query: pair ? `${pair[1]}=${pair[2]}` : "",
+					text,
+					away: away.map((id) => {
+						const n = waiting(id).length;
+						return `@${id}${n ? ` (${n} in its mailbox)` : ""}`;
+					}),
+				});
 			} catch (err) {
 				ctx.ui.notify(`Could not read the registry ${registry.root}: ${(err as Error).message}`, "warning");
 			}
 		};
-		pi.registerEntryRenderer<{ root: string; query: string; text: string }>("swarm-agents", (entry, _o, theme) => ({
+		type Listed = { root: string; query: string; text: string; away?: string[] };
+		pi.registerEntryRenderer<Listed>("swarm-agents", (entry, _o, theme) => ({
 			render: (width: number) => {
 				const d = entry.data;
 				if (!d) return [];
 				const title = theme.fg("accent", theme.bold(`agents${d.query ? ` with ${d.query}` : ""} · ${d.root}`));
-				if (!d.text) {
-					const none = d.query ? "no agent has it" : "no agent is up, and none is kept in local";
-					return [title, theme.fg("muted", none)];
-				}
+				const wrap = (l: string) => (l ? wrapTextWithAnsi(l, Math.max(1, width)) : [""]);
+				const none = d.query ? "no agent has it" : "no agent is up, and none is kept in local";
 				const lines = d.text.trimEnd().replaceAll("\t", "    ").split("\n");
-				return [title, ...lines.flatMap((l) => (l ? wrapTextWithAnsi(l, Math.max(1, width)) : [""]))];
+				const away = d.away?.length ? wrap(`not up, and you can write to them: ${d.away.join(", ")}`) : [];
+				return [
+					title,
+					...(d.text ? lines.flatMap(wrap) : [theme.fg("muted", none)]),
+					...away.map((l) => theme.fg("muted", l)),
+				];
 			},
 			invalidate() {},
 		}));
 
 		/**
-		 * Pi completes a file name with synchronous calls on its folder. In the mounted folder, whose
-		 * files Pi itself serves, that would be a wait without an end (mount.ts), so no names are
-		 * completed there.
+		 * What Pi completes after an @: the agents the user can write to, where a text begins with one, and
+		 * then the files, as ever. Pi completes a file name with synchronous calls on its folder. In the
+		 * mounted folder, whose files Pi itself serves, that would be a wait without an end (mount.ts), so no
+		 * names are completed there.
 		 */
-		const keepCompletionOut = (ctx: ExtensionContext) => {
-			if (completionKeptOut) return;
-			completionKeptOut = true;
+		const completeNames = (ctx: ExtensionContext) =>
 			ctx.ui.addAutocompleteProvider((current: AutocompleteProvider) => {
 				const mounted = (lines: string[], line: number, col: number) => {
 					const socket = running()?.userSocket;
@@ -1356,14 +1427,26 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				};
 				return {
 					...(current.triggerCharacters ? { triggerCharacters: current.triggerCharacters } : {}),
-					getSuggestions: async (lines, line, col, options) =>
-						mounted(lines, line, col) ? null : current.getSuggestions(lines, line, col, options),
+					getSuggestions: async (lines, line, col, options) => {
+						const files = mounted(lines, line, col) ? null : await current.getSuggestions(lines, line, col, options);
+						const typed =
+							line === 0 ? /^\s*(?:@[\w-]+[,:;]?\s+)*(@[\w-]*)$/.exec((lines[0] ?? "").slice(0, col))?.[1] : undefined;
+						if (!typed) return files;
+						const agents = [...agentNames()]
+							.filter(([id]) => `@${id}`.startsWith(typed.toLowerCase()))
+							.map(([id, up]) => ({
+								value: `@${id}`,
+								label: `@${id}`,
+								description: up ? "agent" : "agent, not up: it goes to its mailbox",
+							}));
+						if (!agents.length) return files;
+						return { prefix: typed, items: [...agents, ...(files?.prefix === typed ? files.items : [])] };
+					},
 					applyCompletion: (...args) => current.applyCompletion(...args),
 					shouldTriggerFileCompletion: (lines, line, col) =>
 						!mounted(lines, line, col) && (current.shouldTriggerFileCompletion?.(lines, line, col) ?? true),
 				};
 			});
-		};
 
 		/** The swarm whose files /swarm mount and unmount act on, or undefined once the user is told why there is none. */
 		const mountable = (ctx: ExtensionContext): LiveSwarm | undefined => {
@@ -1385,7 +1468,6 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				return;
 			}
 			const folder = toolPath(where.replace(/^(["'])(.*)\1$/, "$2") || "~/swarm", ctx.cwd);
-			keepCompletionOut(ctx);
 			try {
 				await swarm.mount!(folder);
 			} catch (err) {
@@ -1598,7 +1680,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · agents · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · agents · mail · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1622,7 +1704,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					case "":
 						if (active()) return showStatus(ctx);
 						ctx.ui.notify(
-							"Usage: /swarm <goal> · board · status · agents · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
+							"Usage: /swarm <goal> · board · status · agents · mail · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
 							"info",
 						);
 						return;
@@ -1632,6 +1714,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return showStatus(ctx);
 					case "agents":
 						return listAgents(rest, ctx);
+					case "mail":
+						return rest ? plan(args.trim(), ctx) : mail.show(ctx);
 					case "hosts":
 						return rest ? plan(args.trim(), ctx) : computers.show(ctx);
 					case "mount": {

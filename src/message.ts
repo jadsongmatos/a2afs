@@ -87,7 +87,8 @@ export function splitMessage(text: string, known: readonly string[]): { headers:
 	return { headers, body: lines.slice(i).join("\n") };
 }
 
-const ids = (v: string | undefined): MemberId[] =>
+/** The names in a To or Wake header, between spaces or commas. */
+export const namesIn = (v: string | undefined): MemberId[] =>
 	(v ?? "")
 		.split(/[\s,]+/)
 		.map((t) => t.replace(/^@/, ""))
@@ -98,6 +99,18 @@ function positive(name: string, v: string): number {
 	if (!Number.isSafeInteger(n) || n < 1) throw new Error(`${name} must be a post number, not ${JSON.stringify(v)}`);
 	return n;
 }
+
+/** The headers that have a post's signature, if it is signed. */
+export const signatureLines = (s: PostSignature | undefined): string[] =>
+	s
+		? [
+				`Id: ${s.id}`,
+				`Pubkey: ${s.pubkey}`,
+				`Created: ${s.created_at}`,
+				`Tags: ${JSON.stringify(s.tags)}`,
+				`Sig: ${s.sig}`,
+			]
+		: [];
 
 /**
  * A post as it is served: its headers, a blank line and its text. `event: false` leaves out its
@@ -113,15 +126,7 @@ export function entryText(e: BoardEntry, opts: { event?: boolean } = {}): string
 		`Kind: ${e.kind}`,
 		...(e.ref ? [`Ref: ${e.ref}`] : []),
 		...(e.wake ? [`Wake: ${e.wake.join(" ")}`] : []),
-		...(e.nostr && opts.event !== false
-			? [
-					`Id: ${e.nostr.id}`,
-					`Pubkey: ${e.nostr.pubkey}`,
-					`Created: ${e.nostr.created_at}`,
-					`Tags: ${JSON.stringify(e.nostr.tags)}`,
-					`Sig: ${e.nostr.sig}`,
-				]
-			: []),
+		...(opts.event === false ? [] : signatureLines(e.nostr)),
 	];
 	return `${head.join("\n")}\n\n${e.text}`;
 }
@@ -138,7 +143,7 @@ function seconds(v: string): number {
 }
 
 /** A served post's signature, from its Id, Pubkey, Created, Tags and Sig headers: all or none. */
-function entrySignature(h: Map<string, string>): PostSignature | undefined {
+export function signatureIn(h: Map<string, string>): PostSignature | undefined {
 	const [id, pubkey, created, tags, sig] = ["id", "pubkey", "created", "tags", "sig"].map((k) => h.get(k));
 	if ([id, pubkey, created, tags, sig].every((v) => v === undefined)) return undefined;
 	if (!id || !pubkey || !created || !tags || !sig)
@@ -166,16 +171,16 @@ export function parseEntry(text: string): BoardEntry {
 	if (Number.isNaN(ts)) throw new Error(`Bad date ${date}`);
 	const ref = h.get("ref");
 	const wake = h.get("wake");
-	const nostr = entrySignature(h);
+	const nostr = signatureIn(h);
 	return {
 		seq: positive("Seq", seq),
 		ts,
 		from,
-		to: ids(h.get("to")),
+		to: namesIn(h.get("to")),
 		kind,
 		text: body,
 		...(ref ? { ref: positive("Ref", ref) } : {}),
-		...(wake !== undefined ? { wake: ids(wake) } : {}),
+		...(wake !== undefined ? { wake: namesIn(wake) } : {}),
 		...(nostr ? { nostr } : {}),
 	};
 }
@@ -208,7 +213,7 @@ const isMap = (v: unknown): v is Record<string, string> =>
 export function parseDraft(text: string): Draft {
 	const { headers: h, body } = splitMessage(text, DRAFT_HEADERS);
 	const d: Draft = { text: body };
-	const to = ids(h.get("to"));
+	const to = namesIn(h.get("to"));
 	if (to.length) d.to = to;
 	const kind = h.get("kind");
 	if (kind !== undefined) {

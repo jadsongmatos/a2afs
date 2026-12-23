@@ -123,6 +123,8 @@ export interface SwarmFilesSource {
 		status(id: string): Promise<string>;
 		/** Those that have posted here, up or not, and their keys. */
 		readonly guests: ReadonlyMap<string, string>;
+		/** The card of an agent of this host that is not up, or undefined when `id` is none. */
+		awayCard(id: string): AgentCard | undefined;
 	};
 	/** Take a post that another board hands over, as the text of a letter (outside.ts); the answer to it. */
 	take?(letter: string): string | Promise<string>;
@@ -149,6 +151,8 @@ const answer = (headers: [string, string][], note?: string) =>
 
 /** What the entry of an agent outside the run has in contacts/<name>, for whois. */
 export const OUTSIDE_MARK = { attr: "outside", val: "yes" };
+/** And that of one which is not up and has a mailbox on this host. */
+export const MAILBOX_MARK = { attr: "mailbox", val: "yes" };
 
 /** Who the board's authors with no card are, for contacts/<name>. */
 const ABOUT: Record<string, string> = {
@@ -640,6 +644,29 @@ export function swarmFiles(src: SwarmFilesSource): {
 			}),
 		]);
 
+	// Nor are the agents of this host that are not up. No folder lists them, and a path that names one
+	// finds it: what is written to its post goes to its mailbox.
+	const awayStatus = (id: string) => `agent=${id} state=away\n`;
+	const awayAgent = (id: string): Node | undefined => {
+		const card = src.outside?.awayCard(id);
+		return (
+			card &&
+			dir(`/agents/${id}`, () => [
+				textFile(`/agents/${id}/card`, () => cardText(id, card)),
+				textFile(`/agents/${id}/status`, () => awayStatus(id)),
+				office.postNode(`/agents/${id}/post`, id),
+			])
+		);
+	};
+	const awayText = (id: string): string | undefined => {
+		const card = src.outside?.awayCard(id);
+		return card && formatNdb([[...cardToNdb(id, card), [OUTSIDE_MARK, MAILBOX_MARK]]]) + awayStatus(id);
+	};
+	const listed = (path: string, children: () => Node[], other: (name: string) => Node | undefined): Node => ({
+		...dir(path, children),
+		lookup: (name) => children().find((n) => n.name === name) ?? other(name),
+	});
+
 	// contacts/<name>: who each author of the board is, for anyone in doubt about a name.
 	const keys = () => new Map([...(src.keys?.() ?? []), ...(src.outside?.guests ?? [])]);
 	const people = () => {
@@ -651,6 +678,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 		const v = src.views().find((x) => x.id === id);
 		const status = v ? statusLine(v) : "";
 		if (card) return cardText(id, card) + status;
+		const away = awayText(id);
+		if (away) return away;
 		const guest = src.outside?.guests.has(id);
 		const about =
 			ABOUT[id] ??
@@ -673,11 +702,15 @@ export function swarmFiles(src: SwarmFilesSource): {
 	const outsideText = (a: { id: string; card: AgentCard }) => formatNdb([[...cardToNdb(a.id, a.card), [OUTSIDE_MARK]]]);
 	const outsideContact = (a: { id: string; card: AgentCard }) =>
 		askedFile(`/contacts/${a.id}`, async () => outsideText(a) + (await src.outside!.status(a.id).catch(() => "")));
-	const contacts: Node = dir("/contacts", () => {
-		const far = outside();
-		const own = people().filter((id) => !far.some((a) => a.id === id));
-		return [...own.map(contactFile), ...far.map(outsideContact)];
-	});
+	const contacts: Node = listed(
+		"/contacts",
+		() => {
+			const far = outside();
+			const own = people().filter((id) => !far.some((a) => a.id === id));
+			return [...own.map(contactFile), ...far.map(outsideContact)];
+		},
+		(id) => (awayText(id) === undefined ? undefined : contactFile(id)),
+	);
 
 	const root = dir("/", () => [
 		textFile("/ndb", () =>
@@ -701,7 +734,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		...(src.resolve ? [askFile("/cs", (_fid, request) => `${src.resolve!(request).join("\n")}\n`)] : []),
 		textFile("/goal", () => `${src.goal}\n`),
 		board,
-		dir("/agents", () => [...agents().map(agent), ...outside().map(outsider)]),
+		listed("/agents", () => [...agents().map(agent), ...outside().map(outsider)], awayAgent),
 		...office.nodes,
 		...(src.suggest ? [src.suggest] : []),
 		contacts,
@@ -728,7 +761,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		contact(id) {
 			const far = outside().find((a) => a.id === id);
 			if (far) return outsideText(far);
-			return people().includes(id) ? contactText(id) : undefined;
+			return people().includes(id) ? contactText(id) : awayText(id);
 		},
 	};
 }

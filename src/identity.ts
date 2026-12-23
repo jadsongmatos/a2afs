@@ -192,7 +192,7 @@ export function postTemplate(
 }
 
 /** A board post's signed event, or undefined for a post made before posts were signed. */
-export function eventOf(e: BoardEntry): NostrEvent | undefined {
+export function eventOf(e: Pick<BoardEntry, "kind" | "text" | "nostr">): NostrEvent | undefined {
 	if (!e.nostr) return undefined;
 	const { id, pubkey, created_at, tags, sig } = e.nostr;
 	return { id, pubkey, created_at, kind: POST_KINDS[e.kind], tags, content: e.text, sig };

@@ -16,6 +16,10 @@
 //	Reply-To: unix!/tmp/swarmfs-x/swarm   the board its author posted it on
 //
 //	{"id":"5c83…","pubkey":"3bf0…","kind":4871,…}
+//
+// An agent of this host that is not up has a mailbox (../mail/maildir.ts): a post that names it in To
+// waits there until it is in a run again, whatever became of this one. A brief does not: it asks for work
+// in a run that is going on.
 import type { AgentCard } from "../a2a.ts";
 import { cardFromNdb } from "../card.ts";
 import {
@@ -28,9 +32,10 @@ import {
 	SKEW_S,
 	verifyEvent,
 } from "../identity.ts";
+import type { Mailboxes } from "../mail/maildir.ts";
 import { splitMessage } from "../message.ts";
 import { attrValue } from "../ndb.ts";
-import { Client } from "../ninep/client.ts";
+import { Client, Refusal } from "../ninep/client.ts";
 import { NONE } from "../ninep/server.ts";
 import type { Registry } from "../registry.ts";
 import { type BoardEntry, type PostKind, USER } from "../types.ts";
@@ -43,6 +48,8 @@ const STATUS_MS = 12_000;
 /** The kinds of post that go from board to board, a brief among them: work is asked of any agent. A notice and an alert are a run's own. */
 const KINDS: readonly PostKind[] = ["brief", "message", "result", "reject"];
 const KEY = /^[0-9a-f]{64}$/;
+/** Why a letter is refused by a run that ends: its agents are not up any more. */
+const ENDING = "its run is ending";
 
 /** An agent that is up on this host: where it answers, and its card. */
 export interface AgentUp {
@@ -145,6 +152,9 @@ export async function handOver(addr: string, letter: Letter, user: Signer): Prom
 	}
 }
 
+/** Whether a letter came back since its board ends, or does not answer: its agents are not up. A board that is up may refuse it. */
+export const noOneUp = (err: unknown): boolean => !(err instanceof Refusal) || err.message === ENDING;
+
 /** What went wrong, for a notice on the board: one line, and no @name in it, since a name there wakes a member. */
 export const plainReason = (err: unknown): string =>
 	cleanText(err instanceof Error ? err.message : String(err))
@@ -152,6 +162,18 @@ export const plainReason = (err: unknown): string =>
 		.replaceAll("@", "")
 		.trim()
 		.slice(0, 300) || "no reason given";
+
+/** What is known of an agent of this host that has no card: its folder is here. */
+const unknownCard = (id: string): AgentCard => ({
+	name: id,
+	description: "An agent of this computer.",
+	supportedInterfaces: [],
+	version: "0.0.0",
+	capabilities: { streaming: false },
+	defaultInputModes: ["text/plain"],
+	defaultOutputModes: ["text/plain"],
+	skills: [],
+});
 
 export interface OutsideOpts {
 	board: LocalBoard;
@@ -164,6 +186,8 @@ export interface OutsideOpts {
 	user(): Signer | undefined;
 	/** Throws unless the user may post in this run. */
 	mayPost?(author: string): void;
+	/** The mailboxes of this host's agents, for those that are not up. */
+	mail?: Mailboxes;
 }
 
 export class Outside implements OutsideNames {
@@ -173,6 +197,8 @@ export class Outside implements OutsideNames {
 	private sending = new Map<string, Promise<void>>();
 	/** Why a post did not reach an agent outside, by its number and the agent's name. */
 	private missed = new Map<string, string>();
+	/** The agents that have a post in their mailboxes, by its number. */
+	private mailed = new Map<number, string[]>();
 	private ending = false;
 	private ended = false;
 
@@ -195,9 +221,31 @@ export class Outside implements OutsideNames {
 		return [...new Set([...this.list().map((a) => a.id), ...this.guests.keys()])];
 	}
 
-	/** An agent that is up, or one that has posted here: a post to it is made, and says if it does not arrive. */
+	/** An agent that is up, one that has posted here, or one of this host: a post to it is made, and says if it does not arrive. */
 	keyOf(id: string): string | undefined {
-		return this.guests.get(id) ?? this.list().find((a) => a.id === id)?.pubkey;
+		return this.guests.get(id) ?? this.list().find((a) => a.id === id)?.pubkey ?? this.o.mail?.keyOf(id);
+	}
+
+	/** Whether the agent that `id` is here has a mailbox on this host. Another computer's may have had the name first. */
+	private hasMailbox(id: string): boolean {
+		const key = this.o.mail?.keyOf(id);
+		return key !== undefined && (this.guests.get(id) ?? key) === key;
+	}
+
+	away(id: string): boolean {
+		return !this.o.board.roster.includes(id) && this.hasMailbox(id) && !this.list().some((a) => a.id === id);
+	}
+
+	/** The card of an agent of this host that is not up: the one kept for it here, or one with its key alone. */
+	awayCard(id: string): AgentCard | undefined {
+		if (!this.away(id)) return undefined;
+		let kept: AgentCard | undefined;
+		try {
+			kept = this.o.registry.identity(id);
+		} catch {
+			// A card written by hand, with a mistake.
+		}
+		return { ...(kept ?? unknownCard(id)), pubkey: this.o.mail!.keyOf(id)! };
 	}
 
 	private find(id: string): AgentUp {
@@ -213,7 +261,7 @@ export class Outside implements OutsideNames {
 	/** Take a letter handed to this board: record its post, once, and answer with its number. */
 	take(text: string): string {
 		const { board } = this.o;
-		if (this.ending) throw new Error("its run is ending");
+		if (this.ending) throw new Error(ENDING);
 		const { event, to: keys } = parseLetter(text);
 		const had = board.entries.find((e) => e.nostr?.id === event.id);
 		if (had) return letterAnswer(had.seq);
@@ -244,7 +292,7 @@ export class Outside implements OutsideNames {
 		for (const id of far) {
 			const a = up.get(id);
 			if (a) at.set(a.addr, [...(at.get(a.addr) ?? []), a]);
-			else this.lost(e, [id], "it is not up now");
+			else this.leave(e, [id], "it is not up now");
 		}
 		for (const [addr, agents] of at) {
 			const letter = { event, to: agents.map((a) => a.pubkey), replyTo: this.o.addr() };
@@ -252,12 +300,12 @@ export class Outside implements OutsideNames {
 				.then(() => handOver(addr, letter, user))
 				.then(
 					() => {},
-					(err) =>
-						this.lost(
-							e,
-							agents.map((a) => a.id),
-							plainReason(err),
-						),
+					(err) => {
+						const ids = agents.map((a) => a.id);
+						if (!noOneUp(err)) return this.lost(e, ids, plainReason(err));
+						const left = this.leave(e, ids, plainReason(err));
+						if (left.length) this.tell(e, this.note(e.seq, left)!);
+					},
 				);
 			this.sending.set(addr, job);
 		}
@@ -268,11 +316,45 @@ export class Outside implements OutsideNames {
 		return this.missed.get(`${seq} ${id}`);
 	}
 
+	/** A post did not get to `ids`: put it in the mailboxes of those that have one, who are returned, and say whom it did not reach. */
+	private leave(e: BoardEntry, ids: string[], why: string): string[] {
+		const left: string[] = [];
+		const lost = new Map<string, string[]>();
+		for (const id of ids) {
+			let reason = why;
+			if (e.kind !== "brief" && this.hasMailbox(id))
+				try {
+					this.o.mail!.deliver(id, e);
+					left.push(id);
+					continue;
+				} catch (err) {
+					reason = `${why}, and ${plainReason(err)}`;
+				}
+			lost.set(reason, [...(lost.get(reason) ?? []), id]);
+		}
+		if (left.length) this.mailed.set(e.seq, [...(this.mailed.get(e.seq) ?? []), ...left]);
+		for (const [reason, who] of lost) this.lost(e, who, reason);
+		return left;
+	}
+
+	/** What the author of the post `seq` is told when it waits in the mailboxes of `ids`. */
+	note(seq: number, ids = this.mailed.get(seq)): string | undefined {
+		if (!ids?.length) return undefined;
+		const [are, their, they] =
+			ids.length === 1 ? ["is", "its mailbox", "it next joins"] : ["are", "their mailboxes", "they next join"];
+		return `${ids.map((id) => `@${id}`).join(", ")} ${are} not up now: #${seq} waits in ${their} until ${they} a run. Do not wait for an answer in this one.`;
+	}
+
 	/** Tell a post's author that it did not reach someone it is for. */
 	private lost(e: BoardEntry, ids: string[], why: string): void {
-		const { board } = this.o;
 		if (this.ended) return;
 		for (const id of ids) this.missed.set(`${e.seq} ${id}`, why);
+		this.tell(e, `#${e.seq} did not reach ${ids.map((id) => `@${id}`).join(", ")}: ${why}`);
+	}
+
+	/** Tell a post's author what became of it. */
+	private tell(e: BoardEntry, text: string): void {
+		const { board } = this.o;
 		// Not inside the post it is about, whose other listeners have not heard of it yet.
 		queueMicrotask(() => {
 			if (this.ended) return;
@@ -281,7 +363,7 @@ export class Outside implements OutsideNames {
 				...(board.roster.includes(e.from) || e.from === USER ? { to: [e.from] } : {}),
 				ref: e.seq,
 				mentionsOnly: true,
-				text: `#${e.seq} did not reach ${ids.map((id) => `@${id}`).join(", ")}: ${why}`,
+				text,
 			});
 		});
 	}

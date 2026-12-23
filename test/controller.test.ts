@@ -27,6 +27,7 @@ import {
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
+import { mailboxOf, makeHome } from "../src/home.ts";
 import {
 	cleanText,
 	eventOf,
@@ -37,6 +38,8 @@ import {
 	signerOf,
 	verifyEvent,
 } from "../src/identity.ts";
+import { waiting } from "../src/mail/maildir.ts";
+import { sendTyped } from "../src/mail/typed.ts";
 import { draftText, parseEntry } from "../src/message.ts";
 import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
@@ -1044,7 +1047,7 @@ describe("SwarmController with real Pi children", () => {
 			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
 		};
 		const mentions: BoardEntry[] = [];
-		const c = controller(cwd, {}, mentions);
+		const c = controller(cwd, { userPosts: "via-coordinator" }, mentions);
 		const parked = () => c.snapshot().members.every((m) => m.state !== "working" && m.state !== "tool");
 		try {
 			await c.start();
@@ -1142,6 +1145,58 @@ describe("SwarmController with real Pi children", () => {
 			hook = undefined;
 			rmSync(own, { recursive: true, force: true });
 			await c.stop();
+		}
+	}, 120_000);
+
+	it("gives a member what waited in its mailbox, once, and keeps its post for an agent that is not up", async () => {
+		const cwd = repo();
+		const env = { ...process.env, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		makeHome("helper", env);
+		makeHome("worker-1", env);
+		// The user wrote to worker-1 while no run was going, and closed Pi.
+		const registry = Registry.forAgentDir(env.PI_CODING_AGENT_DIR);
+		const text = "@worker-1 MAIL-MARK next time, use only the standard library";
+		await sendTyped(text, ["worker-1"], { registry, folder: "/home/me/other project", env });
+		expect(waiting("worker-1", env)).toHaveLength(1);
+		const from = stub.requests.length;
+		const mine = () => stub.requests.slice(from).filter((r) => r.member === "worker-1");
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			// The stub counts a turn for each user message, and what a mailbox gives comes as one.
+			if (r.turn === 1 && r.step === 0)
+				return { tool: "post_message", args: { to: ["helper"], text: "The reader is yours to test." } };
+			return r.step < 2 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const c = controller(cwd);
+		try {
+			await c.start();
+			await until(() => mine().length > 1, 30_000, "worker-1's second request");
+			// It has the message in its first turn, after its brief, and the file is marked as read.
+			const first = mine()[0]!;
+			const said = (r: { messages: unknown }) => JSON.stringify(r.messages);
+			expect(said(first)).toContain("Build reader.py");
+			expect(said(first)).toMatch(
+				/From your mailbox: a message written to you while you were in no run\. .*@user \[message\] on \d{4}-\d\d-\d\d at \d\d:\d\d UTC, in \/home\/me\/other project\\n@worker-1 MAIL-MARK next time/,
+			);
+			expect(waiting("worker-1", env)).toEqual([]);
+			expect(readdirSync(join(mailboxOf("worker-1", env), "cur"))).toEqual([expect.stringMatching(/:2,S$/)]);
+			// Its post waits in the mailbox of an agent that is not up, and it is told so at once.
+			expect(JSON.stringify(mine()[1]!.messages.at(-1))).toMatch(
+				/Posted #\d+.*@helper is not up now: #\d+ waits in its mailbox until it next joins a run\./s,
+			);
+			expect(waiting("helper", env).map((m) => m.message)).toMatchObject([
+				{ from: "worker-1", to: ["helper"], text: "The reader is yours to test.", folder: cwd },
+			]);
+			// A later turn of the same session does not get the message again.
+			await until(() => c.snapshot().members[1]!.state === "waiting", 30_000, "worker-1 parked");
+			c.post({ text: "@worker-1 how is it going?" });
+			await until(() => mine().some((r) => r.turn === 2), 30_000, "worker-1's second turn");
+			expect(said(mine().find((r) => r.turn === 2)!).match(/MAIL-MARK/g)).toHaveLength(1);
+		} finally {
+			hook = undefined;
+			await c.stop();
+			rmSync(join(env.PI_CODING_AGENT_DIR, "mail"), { recursive: true, force: true });
 		}
 	}, 120_000);
 

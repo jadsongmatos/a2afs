@@ -21,13 +21,13 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { foldersOf } from "./mount.ts";
 import { inside, landsAt } from "./paths.ts";
 import { agentDir } from "./registry.ts";
 import { hostsPath, namesPath } from "./remote/hosts.ts";
-import type { MemberId, MemberRole } from "./types.ts";
+import { type MemberId, type MemberRole, USER } from "./types.ts";
 
 export const SOUL_FILE = "SOUL.md";
 export const MEMORY_FILE = "memory.md";
@@ -52,8 +52,24 @@ export function homeOf(id: MemberId, env: NodeJS.ProcessEnv = process.env): stri
 	return join(agentsDir(env), id);
 }
 
+/** The folder that holds every mailbox: the agents', and the user's (mail/maildir.ts). */
+export const mailDir = (env: NodeJS.ProcessEnv = process.env): string => join(agentDir(env), "mail");
+
+/** An agent's mailbox, or the user's. It is not in the agent's own folder: others put messages in it. */
+export const mailboxOf = (id: MemberId, env: NodeJS.ProcessEnv = process.env): string =>
+	join(mailDir(env), basename(homeOf(id, env)));
+
 /** Whether the agent exists on this host: it has its own folder. */
 export const hasHome = (id: MemberId, env: NodeJS.ProcessEnv = process.env): boolean => existsSync(homeOf(id, env));
+
+/** The names that have a folder here: the agents, and the other authors that each have a key. */
+export function homesHere(env: NodeJS.ProcessEnv = process.env): string[] {
+	try {
+		return readdirSync(agentsDir(env)).sort();
+	} catch {
+		return [];
+	}
+}
 
 /** Make the agent's folder and an empty memory.md, keeping what is there. Only its owner may enter it. */
 export function makeHome(id: MemberId, env: NodeJS.ProcessEnv = process.env): string {
@@ -204,8 +220,8 @@ export function usersFiles(env: NodeJS.ProcessEnv = process.env): (abs: string) 
 
 /**
  * For agent `self`: why a path is another agent's alone, or the user's, or undefined when it is
- * neither. That is another agent's own folder (or the folder of them all), a teammate's session in the
- * run, for a member, Pi's own sessions folder, and the user's files (usersFiles). Symbolic links are
+ * neither. That is another agent's own folder (or the folder of them all), another's mailbox, a teammate's
+ * session in the run, for a member, Pi's own sessions folder, and the user's files (usersFiles). Symbolic links are
  * followed, so a link does not hide one.
  */
 export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string) => string | undefined {
@@ -220,6 +236,9 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 	const pi = opts.piSessions ? real(join(agentDir(env), "sessions")) : undefined;
 	const userSocket = opts.userSocket && real(opts.userSocket);
 	const key = join(own, KEY_FILE);
+	const mail = real(mailDir(env));
+	// The coordinator is the agent of the user's own session, which is shown what is written to the user.
+	const box = join(mail, self === "coordinator" ? USER : self);
 	const mounted = (p: string) => opts.userSocket && foldersOf(opts.userSocket).some((f) => inside(f, p));
 	const usersFolder = (abs: string) =>
 		`${abs} is in the folder where the user reads and posts, as @user, to this swarm: only the user uses it. You have read_board and post_message.`;
@@ -235,6 +254,8 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 				? `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md, and only its process uses its key.`
 				: `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${own}.`;
 		}
+		if (inside(mail, p) && !inside(box, p))
+			return `${abs} is not your mailbox, which is ${box}: only its owner reads it. To write to an agent, post to it.`;
 		if (p === key)
 			return `${abs} is your secret key: your process signs your posts with it, and no tool reads or changes it.`;
 		if (sessions && inside(sessions.root, p) && !(sessions.own && inside(sessions.own, p)))

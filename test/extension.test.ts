@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -9,15 +9,17 @@ import {
 	type SlashCommand,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
 import { Suggestions } from "../src/controller/suggestions.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
 import { makeHome } from "../src/home.ts";
-import { publicKeyOf } from "../src/identity.ts";
+import { makeKey, postTemplate, publicKeyOf, signerOf } from "../src/identity.ts";
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
+import { MAILBOX_MAX, waiting } from "../src/mail/maildir.ts";
 import { Client } from "../src/ninep/client.ts";
 import { planMember } from "../src/plan.ts";
+import type { SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
 import { Remote } from "../src/remote/service.ts";
 import { FixtureSource } from "../src/source.ts";
@@ -36,6 +38,9 @@ afterAll(() => {
 	else process.env.PI_CODING_AGENT_DIR = savedFolder;
 	rmSync(agentFolder, { recursive: true, force: true });
 });
+
+// What one test's agents wrote to the user is no news to the next one's session.
+afterEach(() => rmSync(join(agentFolder, "mail"), { recursive: true, force: true }));
 
 interface Message {
 	customType: string;
@@ -155,7 +160,10 @@ function fakeFactory(
 				const entries = posts.filter((e) => e.seq > after).slice(0, limit);
 				return { entries, last: entries.at(-1)?.seq ?? after };
 			},
-			postAsUser: (t) => swarm.post({ text: t }),
+			postAsUser: (t, to) => {
+				log.push(`the user posts${to ? ` to ${to.join(", ")}` : ""}`);
+				return swarm.post({ text: t, ...(to ? { to } : {}) });
+			},
 			deliver: async (id) => `Delivered to @${id}`,
 			nudge: (id) => `Nudged @${id}`,
 			compact: async (id) => `Compacted @${id}`,
@@ -208,7 +216,7 @@ function renderTool(t: Tool, args: unknown, r: ToolResult | undefined, isPartial
 }
 
 // A recording stand-in for Pi's ExtensionAPI and context: enough to drive commands and tools.
-function fakePi() {
+function fakePi(policy?: Partial<SwarmPolicy>) {
 	const log: string[] = [];
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const shortcuts = new Map<string, unknown>();
@@ -274,6 +282,7 @@ function fakePi() {
 	const titles: string[] = [];
 	const confirms: string[] = [];
 	let confirmAnswer = true;
+	let editor = "";
 	const completions: ((current: AutocompleteProvider) => AutocompleteProvider)[] = [];
 	let selectAnswer: (choices: string[]) => string | undefined | Promise<string | undefined> = (choices) => choices[0];
 	// A git repository with a commit, as /swarm needs (see the tests for the cases without one).
@@ -286,8 +295,13 @@ function fakePi() {
 			cwd,
 		},
 	);
+	if (policy) {
+		mkdirSync(join(cwd, ".pi"));
+		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify(policy));
+	}
 	const ctx = {
 		hasUI: true,
+		mode: "tui",
 		cwd,
 		sessionManager: { getEntries: () => session, getSessionId: () => "a-session" },
 		model: {
@@ -308,7 +322,10 @@ function fakePi() {
 				return selectAnswer(choices);
 			},
 			input: async (_title: string) => undefined as string | undefined,
-			getEditorText: () => "",
+			getEditorText: () => editor,
+			setEditorText: (t: string) => {
+				editor = t;
+			},
 			confirm: async (title: string, text: string) => {
 				confirms.push(`${title} ${text}`);
 				return confirmAnswer;
@@ -350,6 +367,8 @@ function fakePi() {
 			const data = entryData.filter((e) => e.type === type).at(-1)?.data;
 			return entryFns.get(type)!({ data }, {}, renderTheme).render(width);
 		},
+		/** What is in the editor, where the user types. */
+		editor: () => editor,
 		widgets,
 		status,
 		notes,
@@ -377,7 +396,9 @@ describe("extension wiring", () => {
 		const f = fakePi();
 		expect([...f.commands.keys()]).toEqual(["swarm"]);
 		expect([...f.shortcuts.keys()].sort()).toEqual(["alt+s", "alt+t", "alt+w"]);
-		expect(f.renderers).toEqual(new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents", "swarm-hosts"]));
+		expect(f.renderers).toEqual(
+			new Set(["swarm-plan", "swarm-open", "swarm-status", "swarm-agents", "swarm-hosts", "swarm-mail", "swarm-typed"]),
+		);
 		expect([...f.tools.keys()].sort()).toEqual([
 			"post_message",
 			"read_board",
@@ -1595,11 +1616,170 @@ describe("/swarm hosts", () => {
 	});
 });
 
+describe("what the user types, and the user's mail", () => {
+	const host = { PI_CODING_AGENT_DIR: agentFolder };
+	const box = (id: string, sub = "new") => join(agentFolder, "mail", id, sub);
+	/** Typed in the session, as Pi gives it to the extension: whether it was handled, so the model does not run. */
+	const type = async (f: ReturnType<typeof fakePi>, text: string, more: object = {}, ctx: object = f.ctx) =>
+		(
+			(await f.handlers.get("input")!({ text, source: "interactive", ...more }, ctx)) as unknown as
+				| { action: string }
+				| undefined
+		)?.action;
+
+	it("goes to the agents it names first and to no one else, and all the rest to this session's agent", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		f.log.length = 0;
+		expect(await type(f, "@worker-1 use only the standard library\n\nand ask @worker-2 how it went")).toBe("handled");
+		expect(await type(f, " @Worker-1, @worker-2: stop using regexes")).toBe("handled");
+		expect(f.log).toEqual([
+			"the user posts to worker-1",
+			"post @worker-1 use only the standard library\n\nand ask @worker-2 how it went",
+			"the user posts to worker-1, worker-2",
+			"post  @Worker-1, @worker-2: stop using regexes",
+		]);
+		expect(f.drawEntry("swarm-typed")).toEqual([
+			"you → @worker-1, @worker-2",
+			"@Worker-1, @worker-2: stop using regexes",
+			"#2 on this run's board.",
+		]);
+		f.log.length = 0;
+		for (const general of [
+			"use only the standard library",
+			"ask @worker-1 to use only the standard library",
+			"@coordinator how is it going?",
+			"@src/index.ts what is this?",
+			"@worker-1",
+			"@worker-1/notes.md what is this?",
+			"@nobody hello",
+		])
+			expect(await type(f, general), general).toBeUndefined();
+		// What the extension itself sends to the model is not typed.
+		expect(await type(f, "@worker-1 hello", { source: "extension" })).toBeUndefined();
+		expect(f.log).toEqual([]);
+	});
+
+	it("goes through the coordinator when the user has set that", async () => {
+		const f = fakePi({ userPosts: "via-coordinator" });
+		await f.swarmPlan();
+		expect(await type(f, "@worker-1 use only the standard library")).toBeUndefined();
+		expect(f.log).not.toContain("the user posts to worker-1");
+	});
+
+	it("waits in an agent's mailbox when no swarm runs and it is not up", async () => {
+		makeHome("ana", host);
+		const f = fakePi();
+		expect(await type(f, "@ana na próxima vez, comece pelos testes", { images: [{}] })).toBe("handled");
+		expect(waiting("ana", host).map((m) => m.message)).toMatchObject([
+			{ from: "user", to: ["ana"], text: "@ana na próxima vez, comece pelos testes", folder: f.ctx.cwd },
+		]);
+		expect(f.drawEntry("swarm-typed")).toEqual([
+			"you → @ana",
+			"@ana na próxima vez, comece pelos testes",
+			"@ana is not up now: this waits in its mailbox until it next joins a run.",
+			"Its images were not sent: a post is text.",
+		]);
+		await f.commands.get("swarm")!.handler("agents", f.ctx);
+		expect(f.drawEntry("swarm-agents").join("\n")).toContain("not up, and you can write to them: ");
+		expect(f.drawEntry("swarm-agents").join("\n")).toContain("@ana (1 in its mailbox)");
+	});
+
+	it("comes back to the editor when it could not be sent, unless the user has begun another", async () => {
+		makeHome("ana", host);
+		mkdirSync(box("ana"), { recursive: true });
+		for (let i = 0; i < MAILBOX_MAX; i++) writeFileSync(join(box("ana"), `x${i}`), "");
+		const f = fakePi();
+		expect(await type(f, "@ana one more")).toBe("handled");
+		const why = `@ana did not get it: its mailbox is full: ${MAILBOX_MAX} messages wait in it`;
+		expect([f.notes.at(-1), f.editor()]).toEqual([why, "@ana one more"]);
+		expect(f.entries).not.toContain("swarm-typed");
+		f.ctx.ui.setEditorText("something else");
+		await type(f, "@ana and another");
+		expect(f.editor()).toBe("something else");
+	});
+
+	it("is completed after an @ with the agents, then with files as ever, where the text begins with it", async () => {
+		makeHome("ana", host);
+		const f = fakePi();
+		const files = { prefix: "@a", items: [{ value: "@a.txt", label: "a.txt" }] };
+		const provider = f.completions[0]!({
+			getSuggestions: async () => files,
+			applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+		});
+		const suggest = async (...lines: string[]) =>
+			provider.getSuggestions(lines, lines.length - 1, lines.at(-1)!.length, { signal: new AbortController().signal });
+		const ana = { value: "@ana", label: "@ana", description: "agent, not up: it goes to its mailbox" };
+		expect(await suggest("@a")).toEqual({ prefix: "@a", items: [ana, ...files.items] });
+		expect(await suggest("@bob, @a")).toEqual({ prefix: "@a", items: [ana, ...files.items] });
+		expect(await suggest("@an")).toEqual({ prefix: "@an", items: [ana] });
+		// Anywhere else, an @ names a file: what begins there goes to no agent.
+		for (const lines of [["look at @a"], ["@a", "@a"], ["@a.t"], ["a"]]) expect(await suggest(...lines)).toBe(files);
+		await f.swarmPlan();
+		expect((await suggest("@worker-1"))!.items[0]).toMatchObject({ value: "@worker-1", description: "agent" });
+	});
+
+	it("keeps what agents wrote to the user until they have seen it", async () => {
+		for (const id of ["ana", "user"]) makeKey(id, host);
+		const f = fakePi();
+		await f.swarmPlan();
+		const say = (text: string, from = "ana") => {
+			const at = Math.floor(Date.now() / 1000);
+			const e = signerOf(from, host).sign(
+				postTemplate(
+					{ kind: "message", text, to: ["user"], created_at: at },
+					(id) => publicKeyOf(id, host),
+					() => undefined,
+				),
+			);
+			const { id, pubkey, created_at, tags, sig } = e;
+			const nostr = { id, pubkey, created_at, tags, sig };
+			f.seen.opts!.onUserPost!({ seq: 7, ts: at * 1000, from, to: ["user"], kind: "message", text, nostr });
+		};
+		say("which encoding?");
+		expect(f.messages.at(-1)!.content).toContain("which encoding?");
+		// Here it was shown, so here it is not news; another session, or this one the next time, says it is.
+		expect(f.status.get("swarm-mail")).toBeUndefined();
+		const g = fakePi();
+		expect(g.notes).toEqual(["1 new message for you from @ana: /swarm mail shows it."]);
+		expect(g.status.get("swarm-mail")).toBe("1 new message: /swarm mail");
+		// The user goes on in the session that showed it, so they have seen it.
+		await type(f, "utf-8");
+		expect(readdirSync(box("user", "cur"))).toEqual([expect.stringMatching(/:2,S$/)]);
+		await until(() => g.status.get("swarm-mail") === undefined, "the other session's footer");
+
+		say("and which line ends?");
+		await until(() => g.status.get("swarm-mail") !== undefined, "the news in the other session's footer");
+		await g.commands.get("swarm")!.handler("mail", g.ctx);
+		const shown = g.drawEntry("swarm-mail", 200).join("\n");
+		expect(shown).toMatch(/^1 new message\n@ana \[message\] · .* · \/.*\nand which line ends\?$/);
+		expect(shown).toContain(f.ctx.cwd);
+		expect(readdirSync(box("user"))).toEqual([]);
+		// With none new, the last ones.
+		await g.commands.get("swarm")!.handler("mail", g.ctx);
+		expect(g.drawEntry("swarm-mail", 200)[0]).toBe("No new message. The last ones");
+		expect(g.drawEntry("swarm-mail", 200).join("\n")).toMatch(/which encoding\?\n\n@ana .*which line ends\?$/s);
+		// What the system says is of the moment, and is no mail.
+		makeKey("system", host);
+		say("#3 did not reach @bob", "system");
+		expect(readdirSync(box("user"))).toEqual([]);
+		for (const s of [f, g]) await s.handlers.get("session_shutdown")!({ reason: "quit" }, s.ctx);
+	});
+
+	it("is a goal when more is said after /swarm mail, and says so when there is none", async () => {
+		const f = fakePi();
+		await f.commands.get("swarm")!.handler("mail", f.ctx);
+		expect(f.notes).toEqual(["No messages. What agents write to @user is kept here."]);
+		await f.commands.get("swarm")!.handler("mail merge for the newsletter", f.ctx);
+		expect(f.userMessages.at(-1)).toContain("mail merge for the newsletter");
+	});
+});
+
 describe("/swarm mount", () => {
 	const HOME_SWARM = join(homedir(), "swarm");
 	/** A running swarm, and `/swarm` typed with these arguments. */
-	const running = async () => {
-		const f = fakePi();
+	const running = async (userPosts?: "via-coordinator") => {
+		const f = fakePi(userPosts && { userPosts });
 		await f.swarmPlan();
 		const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
 		f.log.length = 0;
@@ -1607,11 +1787,10 @@ describe("/swarm mount", () => {
 		return { f, swarm };
 	};
 
-	it("mounts ~/swarm, asks once whether the run takes the user's posts, and shows what to type", async () => {
+	it("mounts ~/swarm and shows what to type", async () => {
 		const { f, swarm } = await running();
 		await swarm("mount");
-		expect(f.log).toEqual([`mount ${HOME_SWARM}`, "take user posts"]);
-		expect(f.confirms).toEqual([expect.stringMatching(/^Post to the agents yourself\? .*for this run only\.$/)]);
+		expect(f.log).toEqual([`mount ${HOME_SWARM}`]);
 		// Each command is alone on its line, to copy it whole.
 		expect(f.notes.at(-1)!.split("\n")).toEqual([
 			"The swarm's files are at ~/swarm. To write to an agent, as you:",
@@ -1630,15 +1809,26 @@ describe("/swarm mount", () => {
 		expect(f.notes.at(-1)).toBe("The swarm's files are no longer at ~/swarm.");
 		await swarm("unmount");
 		expect(f.notes.at(-1)).toContain("are not mounted");
-		// The run takes the user's posts now, so it does not ask again. A path may have spaces.
+		// A path may have spaces.
 		await swarm("mount '/tmp/my files'");
 		expect(f.log.at(-1)).toBe("mount /tmp/my files");
-		expect(f.confirms).toHaveLength(1);
+		expect(f.confirms).toEqual([]);
 		expect(f.notes.at(-1)).toContain("cat '/tmp/my files'/inbox");
 	});
 
+	it("asks once whether a run that hears the user through the coordinator takes their posts too", async () => {
+		const { f, swarm } = await running("via-coordinator");
+		await swarm("mount");
+		expect(f.log).toEqual([`mount ${HOME_SWARM}`, "take user posts"]);
+		expect(f.confirms).toEqual([expect.stringMatching(/^Post to the agents yourself\? .*for this run only\.$/)]);
+		expect(f.notes.at(-1)).toContain("To write to an agent, as you:");
+		await swarm("unmount");
+		await swarm("mount");
+		expect(f.confirms).toHaveLength(1);
+	});
+
 	it("mounts for reading only when the user keeps posting through the coordinator", async () => {
-		const { f, swarm } = await running();
+		const { f, swarm } = await running("via-coordinator");
 		f.confirm(false);
 		await swarm("mount ~/my files");
 		expect(f.log).toEqual([`mount ${join(homedir(), "my files")}`]);

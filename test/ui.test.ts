@@ -149,7 +149,7 @@ describe("screen text", () => {
 		const text = plain(new BoardView(fixtureSnapshot("board"), policy, 10).render(plainKit, 148, ROWS));
 		expect(text).toMatch(/> +#10 /);
 		expect(text).toContain("thread");
-		expect(text).not.toContain("post as you");
+		expect(text).toContain("post as you");
 		expect(text).toMatchSnapshot();
 	});
 
@@ -377,9 +377,10 @@ describe("board input", () => {
 	});
 
 	it("only offers posting as the user when the policy allows it", () => {
-		const relay = new BoardView(fixtureSnapshot("board"), policy);
+		const relay = new BoardView(fixtureSnapshot("board"), { ...policy, userPosts: "via-coordinator" });
 		expect(relay.handleInput("@")).toBeUndefined();
-		const direct = new BoardView(fixtureSnapshot("board"), { ...policy, userPosts: "direct" });
+		expect(plain(relay.render(plainKit, 148, ROWS))).not.toContain("post as you");
+		const direct = new BoardView(fixtureSnapshot("board"), policy);
 		expect(direct.handleInput("@")).toEqual({ type: "post" });
 		expect(plain(direct.render(plainKit, 148, ROWS))).toContain("post as you");
 	});

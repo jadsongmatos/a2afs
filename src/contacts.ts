@@ -141,7 +141,9 @@ export function whoisText(
 		out.push(
 			attrValue(entry, "addr")
 				? `@${name} is not in this run, but you can write to it as you write to a member: name it in a post, and it is woken to read it. Its answer comes to this board.`
-				: `@${name} is not in this run. It has posted on this board, and it is not up now, so a post does not reach it.`,
+				: attrValue(entry, "mailbox")
+					? `@${name} is an agent of this computer that is in no run now. You can write to it all the same: name it in \`to\` of a post, and it has the post in its mailbox when it next joins a run. No answer comes before that.`
+					: `@${name} is not in this run. It has posted on this board, and it is not up now, so a post does not reach it.`,
 			`Every post from @${name} here was checked against its key before anyone read it${key}.`,
 			here.text.trimEnd(),
 		);

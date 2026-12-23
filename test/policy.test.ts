@@ -8,7 +8,7 @@ describe("policy", () => {
 	it("defaults match the decisions for v1", () => {
 		expect(DEFAULT_POLICY).toEqual({
 			merge: "user",
-			userPosts: "via-coordinator",
+			userPosts: "direct",
 			stallTriage: "shortcut",
 			maxActiveTurns: 2,
 			board: { wake: ["mention"] },
@@ -107,9 +107,9 @@ describe("policy", () => {
 			join(home, ".pi", "agent", "swarm.json"),
 			JSON.stringify({ merge: "coordinator", maxActiveTurns: 3 }),
 		);
-		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify({ userPosts: "direct", maxActiveTurns: 4 }));
+		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify({ userPosts: "via-coordinator", maxActiveTurns: 4 }));
 		const p = loadPolicy(cwd, () => {}, home);
-		expect(p).toMatchObject({ merge: "coordinator", userPosts: "direct", maxActiveTurns: 4 });
+		expect(p).toMatchObject({ merge: "coordinator", userPosts: "via-coordinator", maxActiveTurns: 4 });
 	});
 
 	it("survives malformed JSON", () => {

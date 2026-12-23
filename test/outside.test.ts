@@ -5,6 +5,7 @@ import { handOver, letterText, parseLetter } from "../src/board/outside.ts";
 import { OUTSIDE_MAX } from "../src/board/store.ts";
 import { whoisText } from "../src/contacts.ts";
 import { eventOf, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
+import { waiting } from "../src/mail/maildir.ts";
 import { parseEntry } from "../src/message.ts";
 import { attrValue, parseNdb } from "../src/ndb.ts";
 import { type Host, newHost, type Run, startRun, until } from "./helpers/run.ts";
@@ -128,38 +129,42 @@ describe("a post to an agent of another run", () => {
 		await a.postBy("tester");
 		expect(await (await a.dial()).readText("ndb")).toContain(`agent=tester pubkey=${key}`);
 		await b.end();
-		expect(await whois()).toMatch(/^@tester is not in this run. It has posted on this board, and it is not up now/);
+		expect(await whois()).toMatch(
+			/^@tester is an agent of this computer that is in no run now. You can write to it all the same/,
+		);
+		expect(await whois()).toContain(`signed with its key ${key.slice(0, 8)}…`);
 	});
 
-	it("refuses a post once its run is ending, and says so to the author", async () => {
+	it("takes no post once its run is ending: it goes to the agent's mailbox, and the author hears it", async () => {
 		const h = host();
 		const a = await run(h, ["worker-1"]);
 		const b = await run(h, ["tester"]);
 		b.outside.closing();
 		const { entry } = await a.member("worker-1").post({ to: ["tester"], text: "are you there?" });
-		expect((await a.postBy("system")).text).toBe(`#${entry.seq} did not reach @tester: its run is ending`);
+		expect(await a.postBy("system")).toMatchObject({
+			to: ["worker-1"],
+			ref: entry.seq,
+			text: `@tester is not up now: #${entry.seq} waits in its mailbox until it next joins a run. Do not wait for an answer in this one.`,
+		});
+		expect(waiting("tester", h.env).map((m) => m.message?.text)).toEqual(["are you there?"]);
 		expect(b.board.entries).toEqual([]);
 		// What its own agents write in that time still goes out.
 		await b.member("tester").post({ to: ["worker-1"], text: "my last words" });
 		expect((await a.postBy("tester")).text).toBe("my last words");
 	});
 
-	it("tells the author, on its own board, when the post did not reach someone", async () => {
+	it("takes a post for one that has posted here and gone, and knows no one that never was", async () => {
 		const h = host();
 		const a = await run(h, ["worker-1", "worker-2"]);
 		const b = await run(h, ["tester"]);
 		await b.member("tester").post({ to: ["worker-1"], text: "hello" });
 		await a.postBy("tester");
 		await b.end();
-		// The agent has posted here, so the post is made, and says that it did not arrive.
-		const { entry } = await a.member("worker-1").post({ to: ["tester"], text: "are you there?" });
-		const notice = await a.postBy("system");
-		expect(notice).toMatchObject({
-			to: ["worker-1"],
-			ref: entry.seq,
-			text: `#${entry.seq} did not reach @tester: it is not up now`,
-		});
-		// One that never posted here is no one, once it has gone.
+		// Its name alone is enough, as it was while it was up.
+		const { entry, note } = await a.member("worker-1").post({ text: "are you there, @tester?" });
+		expect(entry.to).toEqual(["tester"]);
+		expect(note).toMatch(/^@tester is not up now: #2 waits in its mailbox /);
+		expect(waiting("tester", h.env).map((m) => m.message?.text)).toEqual(["are you there, @tester?"]);
 		await expect(a.member("worker-1").post({ to: ["helper"], text: "hi" })).rejects.toThrow("Unknown member @helper");
 	});
 
@@ -171,6 +176,8 @@ describe("a post to an agent of another run", () => {
 		const notice = await a.postBy("system");
 		expect(notice.text).toMatch(/^#1 did not reach @tester: .* it is 37 characters and the board allows 10/);
 		expect(notice.to).toEqual(["worker-1"]);
+		// The agent is up: what its board refuses does not go around the board.
+		expect(waiting("tester", h.env)).toEqual([]);
 	});
 
 	it("carries a refusal to whoever asked, and refuses a post that is too long before it is made", async () => {
