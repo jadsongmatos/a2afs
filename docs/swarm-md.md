@@ -110,7 +110,7 @@ Pi asks you as soon as an agent suggests one. The question says who suggests it,
 
 - **You can put it off.** The run does not wait for your answer, and Pi's footer reminds you. `/swarm suggestions` shows the question again. While the board is open, or while you type, the question does not open by itself.
 - **A no reaches the agent that suggested it,** with your reason if you give one. The same work is not asked about again, under any name.
-- **There are limits.** One suggestion waits for you at a time, and the agents of one run may make 3 in all (`suggestAgents`; with 0 they don't have the tool). `/swarm suggestions off` stops them in this run, and `on` lets them make as many again.
+- **There are limits.** One suggestion waits for you at a time, and the agents of one run may make 3 in all (`suggestAgents`; with 0 they don't have the tool). `/swarm suggestions off` stops them in this run, and `on` lets them make as many again. When an agent is introduced whose computer you have not accepted, [the question about that](computers.md#when-an-agent-introduces-one-you-cannot-reach) counts as one of them.
 - **You can add one yourself:** `/swarm add-agent docs worker Write README.md: what the program does and how to run it`. You see the same question, and it does not count toward the limit.
 - **Without a screen to ask you on, the answer is no,** and the agent that suggests is told so.
 
