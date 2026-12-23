@@ -199,6 +199,12 @@ export const plainReason = (err: unknown): string =>
 		.trim()
 		.slice(0, 300) || "no reason given";
 
+/** Why a letter did not get to a board of this host. When nothing is at its socket, its run is over: the path says no more. */
+const unreached = (err: unknown): string =>
+	["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException | undefined)?.code ?? "")
+		? "it is not up now"
+		: plainReason(err);
+
 /** What is known of an agent of this host that has no card: its folder is here. */
 const unknownCard = (id: string): AgentCard => ({
 	name: id,
@@ -372,7 +378,7 @@ export class Outside implements OutsideNames {
 					(err) => {
 						const ids = agents.map((a) => a.id);
 						if (!noOneUp(err)) return this.lost(e, ids, plainReason(err));
-						const left = this.leave(e, ids, plainReason(err));
+						const left = this.leave(e, ids, unreached(err));
 						if (left.length) this.tell(e, this.note(e.seq, left)!);
 					},
 				);

@@ -22,7 +22,7 @@ import {
 	waiting,
 } from "../src/mail/maildir.ts";
 import { namesPath } from "../src/remote/hosts.ts";
-import { type Host, newHost, type Run, startRun } from "./helpers/run.ts";
+import { type Host, newHost, type Run, startRun, until } from "./helpers/run.ts";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -347,5 +347,12 @@ describe("a post to an agent of this host that is not up", () => {
 		});
 		expect(a.board.unreadFor("worker-1")).toEqual([2]);
 		for (const id of ["tester", "helper"]) expect(texts(waiting(id, h.env))).toEqual(["are you there?"]);
+		// Work asked for in this run is no mail, though: whoever asked is told, and can ask another.
+		const { entry } = await a.member("worker-1").post({ to: ["helper"], kind: "brief", text: "Count the rows" });
+		const ref = entry.seq;
+		const lost = () => a.board.entries.find((e) => e.from === "system" && e.ref === ref);
+		await until(() => lost() !== undefined, "word that it did not arrive");
+		expect(lost()).toMatchObject({ to: ["worker-1"], text: `#${ref} did not reach @helper: it is not up now` });
+		expect(texts(waiting("helper", h.env))).toEqual(["are you there?"]);
 	});
 });

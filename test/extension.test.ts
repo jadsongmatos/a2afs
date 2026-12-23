@@ -1879,6 +1879,7 @@ describe("what the user types, and the user's mail", () => {
 
 		say("and which line ends?");
 		await until(() => g.status.get("swarm-mail") !== undefined, "the news in the other session's footer");
+		expect(f.status.get("swarm-mail")).toBeUndefined();
 		await g.commands.get("swarm")!.handler("mail", g.ctx);
 		const shown = g.drawEntry("swarm-mail", 200).join("\n");
 		expect(shown).toMatch(/^1 new message\n@ana \[message\] · .* · \/.*\nand which line ends\?$/);
