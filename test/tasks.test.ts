@@ -9,6 +9,7 @@ import type { Delivered, Delivery } from "../src/board/artifacts.ts";
 import { type BoardHandler, swarmFiles } from "../src/board/files.ts";
 import { type BoardDraft, LocalBoard } from "../src/board/store.ts";
 import type { Share, Standing } from "../src/board/tasks.ts";
+import { type Work, withTask, workOf } from "../src/board/work.ts";
 import { postTemplate, Signer } from "../src/identity.ts";
 import { attrValue, attrValues, parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
@@ -60,12 +61,12 @@ async function servedTasks(opts: { keys?: boolean } = {}) {
 	let now = START;
 	const signers = new Map([...ROSTER, "user", "system"].map((id) => [id, Signer.generate()]));
 	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-tasks-")), ROSTER, () => now);
-	// An agent outside the run, and the posts that did not reach it.
-	const tester = Signer.generate();
+	// The agents outside the run that this host knows, and the posts that did not reach them.
+	const others = new Map([["tester", Signer.generate()]]);
 	const missed = new Map<number, string>();
-	const keyOf = (id: string) => (id === "tester" ? tester.pubkey : undefined);
-	const nameOf = (key: string) => (key === tester.pubkey ? "tester" : undefined);
-	board.outside = { names: () => ["tester"], keyOf, nameOf };
+	const keyOf = (id: string) => others.get(id)?.pubkey;
+	const nameOf = (key: string) => [...others].find(([, s]) => s.pubkey === key)?.[0];
+	board.outside = { names: () => [...others.keys()], keyOf, nameOf };
 	if (opts.keys !== false)
 		board.keys = { pubkeyOf: (id) => signers.get(id)?.pubkey ?? keyOf(id), signer: (id) => signers.get(id) };
 	const stand = new Map<string, Standing>(ROSTER.map((id) => [id, { told: 0, busy: false, activity: "parked" }]));
@@ -120,11 +121,30 @@ async function servedTasks(opts: { keys?: boolean } = {}) {
 			return board.postSync("coordinator", { to, kind: "brief", text, ...(ref ? { ref } : {}) }).seq;
 		},
 		/** A post of the agent outside the run, as it is recorded when another board hands it over. */
-		fromTester(kind: PostKind, text: string, ref?: number) {
+		fromTester(
+			kind: PostKind,
+			text: string,
+			ref?: number,
+			more: Work & { to?: string[]; on?: string[]; by?: string } = {},
+		) {
 			now += 1000;
-			const post = { kind, text, to: [], ...(ref ? { ref } : {}), created_at: now / 1000 };
+			const { to = [], on = ["coordinator"], by = "tester", ...work } = more;
+			const post = { kind, text, to, ...(ref ? { ref } : {}), created_at: now / 1000, ...work };
 			const idOf = (seq: number) => board.entries.find((e) => e.seq === seq)?.nostr?.id;
-			return board.take("tester", tester.sign(postTemplate(post, () => undefined, idOf)), ["coordinator"]);
+			const key = (id: string) => signers.get(id)?.pubkey ?? id;
+			return board.take(by, others.get(by)!.sign(postTemplate(post, key, idOf)), on);
+		},
+		others,
+		keyOf: (id: string) => signers.get(id)?.pubkey ?? keyOf(id)!,
+		/** Time goes by. */
+		later(ms: number) {
+			now += ms;
+			return now;
+		},
+		/** What a task's status says under some names, in that order. */
+		say: async (n: number, ...attrs: string[]) => {
+			const e = parseNdb(await c.readText(`tasks/${n}/status`))[0]!;
+			return attrs.map((a) => attrValues(e, a).join(" "));
 		},
 		/** The brief `seq` did not reach it, and the run says so on the board. */
 		miss(seq: number, why: string) {
@@ -628,6 +648,358 @@ describe("waiting for a task", () => {
 					"",
 				].join("\n"),
 			);
+		} finally {
+			await s.close();
+		}
+	});
+});
+
+describe("work that goes from agent to agent", () => {
+	/** worker-1 has a task of the coordinator's, and its turn is over. */
+	async function withTask1(more: Partial<BoardDraft> = {}) {
+		const s = await servedTasks();
+		s.post("coordinator", { to: ["worker-1"], kind: "brief", text: "Write the parser and its docs", ...more });
+		s.be("worker-1", { told: 1, busy: false });
+		/** `from` asks `to` for work that is about post `ref`. */
+		const ask = (from: string, to: string, ref: number, draft: Partial<BoardDraft> = {}) =>
+			s.post(from, { to: [to], kind: "brief", text: `${to}, please`, ref, ...draft });
+		return { ...s, ask };
+	}
+
+	it("makes a part of a task of the brief about it, and the one that waits for it goes on working", async () => {
+		const s = await withTask1();
+		try {
+			expect(await s.state(1)).toBe("input-required");
+			s.post("verifier", { to: ["worker-1"], text: "I need the docs to test it" });
+			// Any post about the task will do for its Ref.
+			const part = s.ask("worker-1", "worker-2", 2);
+			expect(part).toMatchObject({ seq: 3, to: ["worker-2"] });
+			expect(workOf(part.nostr!.tags)).toEqual({ had: [s.keyOf("coordinator")] });
+			expect(await s.say(3, "agent", "from", "parent", "whole", "state")).toEqual([
+				...["worker-2", "worker-1", "1", "", "submitted"],
+			]);
+			expect(await s.say(1, "part", "handed", "state", "why")).toEqual([
+				...["3", "", "working", "@worker-1 waits for @worker-2 (task 3)"],
+			]);
+			// A part is a task as any other: its agent may stop to ask. Who waits for it waits.
+			s.be("worker-2", { told: 3, busy: false });
+			expect([await s.state(3), await s.state(1)]).toEqual(["input-required", "working"]);
+
+			// The answer names no one. It goes to who asked for it, wakes them, and is in both tasks.
+			s.board.markRead("worker-1", 3);
+			const done = s.post("worker-2", { kind: "result", text: "The docs are in" });
+			expect(done).toMatchObject({ to: ["worker-1"] });
+			expect(done.wake).toBeUndefined();
+			expect(s.board.unreadFor("worker-1")).toEqual([4]);
+			expect(await s.say(3, "state", "post")).toEqual(["completed", "4"]);
+			expect((await s.c.readdir("tasks/1/history")).map((d) => d.name)).toEqual(["1", "2", "3", "4"]);
+			expect(JSON.parse(await s.read("tasks/3/json")).metadata).toMatchObject({ parent: "csv-1a2b/1" });
+			// The whole is not done with its part.
+			expect(await s.state(1)).toBe("input-required");
+			expect(await s.read("tasks/1/out")).toBe("");
+			s.post("worker-1", { kind: "result", text: "All of it", ref: 1 });
+			expect([await s.state(1), await s.read("tasks/1/out")]).toEqual(["completed", "All of it\n"]);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("gives a part back to who asked for it when it is refused, and says who else it waits for", async () => {
+		const s = await withTask1();
+		try {
+			s.ask("worker-1", "worker-2", 1);
+			s.ask("worker-1", "verifier", 1);
+			expect(await s.why(1)).toBe("@worker-1 waits for @worker-2 (task 2), @verifier (task 3)");
+			const no = s.post("worker-2", { kind: "reject", text: "Which docs?", ref: 2 });
+			expect(no.to).toEqual(["worker-1"]);
+			expect(await s.state(2)).toBe("rejected");
+			expect(await s.why(1)).toBe("@worker-1 waits for @verifier (task 3)");
+			// Its own turn goes on whoever it asked, and there is nothing to add then.
+			s.be("worker-1", { busy: true });
+			expect(await s.say(1, "state", "why")).toEqual(["working", ""]);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("hands a task on: the result of whoever has it now is the result of both, for who asked first", async () => {
+		const s = await withTask1();
+		try {
+			const words = "You know parsers better, @worker-2. Mind `a,b`.";
+			const on = s.ask("worker-1", "worker-2", 1, { text: words, whole: true });
+			// It has the task's own text, and wakes only the one it asks. Who asked first is told.
+			expect(on.text).toBe(withTask(words, "Write the parser and its docs"));
+			expect(on).toMatchObject({ to: ["worker-2", "coordinator"], wake: ["worker-2"], whole: true });
+			expect(workOf(on.nostr!.tags)).toEqual({
+				had: [s.keyOf("coordinator")],
+				whole: true,
+				asker: s.keyOf("coordinator"),
+			});
+			expect(await s.say(2, "parent", "whole", "state")).toEqual(["1", "yes", "submitted"]);
+			expect(await s.say(1, "part", "handed", "state", "why")).toEqual([
+				...["", "2", "working", "@worker-1 handed it on to @worker-2 (task 2)"],
+			]);
+			// What the one that handed it on says now is no result: another has the task.
+			s.post("worker-1", { kind: "result", text: "I handed it on", ref: 1 });
+			s.post("worker-1", { kind: "result", text: "So I am done" });
+			expect(await s.state(1)).toBe("working");
+			const wait = s.read("tasks/1/wait");
+
+			for (const id of ["coordinator", "worker-1"]) s.board.markRead(id, 4);
+			const done = s.post("worker-2", { kind: "result", text: "Landed" });
+			expect(done).toMatchObject({ to: ["coordinator", "worker-1"], wake: ["coordinator"] });
+			expect([s.board.unreadFor("coordinator"), s.board.unreadFor("worker-1")]).toEqual([[5], []]);
+			expect(await wait).toBe("completed\n");
+			expect(await Promise.all([1, 2].map((n) => s.say(n, "state", "post")))).toEqual([
+				["completed", "5"],
+				["completed", "5"],
+			]);
+			expect([await s.read("tasks/1/out"), await s.read("tasks/2/out")]).toEqual(["Landed\n", "Landed\n"]);
+			const { history } = JSON.parse(await s.read("tasks/1/json"));
+			expect(history.at(-1)).toMatchObject({ messageId: "csv-1a2b/5", role: "ROLE_AGENT" });
+			// What was made for it is asked of both.
+			expect(s.asked.at(-1)!.map((x) => x.id)).toEqual(["worker-1", "worker-2"]);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("gives a task that was handed on back when the other refuses it, and it can be handed on again", async () => {
+		const s = await withTask1();
+		try {
+			s.ask("worker-1", "worker-2", 1, { whole: true });
+			// One at a time has all of it, and one that is answered has nothing left.
+			expect(() => s.ask("worker-1", "verifier", 1, { whole: true })).toThrow(
+				"Post not sent: there is nothing of #1 left to hand on: @worker-2 (task 2) has it now.",
+			);
+			const no = s.post("worker-2", { kind: "reject", text: "Not me: I do not know C", ref: 2 });
+			// Who asked first is told, and has nothing to do about it.
+			expect(no).toMatchObject({ to: ["worker-1", "coordinator"], wake: ["worker-1"] });
+			expect([await s.state(2), await s.state(1)]).toEqual(["rejected", "input-required"]);
+
+			// The next one asks for a part of it, and hands that on: who asked for the part waits for it.
+			const next = s.ask("worker-1", "verifier", 1, { whole: true }).seq;
+			expect(await s.say(1, "handed", "why")).toEqual(["2 4", "@worker-1 handed it on to @verifier (task 4)"]);
+			const part = s.ask("verifier", "worker-2", next).seq;
+			const { to, wake } = s.post("worker-2", { kind: "result", text: "The tests", ref: part });
+			expect({ to, wake }).toEqual({ to: ["verifier"], wake: undefined });
+			s.post("verifier", { kind: "result", text: "Done", ref: next });
+			expect([await s.state(next), await s.state(1)]).toEqual(["completed", "completed"]);
+			expect(() => s.ask("worker-1", "worker-2", 1, { whole: true })).toThrow(
+				"there is nothing of #1 left to hand on: @verifier (task 4) has done it.",
+			);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("does not take a brief for someone who had the work before, however long the way", async () => {
+		const s = await withTask1();
+		try {
+			const two = s.ask("worker-1", "worker-2", 1).seq;
+			const three = s.ask("worker-2", "verifier", two, { whole: true });
+			expect(workOf(three.nostr!.tags)).toEqual({
+				had: [s.keyOf("coordinator"), s.keyOf("worker-1")],
+				whole: true,
+				asker: s.keyOf("worker-1"),
+			});
+			expect(() => s.ask("verifier", "worker-1", three.seq)).toThrow(
+				"Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #3 went from @coordinator to @worker-1 to @worker-2 to you. Do it yourself, ask an agent that did not have it, or refuse #3 and say why, which gives it back to @worker-2. To ask @worker-1 something, post a message.",
+			);
+			expect(() => s.ask("verifier", "coordinator", three.seq, { whole: true })).toThrow("@coordinator had this work");
+			// A message is no request for work, and one about something else is another matter.
+			s.post("verifier", { to: ["worker-1"], text: "Which docs do you mean?", ref: three.seq });
+			s.post("verifier", { to: ["worker-1"], kind: "brief", text: "Another thing" });
+			expect(await s.say(5, "agent", "parent")).toEqual(["worker-1", ""]);
+
+			// What came from another board says itself who had it there.
+			const far = s.fromTester("brief", "Test it", undefined, {
+				to: ["worker-2"],
+				on: ["worker-2"],
+				had: ["ab".repeat(32), s.keyOf("worker-1")],
+			}).seq;
+			expect(() => s.ask("worker-2", "worker-1", far)).toThrow(
+				"#6 went from an agent elsewhere to @worker-1 to @tester to you",
+			);
+			expect(() => s.ask("worker-2", "tester", far)).toThrow("@tester had this work before you");
+			expect(s.ask("worker-2", "verifier", far).to).toEqual(["verifier"]);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("says what a brief lacks", async () => {
+		const s = await withTask1();
+		try {
+			const post = (draft: Partial<BoardDraft>) => () => s.post("worker-1", { kind: "brief", text: "x", ...draft });
+			expect(post({})).toThrow("a brief asks an agent for work. Name the agent in to");
+			expect(post({ ref: 1 })).toThrow("name the agent that you ask for a part of #1 in to");
+			expect(post({ ref: 1, to: ["user"] })).toThrow("name the agent that you ask");
+			expect(post({ whole: true, to: ["worker-2"] })).toThrow("whole hands on a task that you have. Set ref");
+			expect(post({ whole: true, ref: 1, to: ["worker-2", "verifier"] })).toThrow("hand a task on to one agent");
+			expect(post({ kind: "message", whole: true })).toThrow("only a post that asks for work has whole or due");
+			expect(post({ kind: "result", due: s.later(0) + 9000 })).toThrow("only a post that asks for work");
+			expect(post({ to: ["worker-2"], due: s.later(0) })).toThrow(/^Post not sent: due is 2026-.*that time is over/);
+			expect(s.board.last).toBe(1);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("takes a result with no Ref for those it names, then for the coordinator, then for anyone", async () => {
+		const s = await withTask1();
+		try {
+			const own = s.brief(["worker-2"], "Write the tests");
+			const part = s.ask("worker-1", "worker-2", 1).seq;
+			s.be("worker-2", { told: part, busy: true });
+			const states = () => Promise.all([own, part].map(s.state));
+			// For someone who asked it for nothing: it is what it does for the coordinator.
+			s.post("worker-2", { to: ["verifier"], kind: "result", text: "The tests are in" });
+			expect(await states()).toEqual(["completed", "working"]);
+			const more = s.brief(["worker-2"], "And a second round");
+			s.be("worker-2", { told: more });
+			s.post("worker-2", { to: ["worker-1"], kind: "result", text: "The docs are in" });
+			expect([...(await states()), await s.state(more)]).toEqual(["completed", "completed", "working"]);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("tells a member's own process what to sign into a brief about its task", async () => {
+		const s = await withTask1({ due: START + 3_600_000 });
+		try {
+			const c = await Client.dial(s.addr, { uname: "worker-1" });
+			const ask = (what: string) => c.ask("agents/worker-1/ctl", what);
+			const said = `Task: 1\nHad: ${s.keyOf("coordinator")}\nAsker: ${s.keyOf("coordinator")}\nDue: 2026-12-22T11:00:00.000Z\n\nWrite the parser and its docs`;
+			expect(await ask("task 1")).toBe(said);
+			expect(await ask("task")).toBe(said);
+			expect(await ask("task 99")).toBe("Task: \nHad: \nAsker: \nDue: \n\n");
+			await expect(ask("task one")).rejects.toThrow("usage: task [seq]");
+			// With two open tasks it has to say which.
+			s.be("worker-1", { told: s.brief(["worker-1"], "Another") });
+			await expect(ask("task")).rejects.toThrow(
+				"you have 2 open tasks, #1 and #2: set ref to the number of the one that this is about",
+			);
+			// One that is with another is not among them.
+			s.ask("worker-1", "worker-2", 1, { whole: true });
+			expect(await ask("task")).toMatch(/^Task: 2\n/);
+			c.close();
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("knows who has a task that an agent elsewhere handed on, and takes its result for the task", async () => {
+		const s = await servedTasks();
+		try {
+			const n = s.brief(["tester"], "Test the parser");
+			// tester's board tells who asked, here, that one that this host knows only by its key has it now.
+			const helper = Signer.generate();
+			const [asker] = [s.keyOf("coordinator")];
+			const whole = { to: [helper.pubkey], had: [asker], whole: true, asker };
+			expect(s.fromTester("brief", "You do it", n, whole)).toMatchObject({
+				to: ["coordinator"],
+				wake: [],
+				whole: true,
+			});
+			expect(await s.say(2, "agent", "parent", "whole")).toEqual(["", "1", "yes"]);
+			expect(await s.say(1, "state", "why")).toEqual([
+				"working",
+				"@tester handed it on to an agent elsewhere (task 2)",
+			]);
+			// It writes, so the host knows its name. It refuses, and the coordinator is told, no more.
+			s.others.set("helper", helper);
+			const no = s.fromTester("reject", "No time", 2, { by: "helper" });
+			expect(no).toMatchObject({ from: "helper", to: ["coordinator"], wake: [] });
+			expect(await s.say(2, "agent", "state")).toEqual(["helper", "rejected"]);
+			expect(await s.say(1, "state", "why")).toEqual(["working", ""]);
+			// It takes it after all: its result is tester's, and the coordinator's to act on.
+			const on = s.fromTester("brief", "Please", n, whole).seq;
+			const done = s.fromTester("result", "It passes", on, { by: "helper" });
+			expect(s.board.unreadFor("coordinator")).toEqual([done.seq]);
+			expect(await s.say(1, "handed", "state", "post")).toEqual(["2 4", "completed", "5"]);
+			// Another post about it is one more of its task, and makes none: no one here is asked.
+			const more = s.fromTester("brief", "Check the docs", n, { to: [helper.pubkey], had: [asker] });
+			expect(await s.say(more.seq, "task")).toEqual(["1"]);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("names the members that wait for one that does not go on", async () => {
+		const s = await withTask1();
+		try {
+			s.ask("worker-1", "worker-2", 1);
+			s.brief(["worker-2"], "The coordinator is told anyway");
+			expect(s.files.waitingFor("worker-2")).toBe(
+				" @worker-1 waits for its result of #2: go on without it, or ask another agent.",
+			);
+			s.post("worker-2", { kind: "result", text: "Done", ref: 2 });
+			expect(s.files.waitingFor("worker-2")).toBe("");
+		} finally {
+			await s.close();
+		}
+	});
+});
+
+describe("a task with a time limit", () => {
+	const at = (ms: number) => new Date(START + ms).toISOString();
+	const until = async (is: () => boolean | Promise<boolean>) => {
+		for (let i = 0; !(await is()); i++) {
+			if (i > 500) throw new Error(`still not so: ${is}`);
+			await sleep(5);
+		}
+	};
+
+	it("gives a part no more time than its task has left", async () => {
+		const s = await servedTasks();
+		try {
+			const n = s.post("coordinator", { to: ["worker-1"], kind: "brief", text: "Go", due: START + 60_500 }).seq;
+			s.be("worker-1", { told: n });
+			const ask = (due?: number) =>
+				s.post("worker-1", { to: ["worker-2"], kind: "brief", text: "x", ref: n, ...(due ? { due } : {}) });
+			// A Nostr event tells the time in seconds: the board keeps to those.
+			expect(ask()).toMatchObject({ due: START + 60_000 });
+			expect(ask(START + 90_000)).toMatchObject({ due: START + 60_000 });
+			const short = ask(START + 30_000);
+			expect(short.nostr!.tags).toContainEqual(["expiration", String((START + 30_000) / 1000)]);
+			expect(await s.say(short.seq, "due")).toEqual([at(30_000)]);
+			s.later(60_000);
+			expect(() => ask()).toThrow(`Post not sent: #1 was needed by ${at(60_000)}, and that time is over.`);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("is canceled when its time is over: a read that waits has it, and one post tells both sides", async () => {
+		const s = await servedTasks();
+		try {
+			const due = START + 6000;
+			const n = s.post("coordinator", { to: ["worker-1"], kind: "brief", text: "Go", due }).seq;
+			s.be("worker-1", { told: n });
+			const part = s.post("worker-1", { to: ["worker-2"], kind: "brief", text: "x", ref: n }).seq;
+			const free = s.post("worker-1", { to: ["verifier"], kind: "brief", text: "No hurry" }).seq;
+			// The clock here moves a second a post, and the alarm is a real one: with 200 ms left, it rings then.
+			s.later(800);
+			const done = s.post("coordinator", { to: ["verifier"], kind: "brief", text: "Quick", due }).seq;
+			s.post("verifier", { kind: "result", text: "Done", ref: done });
+			const waits = [n, part].map((t) => s.read(`tasks/${t}/wait`));
+			expect(await Promise.all([n, part].map(s.state))).toEqual(["working", "submitted"]);
+			expect(await Promise.all(waits)).toEqual(["canceled\n", "canceled\n"]);
+			await until(() => s.board.entries.some((e) => e.from === "system"));
+			const said = s.board.entries.filter((e) => e.from === "system");
+			expect(said).toHaveLength(1);
+			expect(said[0]).toMatchObject({ to: ["coordinator", "worker-1", "worker-2"], ref: n });
+			expect(said[0]!.wake).toBeUndefined();
+			expect(said[0]!.text).toBe(
+				"Time is up, with no result, for #1, which @coordinator asked of @worker-1, and for #2, which @worker-1 asked of @worker-2. They are canceled: whoever was doing it can stop, and whoever asked for it does without it, or asks again with more time.",
+			);
+			expect(await s.why(part)).toBe(`it was needed by ${at(6000)}, and no result came by then`);
+			expect(await Promise.all([free, done].map(s.state))).toEqual(["submitted", "completed"]);
+			// One that comes late all the same is there for who asked.
+			s.post("worker-2", { kind: "result", text: "Sorry", ref: part });
+			expect(await s.state(part)).toBe("completed");
+			expect(await s.state(n)).toBe("canceled");
 		} finally {
 			await s.close();
 		}

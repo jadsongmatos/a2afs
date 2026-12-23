@@ -176,6 +176,12 @@ const whoHas = (t: TaskRecord) => `${t.parts.map(who).join(" and ")} (task ${t.n
 const handedOn = (t: TaskRecord, p: Part): TaskRecord | undefined =>
 	t.children.filter((c) => c.whole && c.brief.from === p.id).at(-1);
 
+/** Whether another has the whole of `p`'s task now: it is at work on it, or still to start. */
+const isElsewhere = (t: TaskRecord, p: Part): boolean => {
+	const other = handedOn(t, p);
+	return other !== undefined && isOpen(other);
+};
+
 /** The last result or refusal of any of its members, or the result of those it was handed on to. */
 const lastWord = (t: TaskRecord): BoardEntry | undefined =>
 	[
@@ -243,10 +249,10 @@ export function taskFiles(
 	 * The agents a brief is for, members or not: those its author named in To, whom its signature covers
 	 * (its `p` tags). The board adds to `to` whoever the text mentions, who is not asked for the work.
 	 * Only when To names no agent is it for the first one mentioned. The user, whom a post may be for
-	 * too, is no agent, and takes no task. A brief that hands on a task elsewhere also comes here when
-	 * who asked for the task is here: its agent may be one that this host knows only by its key.
+	 * too, is no agent, and takes no task. A brief that hands on a task elsewhere (`parent`) also comes
+	 * here when who asked for that is here: its agent may be one that this host knows only by its key.
 	 */
-	function partsOf(e: BoardEntry): Part[] {
+	function partsOf(e: BoardEntry, parent: TaskRecord | undefined): Part[] {
 		const own = new Map(keys());
 		const named = new Set((e.nostr?.tags ?? []).flatMap(([tag, key]) => (tag === "p" && key ? key : [])));
 		named.delete(own.get(USER) ?? "");
@@ -257,8 +263,8 @@ export function taskFiles(
 			return { part: { id, outside, told: false, now: { state: "submitted" as const } }, asked: named.has(key ?? "") };
 		});
 		const asked = agents.filter((a) => a.asked);
-		if (e.whole && !asked.length)
-			return [...named].map((key) => ({
+		if (named.size && !asked.length)
+			return [...(e.whole && parent ? named : [])].map((key) => ({
 				get id() {
 					return board.nameOf(key) ?? "";
 				},
@@ -289,9 +295,13 @@ export function taskFiles(
 	const left = (id: string): TaskRecord[] =>
 		known(id).filter((t) => {
 			const p = partOf(t, id)!;
-			const other = handedOn(t, p);
-			return !p.word && !t.late && !(other && (isOpen(other) || lastWord(other)?.kind === "result"));
+			return !p.word && !t.late && !isElsewhere(t, p) && !isDone(t, p);
 		});
+	/** Whether the one that `p` handed the task on to has done it. */
+	const isDone = (t: TaskRecord, p: Part): boolean => {
+		const other = handedOn(t, p);
+		return other !== undefined && together(other.parts).state === "completed";
+	};
 
 	/** The task of `id`'s that a post's Ref leads to, up the chain of Refs. */
 	function referred(e: Pick<BoardEntry, "ref">, id: string): TaskRecord | undefined {
@@ -329,18 +339,24 @@ export function taskFiles(
 	 * What a member's result answers: the task its Ref leads to. Members often leave the Ref out. A
 	 * result then stands for all that its author still has to answer: to those it names, if they asked it
 	 * for something; else to the coordinator; else to anyone. With nothing left to answer, it is a
-	 * further result of the last one. The coordinator ends the run with a result, which is its summary:
-	 * one of its own answers a task only by its Ref.
+	 * further result of the last one. It does not answer a task that another has now: that one will. The
+	 * coordinator ends the run with a result, which is its summary: one of its own answers a task only
+	 * by its Ref.
 	 */
 	function answered(e: BoardEntry): TaskRecord[] {
 		const had = answers.get(e);
 		if (had) return had;
-		const t = referred(e, e.from);
 		const mine = left(e.from);
 		const askedBy = (is: (id: string) => boolean) =>
 			mine.filter((x) => [askers(x).first ?? "", ...askers(x).between].some(is));
-		const open = [askedBy((id) => e.to.includes(id)), askedBy((id) => id === "coordinator"), mine];
-		const got = t ? [t] : e.from === "coordinator" ? [] : (open.find((some) => some.length) ?? known(e.from).slice(-1));
+		const one = referred(e, e.from);
+		const some = one
+			? [one]
+			: e.from === "coordinator"
+				? []
+				: ([askedBy((id) => e.to.includes(id)), askedBy((id) => id === "coordinator"), mine].find((x) => x.length) ??
+					known(e.from).slice(-1));
+		const got = some.filter((t) => !isElsewhere(t, partOf(t, e.from)!));
 		answers.set(e, got);
 		return got;
 	}
@@ -382,13 +398,14 @@ export function taskFiles(
 		if (!t || !p) return undefined;
 		const { had = [], asker } = workOf(t.brief.nostr?.tags ?? []);
 		const from = t.brief.nostr?.pubkey;
-		const other = handedOn(t, p);
 		const gone =
 			p.word?.kind === "result"
 				? `you answered it in #${p.word.seq}`
-				: other && (isOpen(other) || lastWord(other)?.kind === "result")
-					? `it is with ${whoHas(other)}`
-					: undefined;
+				: isElsewhere(t, p)
+					? `${whoHas(handedOn(t, p)!)} has it now`
+					: isDone(t, p)
+						? `${whoHas(handedOn(t, p)!)} has done it`
+						: undefined;
 		return {
 			n: t.n,
 			text: t.brief.text,
@@ -413,9 +430,10 @@ export function taskFiles(
 	/** File a post that is not a brief: with its author's task, and with those of the members it is for. */
 	function file(e: BoardEntry): void {
 		const about = (id: string) => referred(e, id) ?? known(id).at(-1) ?? [];
-		const mine = e.kind === "result" ? answered(e) : [about(e.from)].flat();
+		const answer = e.kind === "result" ? answered(e) : [];
+		const mine = answer.length ? answer : [about(e.from)].flat();
 		for (const t of new Set([...mine, ...mine.flatMap(lineage), ...e.to.flatMap(about)])) keep(t, e);
-		for (const t of mine) {
+		for (const t of e.kind === "result" ? answer : mine) {
 			const p = partOf(t, e.from)!;
 			if (p.outside) p.told = true;
 			if (e.kind === "result" || (e.kind === "reject" && e.ref === t.n)) p.word = e;
@@ -427,14 +445,14 @@ export function taskFiles(
 		const other = handedOn(t, p);
 		if (p.word && !(other && other.n > p.word.seq))
 			return { state: p.word.kind === "reject" ? "rejected" : "completed" };
-		if (other && together(other.parts).state === "completed") return { state: "completed" };
+		if (isDone(t, p)) return { state: "completed" };
 		if (closing) return p.now;
 		if (t.late)
 			return {
 				state: "canceled",
 				why: `it was needed by ${new Date(t.due!).toISOString()}, and no result came by then`,
 			};
-		if (other && isOpen(other)) return { state: "working", why: `${who(p)} handed it on to ${whoHas(other)}` };
+		if (isElsewhere(t, p)) return { state: "working", why: `${who(p)} handed it on to ${whoHas(other!)}` };
 		if (p.outside) {
 			const missed = src.outside?.missedBy(t.n, p.id);
 			if (missed) return { state: "failed", why: `the brief did not reach @${p.id}: ${missed}` };
@@ -523,9 +541,9 @@ export function taskFiles(
 	function onPost(e: BoardEntry): void {
 		if (ended) return;
 		// A brief for no one asks no one: it is a post like the others.
-		const parts = e.kind === "brief" ? partsOf(e) : [];
+		const parent = e.kind === "brief" ? referred(e, e.from) : undefined;
+		const parts = e.kind === "brief" ? partsOf(e, parent) : [];
 		if (parts.length) {
-			const parent = referred(e, e.from);
 			const t: TaskRecord = {
 				n: e.seq,
 				brief: e,
@@ -542,9 +560,13 @@ export function taskFiles(
 				changed: new Condition(),
 			};
 			tasks.push(t);
-			parent?.children.push(t);
 			keep(t, e);
-			if (parent) keep(parent, e);
+			if (parent) {
+				parent.children.push(t);
+				keep(parent, e);
+				const p = partOf(parent, e.from)!;
+				if (p.outside) p.told = true;
+			}
 			say(t, "state submitted");
 			if (t.due !== undefined) setAlarm();
 		} else if (e.kind !== "system" && e.kind !== "alert") file(e);
@@ -605,8 +627,7 @@ export function taskFiles(
 		// The youngest first: one that was handed on ends as the task it became.
 		for (const { t, p } of open.reverse()) {
 			if (p.word) continue;
-			const other = handedOn(t, p);
-			if (other && together(other.parts).state === "completed") p.now = { ...together(other.parts) };
+			if (isDone(t, p)) p.now = together(handedOn(t, p)!.parts);
 			else
 				p.now = done.has(p)
 					? { state: "completed", why: `the run was finished with ${who(p)}'s work in it` }

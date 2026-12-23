@@ -245,10 +245,15 @@ export class Outside implements OutsideNames {
 		if (!far.length || !event || !user || this.ended) return;
 		const up = new Map(this.list().map((a) => [a.id, a]));
 		const at = new Map<string, AgentUp[]>();
+		// A post from outside goes on from here when it is about work that someone else outside asked for.
+		const from = board.roster.includes(e.from) || e.from === USER ? undefined : up.get(e.from);
 		for (const id of far) {
 			const a = up.get(id);
-			if (a) at.set(a.addr, [...(at.get(a.addr) ?? []), a]);
-			else this.lost(e, [id], "it is not up now");
+			if (!a) this.lost(e, [id], "it is not up now");
+			// Only from its author's own computer does it go to another: to one there, it went at once.
+			else if (from && a.sys) {
+				if (a.sys !== from.sys) this.lost(e, [id], "only its author's own computer can send it there");
+			} else at.set(a.addr, [...(at.get(a.addr) ?? []), a]);
 		}
 		for (const [addr, agents] of at) {
 			const letter = { event, to: agents.map((a) => a.pubkey), replyTo: this.o.addr() };
@@ -272,7 +277,7 @@ export class Outside implements OutsideNames {
 		return this.missed.get(`${seq} ${id}`);
 	}
 
-	/** Tell a post's author that it did not reach someone it is for. */
+	/** Tell a post's author that it did not reach someone it is for; if it came from outside, those here that have it. */
 	private lost(e: BoardEntry, ids: string[], why: string): void {
 		const { board } = this.o;
 		if (this.ended) return;
@@ -282,7 +287,7 @@ export class Outside implements OutsideNames {
 			if (this.ended) return;
 			board.postSync("system", {
 				kind: "system",
-				...(board.roster.includes(e.from) || e.from === USER ? { to: [e.from] } : {}),
+				to: (this.guests.has(e.from) ? e.to : [e.from]).filter((id) => id === USER || board.roster.includes(id)),
 				ref: e.seq,
 				mentionsOnly: true,
 				text: `#${e.seq} did not reach ${ids.map((id) => `@${id}`).join(", ")}: ${why}`,

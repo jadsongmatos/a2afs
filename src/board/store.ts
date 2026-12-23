@@ -256,9 +256,10 @@ export class LocalBoard implements BoardBackend {
 	/**
 	 * Whom a draft is to: those its author named, whom its signature covers (`named`), and with them
 	 * the author of a request it refuses, and one outside the run whose post it answers, who cannot read
-	 * this board (`to`). And of a brief, what it says of its work, and the task that it is about. Throws
-	 * when it names someone who is not there, or refuses no request, or is too long for someone outside
-	 * the run, or asks for work that cannot be asked for so.
+	 * this board (`to`); a brief answers no one, and is for those it asks. And of a brief, what it says
+	 * of its work, and the task that it is about. Throws when it names someone who is not there, or
+	 * refuses no request, or is too long for someone outside the run, or asks for work that cannot be
+	 * asked for so.
 	 */
 	addressed(
 		author: BoardEntry["from"],
@@ -282,8 +283,9 @@ export class LocalBoard implements BoardBackend {
 					`Post not sent: #${asked.seq} is a ${asked.kind} post, not a request. Refuse a brief or a teammate's request.`,
 				);
 			if (!to.includes(asked.from)) to.push(asked.from);
-		} else if (asked && !this.isNotice(author) && this.isOutside(asked.from) && !to.includes(asked.from))
-			to.push(asked.from);
+		} else if (asked && draft.kind !== "brief" && !this.isNotice(author) && this.isOutside(asked.from)) {
+			if (!to.includes(asked.from)) to.push(asked.from);
+		}
 		this.checkOutside(to, draft.text ?? "");
 		return { to, named, ...this.workOf(author, draft, named) };
 	}
