@@ -131,6 +131,19 @@ describe("a post to an agent of another run", () => {
 		expect(await whois()).toMatch(/^@tester is not in this run. It has posted on this board, and it is not up now/);
 	});
 
+	it("refuses a post once its run is ending, and says so to the author", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1"]);
+		const b = await run(h, ["tester"]);
+		b.outside.closing();
+		const { entry } = await a.member("worker-1").post({ to: ["tester"], text: "are you there?" });
+		expect((await a.postBy("system")).text).toBe(`#${entry.seq} did not reach @tester: its run is ending`);
+		expect(b.board.entries).toEqual([]);
+		// What its own agents write in that time still goes out.
+		await b.member("tester").post({ to: ["worker-1"], text: "my last words" });
+		expect((await a.postBy("tester")).text).toBe("my last words");
+	});
+
 	it("tells the author, on its own board, when the post did not reach someone", async () => {
 		const h = host();
 		const a = await run(h, ["worker-1", "worker-2"]);

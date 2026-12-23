@@ -3011,6 +3011,7 @@ export class SwarmController implements SwarmSource {
 	private async doShutdown(outcome: RunResults["outcome"], summary?: string): Promise<RunResults> {
 		clearInterval(this.monitorTimer);
 		this.files.closing();
+		this.outside?.closing();
 		// Turns waiting to resume do not: the run is over.
 		for (const id of [...this.failures.keys()]) this.clearFailures(id);
 		this.queue = [];

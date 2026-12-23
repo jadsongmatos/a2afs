@@ -16,7 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { authFor, BoardFiles, signDraft } from "../src/board/files.ts";
-import { agentsUp } from "../src/board/outside.ts";
+import { agentsUp, type Outside } from "../src/board/outside.ts";
 import type { BoardDraft } from "../src/board/store.ts";
 import { cardFromNdb } from "../src/card.ts";
 import { loadContacts, shortKey } from "../src/contacts.ts";
@@ -913,6 +913,12 @@ describe("SwarmController with real Pi children", () => {
 			wire = await lab.wire();
 			for (const path of ["tasks", "tasks/ndb", `tasks/${n}/status`, `tasks/${m}/artifacts/ndb`])
 				await expect(wire.walk(path), path).rejects.toThrow("file does not exist");
+
+			// From the moment this run stops, no agent of it reads a post from there.
+			const { outside } = c as unknown as { outside: Outside };
+			const stopped = c.stop();
+			expect(() => outside.take("")).toThrow("its run is ending");
+			await stopped;
 		} finally {
 			hook = undefined;
 			wire?.close();

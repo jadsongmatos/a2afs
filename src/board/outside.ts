@@ -173,6 +173,7 @@ export class Outside implements OutsideNames {
 	private sending = new Map<string, Promise<void>>();
 	/** Why a post did not reach an agent outside, by its number and the agent's name. */
 	private missed = new Map<string, string>();
+	private ending = false;
 	private ended = false;
 
 	constructor(private o: OutsideOpts) {}
@@ -212,7 +213,7 @@ export class Outside implements OutsideNames {
 	/** Take a letter handed to this board: record its post, once, and answer with its number. */
 	take(text: string): string {
 		const { board } = this.o;
-		if (this.ended) throw new Error("the run has ended");
+		if (this.ending) throw new Error("its run is ending");
 		const { event, to: keys } = parseLetter(text);
 		const had = board.entries.find((e) => e.nostr?.id === event.id);
 		if (had) return letterAnswer(had.seq);
@@ -285,8 +286,14 @@ export class Outside implements OutsideNames {
 		});
 	}
 
-	/** The run has ended: it takes no more letters, and says no more. */
+	/** The run is ending. No one here reads a new post any more, so a letter is refused, and its author is told. */
+	closing(): void {
+		this.ending = true;
+	}
+
+	/** The run has ended: it says no more, either. */
 	end(): void {
+		this.closing();
 		this.ended = true;
 	}
 }
