@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { type Work, workTags } from "./board/work.ts";
 import { homeOf, KEY_FILE, PUBKEY_FILE } from "./home.ts";
+import type { Refused } from "./keys/revoked.ts";
 import type { BoardEntry, PostKind } from "./types.ts";
 
 /** A signed Nostr event (NIP-01). */
@@ -287,11 +288,11 @@ const tag = (e: NostrEvent, name: string) => e.tags.find((t) => t[0] === name)?.
 
 /**
  * Why an answer does not authenticate `pubkey` to this relay for this challenge, or undefined
- * when it does.
+ * when it does. No answer does once the user has revoked the key (`refused`).
  */
 export function checkAuthAnswer(
 	text: string,
-	want: { pubkey: string; relay: string; challenge: string; now?: number },
+	want: { pubkey: string; relay: string; challenge: string; refused?: Refused; now?: number },
 ): string | undefined {
 	let v: unknown;
 	try {
@@ -308,5 +309,5 @@ export function checkAuthAnswer(
 	if (Math.abs(e.created_at - now) > SKEW_S) return "the event's created_at is too far from now";
 	if (e.pubkey !== want.pubkey) return "the event is signed with another key";
 	const bad = verifyEvent(e);
-	return bad ? `the event is not valid: ${bad}` : undefined;
+	return bad ? `the event is not valid: ${bad}` : want.refused?.(want.pubkey);
 }

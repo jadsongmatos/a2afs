@@ -156,7 +156,9 @@ describe("a mailbox", () => {
 		const { text, taken } = mailFor("worker-1", h.env)!;
 		expect(text).toContain("From your mailbox: a message written to you");
 		expect(text.match(/delete/g)).toHaveLength(1);
-		expect(text).toContain("6 files in your mailbox are not shown, since they did not come from who they say: ");
+		expect(text).toContain(
+			"6 files in your mailbox are not shown, since nothing shows that they came from who they say: ",
+		);
 		expect(text).toContain("by-hand (it is not signed)");
 		taken();
 		const cur = readdirSync(join(h.dir, "mail", "worker-1", "cur"));

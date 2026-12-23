@@ -28,7 +28,8 @@ import {
 } from "../board/outside.ts";
 import { cardFromNdb, cardText, travelling } from "../card.ts";
 import { cleanText, type NostrEvent, type Signer } from "../identity.ts";
-import { checkCard } from "../introduction.ts";
+import { checkCard, postRefused } from "../introduction.ts";
+import { USER_THERE } from "../keys/revoked.ts";
 import { attrValue, attrValues, type Entry } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
 import { OREAD } from "../ninep/fcall.ts";
@@ -354,9 +355,12 @@ export class Peer {
 		const here = new Map<string, Listed>();
 		for (const l of this.list) {
 			try {
+				const why = registry.revoked.why(l.pubkey);
+				if (why) throw new Error(why);
 				here.set(names.nameOf(this.sys, l.agent, l.pubkey), l);
 			} catch (err) {
-				this.problems.push(`its ${l.agent} is left out: ${(err as Error).message}`);
+				const left = `its ${l.agent} is left out: ${(err as Error).message}`;
+				if (!this.problems.includes(left)) this.problems.push(left);
 			}
 		}
 		this.imp ??= await Import.open({
@@ -489,6 +493,8 @@ export class Peer {
 			throw new Error(`over ${LETTERS_A_MINUTE} posts in a minute from one computer: try again later`);
 		this.taken.push(now);
 		const { event, to } = parseLetter(text);
+		const why = postRefused(event, this.o.registry.revoked.why, USER_THERE);
+		if (why) throw new Error(why);
 		const from = await this.author(event.pubkey);
 		const mine = new Set(this.mine().map((a) => a.pubkey));
 		const at = new Map<string, string[]>();

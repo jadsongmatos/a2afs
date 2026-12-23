@@ -63,7 +63,7 @@ export class Registry {
 		this.root = join(dir, "agents");
 		this.presence = join(dir, "presence");
 		this.local = join(dir, "local");
-		this.revoked = new RevokedKeys(join(dir, "revoked"));
+		this.revoked = RevokedKeys.at(join(dir, "revoked"));
 	}
 
 	/** The registry of Pi's agent folder. */

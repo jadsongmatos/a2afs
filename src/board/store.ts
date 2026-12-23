@@ -55,6 +55,8 @@ export const PAGE = 50;
 export interface BoardKeys {
 	pubkeyOf(author: string): string | undefined;
 	signer(author: string): Signer | undefined;
+	/** Why nothing that is signed with a key counts here, once the user has revoked it (../keys/revoked.ts). */
+	refused?(pubkey: string): string | undefined;
 }
 
 /** The most characters a post to an agent outside the run may have: it goes to another board as one message (outside.ts). */
@@ -392,7 +394,8 @@ export class LocalBoard implements BoardBackend {
 		const given = draft.signed ? draft.text : cleanText(draft.text).trim();
 		if (!given.trim()) throw new Error("post_message needs some text");
 		const { to, named, work, task } = this.addressed(author, draft);
-		if (draft.introduces && author !== "system") checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces));
+		if (draft.introduces && author !== "system")
+			checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces), this.keys?.refused);
 		// Whoever gets a task handed on gets its text: a member's own process has put it there, and signed it.
 		const text = work.whole && task && !draft.signed ? withTask(given, task.text) : given;
 		const entry: BoardEntry = {
@@ -489,7 +492,9 @@ export class LocalBoard implements BoardBackend {
 	 * A post's Nostr event: the author's own signature checked, or made here by the author's signer.
 	 * Throws, with what to do, when the post is not the author's to make. Two posts alike, by one
 	 * author in one second, are one event: posted twice, they share it. A signed post comes only
-	 * through a connection its author authenticated, so no one else can post it again.
+	 * through a connection its author authenticated, so no one else can post it again. No post is taken
+	 * with a key that the user has revoked, but for the run's own notices, which say to the end what
+	 * becomes of it.
 	 */
 	private signature(
 		keys: BoardKeys,
@@ -510,6 +515,7 @@ export class LocalBoard implements BoardBackend {
 			const pubkey = keys.pubkeyOf(author);
 			if (!pubkey) throw new Error(`Post not sent: @${author} has no key in this run.`);
 			if (signed.pubkey !== pubkey) throw new Error(`Post not sent: it is signed with a key that is not @${author}'s.`);
+			this.believe(pubkey);
 			const e = { ...t, pubkey, sig: signed.sig };
 			const id = eventId(e);
 			const bad = verifyEvent({ ...e, id });
@@ -520,8 +526,15 @@ export class LocalBoard implements BoardBackend {
 		}
 		const signer = keys.signer(author);
 		if (!signer) throw new Error(`Post not sent: @${author} signs its own posts, and this one has no signature.`);
+		if (!this.isNotice(author)) this.believe(signer.pubkey);
 		const e = signer.sign(t);
 		return { id: e.id, pubkey: e.pubkey, created_at: e.created_at, tags: e.tags, sig: e.sig };
+	}
+
+	/** Throws, with the reason, when the user has revoked a key that signs a post. */
+	private believe(pubkey: string): void {
+		const why = this.keys?.refused?.(pubkey);
+		if (why) throw new Error(`Post not sent: ${why}. No board takes a post signed with it any more.`);
 	}
 
 	async post(author: BoardEntry["from"], draft: BoardDraft): Promise<BoardEntry> {

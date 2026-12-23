@@ -2,6 +2,12 @@
 // file (../remote/hosts.ts) and, like it, the user's alone. /swarm revoke adds an entry, one per key:
 //
 //	pubkey=3bf0c63f… revoked=2026-12-23T10:15:00Z name=worker-1
+//	pubkey=79be667e… revoked=2026-12-23T10:20:00Z sys=lab
+//
+//	pubkey=   the key
+//	revoked=  when the user said so
+//	name=     whose it was: an agent, by its name here, or user or system
+//	sys=      or the computer whose user had it, by its name in the hosts file
 //
 // From then on nothing signed with that key counts on this host: no board takes a post or a letter by it,
 // no connection proves anything with it, and its agent is not listed as up. Posts that a board has stay
@@ -19,16 +25,23 @@ import { attrValue, attrValues, formatEntry, parseNdb } from "../ndb.ts";
 /** The file, in Pi's agent folder. */
 export const revokedPath = (agentDir: string): string => join(agentDir, "ndb", "revoked");
 
-/** Why nothing that is signed with this key counts here, or undefined when it may count. */
-export type Refused = (pubkey: string) => string | undefined;
+/**
+ * Why nothing that is signed with this key counts here, or undefined when it may count: a clause, for a
+ * sentence that says what is refused. `user` is who the user is to its reader, "the user" if not given.
+ */
+export type Refused = (pubkey: string, user?: string) => string | undefined;
+
+/** The user, for a reader of another board, whose user may be someone else. */
+export const USER_THERE = "the user there";
 
 /** A key that the user has revoked. */
 export interface Revoked {
 	pubkey: string;
 	/** When they did it, an ISO time; "" when the entry does not say. */
 	at: string;
-	/** Whose key it was, by the name that one had here. */
+	/** Whose key it was, by the name that one had here; and for the user of another computer, the computer's. */
 	name?: string;
+	sys?: string;
 }
 
 const KEY = /^[0-9a-f]{64}$/;
@@ -43,6 +56,10 @@ export function inWords(on: string): string {
 /** " on 22 December 2026", or nothing when it is not known when. */
 export const onDay = (at: string): string => (at ? ` on ${inWords(at)}` : "");
 
+/** A revoked key, by its owner where the entry names one: agents and the user see names, not keys. */
+const whose = ({ name, sys }: Revoked): string =>
+	name ? `the key of @${name}` : sys ? `the key of the computer ${sys}` : "this key";
+
 /** A time as the files about keys have it: to the second, in UTC. */
 export const isoTime = (ms: number): string => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 
@@ -56,14 +73,21 @@ export function parseRevoked(text: string): { keys: Map<string, Revoked>; proble
 		if (!named.length) problems.push(`an entry has no pubkey=, so it revokes nothing: ${e[0]![0]!.attr}=…`);
 		for (const given of named) {
 			const pubkey = given.toLowerCase();
-			const name = attrValue(e, "name");
+			const [name, sys] = [attrValue(e, "name"), attrValue(e, "sys")];
 			if (!KEY.test(pubkey)) problems.push(`pubkey=${given.slice(0, 16)}… is not 64 hex digits, so it revokes nothing`);
 			else if (!keys.has(pubkey))
-				keys.set(pubkey, { pubkey, at: attrValue(e, "revoked") ?? "", ...(name ? { name } : {}) });
+				keys.set(pubkey, {
+					pubkey,
+					at: attrValue(e, "revoked") ?? "",
+					...(name ? { name } : {}),
+					...(sys ? { sys } : {}),
+				});
 		}
 	}
 	return { keys, problems };
 }
+
+const files = new Map<string, RevokedKeys>();
 
 export class RevokedKeys {
 	private stamp: string | undefined;
@@ -71,11 +95,18 @@ export class RevokedKeys {
 	/** Why the file cannot be read, while it cannot. */
 	private bad: string | undefined;
 
-	constructor(readonly path: string) {}
+	private constructor(readonly path: string) {}
+
+	/** Those of the file at `path`: one object for each file, which all of this process asks. */
+	static at(path: string): RevokedKeys {
+		const keys = files.get(path) ?? new RevokedKeys(path);
+		files.set(path, keys);
+		return keys;
+	}
 
 	/** Those of Pi's agent folder. */
 	static forAgentDir(dir: string): RevokedKeys {
-		return new RevokedKeys(revokedPath(dir));
+		return RevokedKeys.at(revokedPath(dir));
 	}
 
 	/** Read the file again if it has changed. */
@@ -110,20 +141,24 @@ export class RevokedKeys {
 		return this.now.keys.get(pubkey);
 	}
 
-	/** Why nothing that is signed with this key counts here, or undefined when it may. In words for whoever used it. */
-	readonly why: Refused = (pubkey) => {
+	readonly why: Refused = (pubkey, user = "the user") => {
 		const r = this.of(pubkey);
-		if (r) return `the user revoked this key${onDay(r.at)}, so nothing that it signs counts here`;
-		return this.bad && `no key is believed now: ${this.bad}`;
+		return r ? `${user} revoked ${whose(r)}${onDay(r.at)}` : this.unread;
 	};
 
-	/** Revoke a key now, at the user's word. One that is revoked already keeps its entry. */
-	add(pubkey: string, name?: string, now = Date.now()): Revoked {
+	/** Why no key is believed now, while the file is there and cannot be read. */
+	get unread(): string | undefined {
+		this.look();
+		return this.bad && `no key is believed now: ${this.bad}`;
+	}
+
+	/** Revoke a key now, at the user's word, and say whose it was. One that is revoked already keeps its entry. */
+	add(pubkey: string, of: Pick<Revoked, "name" | "sys"> = {}, now = Date.now()): Revoked {
 		if (!KEY.test(pubkey)) throw new Error("a public key is 64 lowercase hex digits");
 		const had = this.of(pubkey);
 		if (this.bad) throw new Error(this.bad);
 		if (had) return had;
-		const r: Revoked = { pubkey, at: isoTime(now), ...(name ? { name } : {}) };
+		const r: Revoked = { pubkey, at: isoTime(now), ...of };
 		mkdirSync(dirname(this.path), { recursive: true });
 		// The user may be half way through a line of their own: this entry starts a new one.
 		const text = this.stamp ? readFileSync(this.path, "utf8") : "";
@@ -131,6 +166,7 @@ export class RevokedKeys {
 			{ attr: "pubkey", val: r.pubkey },
 			{ attr: "revoked", val: r.at },
 			...(r.name ? [{ attr: "name", val: r.name }] : []),
+			...(r.sys ? [{ attr: "sys", val: r.sys }] : []),
 		];
 		appendFileSync(this.path, `${text && !text.endsWith("\n") ? "\n" : ""}${formatEntry([line])}`, { mode: 0o600 });
 		return r;

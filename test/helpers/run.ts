@@ -106,7 +106,8 @@ export async function startRun(
 		introduced: (who, by) => introductions.met(who, by),
 	});
 	board.outside = outside;
-	board.keys = { pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id), signer: (id) => signers.get(id) };
+	const refused = registry.revoked.why;
+	board.keys = { pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id), signer: (id) => signers.get(id), refused };
 	const views = ids.map(
 		(id): MemberView => ({
 			id,
@@ -178,7 +179,7 @@ export async function startRun(
 			return {
 				challenge: authMessage(challenge),
 				answer: (text) => {
-					const bad = checkAuthAnswer(text, { pubkey, relay: addr, challenge });
+					const bad = checkAuthAnswer(text, { pubkey, relay: addr, challenge, refused });
 					if (bad) throw new Error(bad);
 				},
 			};

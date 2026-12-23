@@ -6,7 +6,8 @@
 // All of it follows the hosts file (hosts.ts), which has only what the user accepts. Without one nothing here
 // happens at all: no timer, no key, no connection. A change to it is followed within two looks, also
 // on the connections that are open: a computer taken out is cut off, and an agent no longer offered
-// is off the list the other end has.
+// is off the list the other end has. So is a key that the user revokes (../keys/revoked.ts): that of a
+// computer cuts it off, that of an agent takes the agent off, and this computer's own ends them all.
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { agentsDir } from "../home.ts";
@@ -55,7 +56,7 @@ export class Remote {
 	private times: Times;
 	private keys: { user: Signer; system: Signer } | undefined;
 	private names: Names | undefined;
-	/** What the hosts file says, its stamp when it was read, and its stamp at the last look. */
+	/** What the hosts file says; and the stamp of all that it depends on, when it was read and at the last look. */
 	private hosts: Hosts | undefined;
 	private read = "";
 	private seen = "";
@@ -83,7 +84,7 @@ export class Remote {
 		this.timer = setInterval(() => void this.look(), this.times.tickMs);
 		this.timer.unref();
 		// The file as it is now: nobody has just begun to change it.
-		this.seen = stampOf(this.path);
+		this.seen = this.stamp();
 		await this.look();
 	}
 
@@ -124,9 +125,13 @@ export class Remote {
 		return this.looking;
 	}
 
+	private stamp(): string {
+		return [this.path, this.registry.revoked.path].map(stampOf).join("\n");
+	}
+
 	private async once(): Promise<void> {
 		// An editor may be half way through writing the file: it is read once a look finds it unchanged.
-		const stamp = stampOf(this.path);
+		const stamp = this.stamp();
 		const changed = stamp !== this.read && stamp === this.seen;
 		this.seen = stamp;
 		if (changed) {
@@ -145,9 +150,9 @@ export class Remote {
 		if (mine) await this.apply(this.hosts);
 		if (this.hosts.listen && !this.listener) await this.listen(this.hosts.listen);
 		this.warn([...this.hosts.problems.map((p) => `${this.path}: ${p}`), ...(this.trouble ? [this.trouble] : [])]);
-		// An agent of this host's own may have taken the name of another computer's.
+		// An agent of this host's own may have taken the name of another computer's, or its key be revoked.
 		const presence = stampOf(this.registry.presence);
-		if (presence !== this.presence) {
+		if (presence !== this.presence || changed) {
 			this.presence = presence;
 			for (const p of this.peers.values()) await p.renamed();
 		}
@@ -237,7 +242,7 @@ export class Remote {
 		try {
 			this.listener = await listenTls(at, {
 				signer: this.keys!.user,
-				accepted: (pubkey) => this.peers.has(pubkey),
+				accepted: (pubkey) => this.accepts(pubkey),
 				connected: (sock, pubkey, way) => {
 					const p = this.peers.get(pubkey);
 					// The end that dialed asks: this one serves; and the other way round.
@@ -252,6 +257,12 @@ export class Remote {
 		} catch (err) {
 			this.trouble = `cannot listen at ${at}: ${(err as Error).message}`;
 		}
+	}
+
+	/** Whether a computer may connect, by its user's key: neither that nor this one's own has just been revoked. */
+	private accepts(pubkey: string): boolean {
+		const { why } = this.registry.revoked;
+		return this.peers.has(pubkey) && !why(pubkey) && !why(this.keys!.user.pubkey);
 	}
 
 	private async drop(): Promise<void> {

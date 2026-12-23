@@ -21,7 +21,17 @@
 import type { AgentCard } from "./a2a.ts";
 import { cardFromNdb, travelling } from "./card.ts";
 import type { Introduced } from "./contacts.ts";
-import { CARD_KIND, cleanText, isEvent, publicKeyOf, type Signer, SKEW_S, verifyEvent } from "./identity.ts";
+import {
+	CARD_KIND,
+	cleanText,
+	isEvent,
+	type NostrEvent,
+	publicKeyOf,
+	type Signer,
+	SKEW_S,
+	verifyEvent,
+} from "./identity.ts";
+import type { Refused } from "./keys/revoked.ts";
 import { type Entry, formatEntry, parseNdb } from "./ndb.ts";
 import { agentDir } from "./registry.ts";
 import { hostsPath, isPlace, onlyHere, readHosts } from "./remote/hosts.ts";
@@ -143,8 +153,34 @@ export function introducedTo(reader: string, e: BoardEntry, about?: BoardEntry):
 	return { name: e.introduces, pubkey: checkCard(card).pubkey, by: by.from, bykey: by.nostr.pubkey, at: by.ts };
 }
 
-/** Throws unless the card in a draft shows who the agent it introduces is: one that this board knows by the key `pubkey`. */
-export function checkIntroduction({ introduces, card }: Introducing, pubkey: string | undefined): void {
+/** Why nobody can be introduced with a card, or undefined: the user has revoked its agent's key, or that of the user it names. */
+const cardRefused = (of: SignedCard, refused?: Refused, user?: string): string | undefined => {
+	const why = refused?.(of.pubkey, user) ?? refused?.(of.computer.pubkey, user);
+	return why && `@${of.agent} cannot be introduced, since ${why}`;
+};
+
+/**
+ * Why a signed post counts for nothing here, or undefined: the user has revoked its author's key, or one in
+ * the card of the agent that it introduces. `user` is who they are to its reader (keys/revoked.ts).
+ */
+export function postRefused(
+	e: Pick<NostrEvent, "pubkey" | "tags">,
+	refused: Refused,
+	user?: string,
+): string | undefined {
+	const card = e.tags.find((t) => t[0] === "card")?.[1];
+	return refused(e.pubkey, user) ?? (card === undefined ? undefined : cardRefused(checkCard(card), refused, user));
+}
+
+/**
+ * Throws unless the card in a draft shows who the agent it introduces is: one that this board knows by the
+ * key `pubkey`, which counts here (`refused`).
+ */
+export function checkIntroduction(
+	{ introduces, card }: Introducing,
+	pubkey: string | undefined,
+	refused?: Refused,
+): void {
 	const no = (why: string) => new Error(`Post not sent: ${why}`);
 	if (!card)
 		throw no(
@@ -157,6 +193,8 @@ export function checkIntroduction({ introduces, card }: Introducing, pubkey: str
 		throw no(`it does not show who @${introduces} is: ${(err as Error).message}`);
 	}
 	if (of.pubkey !== pubkey) throw no(`it introduces @${introduces} with the card of another agent.`);
+	const why = cardRefused(of, refused);
+	if (why) throw no(`${why}.`);
 }
 
 /** An entry as swarmfs writes it, or undefined when it cannot be written. */

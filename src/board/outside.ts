@@ -36,7 +36,8 @@ import {
 	SKEW_S,
 	verifyEvent,
 } from "../identity.ts";
-import { checkCard, type SignedCard } from "../introduction.ts";
+import { checkCard, postRefused, type SignedCard } from "../introduction.ts";
+import { USER_THERE } from "../keys/revoked.ts";
 import type { Mailboxes } from "../mail/maildir.ts";
 import { splitMessage } from "../message.ts";
 import { attrValue } from "../ndb.ts";
@@ -318,6 +319,8 @@ export class Outside implements OutsideNames {
 		const { board } = this.o;
 		if (this.ending) throw new Error(ENDING);
 		const { event, to: keys } = parseLetter(text);
+		const why = postRefused(event, this.o.registry.revoked.why, USER_THERE);
+		if (why) throw new Error(why);
 		const had = board.entries.find((e) => e.nostr?.id === event.id);
 		if (had) return letterAnswer(had.seq);
 		const of = (key: string) => [...board.roster, USER].find((id) => this.o.keyOf(id) === key);

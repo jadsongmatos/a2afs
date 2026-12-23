@@ -614,6 +614,53 @@ describe("whom a computer lets in", () => {
 	});
 });
 
+describe("a key that the user revokes", () => {
+	it("takes an agent of another computer off, with its posts, and then that computer, on the open connections", async () => {
+		const [a, b] = [computer(), computer()];
+		const there = await b.run(["tester", "helper"]);
+		await connected(a, b);
+		const here = await a.run(["worker-1"]);
+		const ask = async (to: string) =>
+			(await here.member("worker-1").post({ to: [to], text: `please test, ${to}` })).entry;
+		const asked = await ask("tester");
+		const got = await there.postBy("worker-1");
+		await ask("helper");
+
+		a.registry.revoked.add(publicKeyOf("tester", b.env)!, { name: "tester" });
+		expect(a.names()).not.toContain("tester");
+		const { entry } = await there.member("tester").post({ to: ["worker-1"], ref: got.seq, text: "it passes" });
+		const why = await until(() => there.outside.missedBy(entry.seq, "worker-1"));
+		expect(why).toMatch(/^the user there revoked the key of tester on \d+ \w+ \d{4}$/);
+		expect(here.board.entries.filter((e) => e.from !== "worker-1")).toEqual([]);
+		await until(() => a.remote.text().includes("lab: its tester is left out: the user revoked the key of @tester"));
+		// Nor does it come back with the next lists, while the other one is there as before.
+		await until(() => a.names().includes("helper"));
+		expect(a.names().sort()).toEqual(["helper", "worker-1"]);
+		await expect(ask("tester")).rejects.toThrow("Unknown member @tester");
+
+		a.registry.revoked.add(b.key, { sys: "lab" });
+		await until(() => !a.names().includes("helper"));
+		expect(a.remote.text()).toContain("- sys=lab is not accepted: its key was revoked on ");
+		expect(asked.seq).toBe(1);
+	});
+
+	it("ends every connection when it is this computer's own, and nobody can connect with it", async () => {
+		const [a, b] = [computer(), computer()];
+		await b.run(["tester"]);
+		await connected(a, b);
+		await until(() => a.names().includes("tester"));
+		const at = b.remote.listening!;
+		b.registry.revoked.add(b.key, { name: "user" });
+		await expect(wire(a, b)).rejects.toThrow();
+		await until(() => !a.names().includes("tester"));
+		await until(() => b.remote.listening === undefined);
+		const signal = AbortSignal.timeout(2000);
+		const dialed = dialTls(at, { signer: signerOf("user", a.env), pubkey: b.key, way: "ask", signal });
+		await expect(dialed).rejects.toThrow("connection refused");
+		expect(b.remote.text()).toContain("this computer's own key was revoked on ");
+	});
+});
+
 describe("a post cut on its way", () => {
 	it("is not sent half written, and says so when it did not arrive", async () => {
 		const [a, b] = [computer(), computer()];
