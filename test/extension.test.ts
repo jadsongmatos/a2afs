@@ -148,9 +148,10 @@ function fakeFactory(
 					text: d.text,
 				} as BoardEntry;
 				posts.push(e);
-				log.push(`post ${d.text}`);
+				log.push(`post ${d.text}${"card" in d ? ` with ${d.card}` : ""}`);
 				return e;
 			},
+			withCard: async (d) => ({ ...d, card: `the card of ${d.introduces}` }),
 			// Like the board: posts after `after` (all of them by default), at most `limit`.
 			read: (after = 0, limit?: number) => {
 				const entries = posts.filter((e) => e.seq > after).slice(0, limit);
@@ -523,6 +524,10 @@ describe("extension wiring", () => {
 		expect(f.active()).toEqual(expect.arrayContaining(["post_message", "read_board", "swarm_finish"]));
 		await f.tool("post_message", { text: "@worker-2 sizes in GiB" });
 		expect(f.log).toContain("post @worker-2 sizes in GiB");
+		// One that introduces an agent goes with that agent's signed card, which the model never sees.
+		const posted = await f.tool("post_message", { text: "@tester knows macOS", introduces: "tester" });
+		expect(f.log).toContain("post @tester knows macOS with the card of tester");
+		expect(posted.content[0]?.text).not.toContain("card");
 		await expect(f.swarmPlan()).rejects.toThrow(/already running/);
 		const done = await f.tool("swarm_finish", { summary: "merged" });
 		expect(done.content[0]?.text).toContain("finished (done)");

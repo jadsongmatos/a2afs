@@ -38,6 +38,7 @@ import {
 	signerOf,
 	verifyEvent,
 } from "../src/identity.ts";
+import { checkCard } from "../src/introduction.ts";
 import { draftText, parseEntry } from "../src/message.ts";
 import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
@@ -1069,6 +1070,20 @@ describe("SwarmController with real Pi children", () => {
 			const [, card] = said.nostr!.tags.find((t) => t[0] === "card")!;
 			for (const secret of ["computer=", said.nostr!.sig, (JSON.parse(card!) as { sig: string }).sig])
 				expect(JSON.stringify(stub.requests.slice(from))).not.toContain(secret);
+
+			// The coordinator has no process of its own: this one keeps its contacts, signs its card, and
+			// adds the card of whom it introduces to its posts.
+			await new BoardFiles(c.addr, "verifier", signerOf("verifier", env)).post({
+				to: ["coordinator"],
+				text: "@tester knows macOS",
+				introduces: "tester",
+			});
+			expect(c.whois("tester")).toContain("You have not worked with @tester yet. @verifier introduced it to you on");
+			const told = c.post(await c.withCard({ to: ["verifier"], text: "@tester knows macOS", introduces: "@tester" }));
+			expect(told).toMatchObject({ from: "coordinator", to: ["verifier"], introduces: "tester" });
+			const files = await Client.dial(c.addr, { uname: "none" });
+			const own = await files.readText("agents/coordinator/signed").finally(() => files.close());
+			expect(checkCard(own)).toMatchObject({ agent: "coordinator", pubkey: publicKeyOf("coordinator", env) });
 		} finally {
 			hook = undefined;
 			await c.stop();
@@ -1341,8 +1356,10 @@ describe("SwarmController with real Pi children", () => {
 			if (r.member !== "worker-1") return undefined;
 			if (r.step === 0) return { tool: "read_board" };
 			if (r.step === 1) {
-				// The coordinator posts after worker-1 read the board, just before it parks.
+				// The coordinator posts after worker-1 read the board, just before it parks. So does the user.
 				c.post({ text: "@worker-1 late note: use little-endian" });
+				const card = (c as unknown as { signedHere(id: string): string }).signedHere("coordinator");
+				c.board.postSync("user", { to: ["worker-1"], text: "it plans the work", introduces: "coordinator", card });
 				raced = true;
 				return { tool: "swarm_wait" };
 			}
@@ -1358,6 +1375,9 @@ describe("SwarmController with real Pi children", () => {
 			const toolText = JSON.stringify(handed.messages.at(-1));
 			expect(toolText).toContain("not parked");
 			expect(toolText).toContain("late note");
+			// Whom a post introduces is learned here as in read_board.
+			const contacts = loadContacts("worker-1", { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") });
+			expect(contacts.find((x) => x.name === "coordinator")?.introduced).toMatchObject({ by: "user" });
 			// Handled inside the same turn: no second wake, nothing left unread.
 			expect(c.snapshot().members.find((m) => m.id === "worker-1")!.wakes).toBe(1);
 			expect(c.board.unreadFor("worker-1")).toEqual([]);
