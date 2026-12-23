@@ -26,6 +26,7 @@ import {
 } from "./home.ts";
 import { signerOf } from "./identity.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
+import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
@@ -179,7 +180,12 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// The member's key, read once by its own process: it authenticates the connection and signs each
 	// post. No tool reads it (home.ts othersFiles), so the model never sees it.
 	const board = new BoardFiles(addr, member, signerOf(member));
-	pi.on("session_shutdown", () => board.close());
+	// What its commands leave running in the background ends with the member (programs.ts).
+	const programs = new Programs();
+	pi.on("session_shutdown", async (event) => {
+		board.close();
+		if (event.reason === "quit") await programs.end();
+	});
 	// The member's own folder (home.ts): its SOUL.md, or its role's default, and its memory.md. Both
 	// are read once, when the member starts, so its system prompt stays the same all run: a note it
 	// keeps now is for its later runs. No other agent reads them, and this member reads no one else's.
@@ -238,7 +244,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	const snapshots = new Map<string, Record<string, string>>();
 	let ran: { before: Record<string, string>; after: Record<string, string> } | undefined;
 	const snapshot = () => Object.fromEntries(folderFiles(process.cwd()));
-	pi.on("tool_call", (event) => {
+	pi.on("tool_call", (event, ctx) => {
+		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 		const env = process.env;
 		if (event.toolName === "bash") {
 			const command = (event.input as { command?: unknown }).command;
