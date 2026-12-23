@@ -705,7 +705,8 @@ export class SwarmController implements SwarmSource {
 			keys: () => this.pubkeys,
 			hangUp: (id) => this.server.hangUp(id),
 			isMember: (id) => this.members.has(id),
-			stop: (id, text) => this.stopMember(id, text),
+			// It is off the host's list of who is up at once, for the programs that read the file themselves too.
+			stop: (id, text) => Promise.all([this.stopMember(id, text), this.register()]),
 			end: (why) => this.endStuck(why),
 			notice: (text) => opts.onNotice?.(text),
 			...(opts.revokedLookMs ? { lookMs: opts.revokedLookMs } : {}),

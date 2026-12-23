@@ -40,6 +40,7 @@ import {
 	verifyEvent,
 } from "../src/identity.ts";
 import { checkCard } from "../src/introduction.ts";
+import { onDay } from "../src/keys/revoked.ts";
 import { waiting } from "../src/mail/maildir.ts";
 import { sendTyped } from "../src/mail/typed.ts";
 import { draftText, parseEntry } from "../src/message.ts";
@@ -245,6 +246,15 @@ function plan(): SwarmPlan {
 			{ id: "monitor", role: "monitor", workspace: { kind: "none" }, brief: "rules" },
 		],
 	};
+}
+
+/** The same team, whose worker has another name: these tests share one agent folder, where an agent's key stays. */
+function teamOf(worker: string): SwarmPlan {
+	const p = plan();
+	const workspace = { kind: "worktree" as const, branch: `swarm/${worker}` };
+	p.members[1] = { id: worker, role: "worker", workspace, brief: "Build reader.py" };
+	p.members[2]!.brief = `Verify ${worker}`;
+	return p;
 }
 
 /** The same team, with a second worker. */
@@ -686,6 +696,123 @@ describe("SwarmController with real Pi children", () => {
 			await c.finish("All done");
 		}
 		expect(existsSync(c.userSocket!)).toBe(false);
+	}, 120_000);
+
+	it("refuses the next post and the connection of a member whose key the user revokes, stops it and says why", async () => {
+		const mentions: BoardEntry[] = [];
+		const notices: string[] = [];
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		hook = (r) => {
+			if (r.member === "verifier") return { tool: "swarm_wait" };
+			if (r.member !== "ada") return undefined;
+			if (r.step === 0) return { tool: "post_message", args: { text: "The reader is half done" } };
+			if (r.step === 1) return { tool: "post_message", args: { text: "The reader is done" }, after: held };
+			return { tool: "swarm_wait" };
+		};
+		// The run looks at the file when the test says so: until then only the board and the files refuse the key.
+		const c = controller(repo(), {}, mentions, undefined, undefined, {
+			plan: teamOf("ada"),
+			onNotice: (text) => notices.push(text),
+			revokedLookMs: 3_600_000,
+		});
+		const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		const registry = Registry.forAgentDir(env.PI_CODING_AGENT_DIR);
+		const signIn = () => Client.dial(c.addr, { uname: "ada", auth: authFor(signerOf("ada", env), c.addr) });
+		const asked = (step: number) => stub.requests.find((r) => r.member === "ada" && r.step === step);
+		const ada = () => c.snapshot().members.find((m) => m.id === "ada")!;
+		try {
+			await c.start();
+			await until(() => asked(1) !== undefined, 30_000, "ada's second post");
+			const mine = await signIn();
+			let over = false;
+			mine.onHangup(() => {
+				over = true;
+			});
+			const { at, pubkey } = registry.revoked.add(publicKeyOf("ada", env)!, { name: "ada" });
+			const on = onDay(at);
+			release();
+			// Its next post is refused, with the reason, and so is whoever comes with that key.
+			await until(() => asked(2) !== undefined, 30_000, "the answer to ada's second post");
+			expect(JSON.stringify(asked(2)!.messages.at(-1))).toContain(
+				`Post not sent: the user revoked the key of @ada${on}. No board takes a post signed with it any more.`,
+			);
+			await expect(signIn()).rejects.toThrow(`the user revoked the key of @ada${on}`);
+			// One that was open says nothing more either, though it is there until the run looks.
+			await expect(mine.readText("goal")).resolves.toContain("test goal");
+			c.revoked.look();
+			await until(() => ada().state === "stopped", 30_000, "ada stopped");
+			await until(() => over, 5000, "its connection ended");
+			const what =
+				"the run takes no post and no connection with it any more, so ada is stopped. What it did and posted until now stays.";
+			expect(notices).toEqual([`You revoked the key of ada${on}: ${what}`]);
+			expect(ada().activity).toBe("stopped: its key is revoked");
+			await until(() => mentions.length > 0, 10_000, "the coordinator's notice");
+			expect(mentions).toMatchObject([
+				{ from: "system", to: ["coordinator"], text: `The user revoked the key of ada${on}: ${what}` },
+			]);
+			// Its first post stays, whois says what became of its key, and it is up for no one.
+			expect(c.board.entries.filter((e) => e.from === "ada").map((e) => e.text)).toEqual(["The reader is half done"]);
+			expect(c.whois("ada")).toContain(
+				`Careful: the user revoked the key of @ada${on}. Nothing that is signed with it is taken any more, on any board of this computer. What is on this board was posted before that.`,
+			);
+			expect(agentsUp(registry).map((a) => a.id)).toEqual(expect.arrayContaining(["verifier"]));
+			expect(agentsUp(registry).map((a) => a.id)).not.toContain("ada");
+			await until(() => !readFileSync(registry.presence, "utf8").includes(pubkey), 5000, "the registry's file");
+			// It does not come back to this run, and the run goes on without it.
+			expect(await c.replace("ada")).toBe(`@ada cannot start again, since the user revoked the key of @ada${on}`);
+			expect(c.snapshot().phase).toBe("running");
+			expect(c.post({ text: "@verifier go on without ada" }).to).toEqual(["verifier"]);
+		} finally {
+			hook = undefined;
+			rmSync(registry.revoked.path, { force: true });
+		}
+	}, 120_000);
+
+	it("stops a member in the middle of its turn by itself, and ends when the user's own key is revoked", async () => {
+		const notices: string[] = [];
+		hook = (r) => {
+			if (r.member === "verifier") return { tool: "swarm_wait" };
+			// Its model never answers: the turn goes on until something ends it.
+			return r.member === "bea" ? { stream: ["hang"] } : undefined;
+		};
+		const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		const { revoked } = Registry.forAgentDir(env.PI_CODING_AGENT_DIR);
+		const start = async () => {
+			const c = controller(repo(), {}, [], undefined, undefined, {
+				plan: teamOf("bea"),
+				onNotice: (text) => notices.push(text),
+			});
+			await c.start();
+			return c;
+		};
+		try {
+			const c = await start();
+			const bea = () => c.snapshot().members.find((m) => m.id === "bea")!;
+			await until(() => stub.count("bea") > 0 && bea().state === "working", 30_000, "bea at work");
+			const on = onDay(revoked.add(publicKeyOf("bea", env)!, { name: "bea" }).at);
+			await until(() => bea().state === "stopped", 30_000, "bea stopped");
+			expect(notices[0]).toMatch(`You revoked the key of bea${on}: `);
+			// It has no part in another run either, until it has a new key.
+			await expect(start()).rejects.toThrow(
+				`@bea cannot take part in a run, since the user revoked the key of @bea${on}. To give it a new one: /swarm new-key bea`,
+			);
+			// Nobody's word is the user's any more, so this run cannot go on.
+			revoked.add(publicKeyOf("user", env)!, { name: "user" });
+			await until(() => c.snapshot().phase === "stopped", 30_000, "the end of the run");
+			await until(() => notices.length > 1, 10_000, "the reason");
+			expect(notices[1]).toContain(
+				`The swarm stopped because it cannot go on: the key of user was revoked${on}, and no run goes on without it: /swarm new-key user makes a new one.`,
+			);
+			expect(c.board.entries.at(-1)).toMatchObject({ from: "system" });
+			rmSync(revoked.path);
+			await (await start()).stop();
+		} finally {
+			hook = undefined;
+			rmSync(revoked.path, { force: true });
+		}
 	}, 120_000);
 
 	it("is in /swarm runs beside another run and another computer's agents, and then among the finished", async () => {

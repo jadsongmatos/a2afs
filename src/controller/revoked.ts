@@ -102,7 +102,8 @@ export class RevokedInRun {
 		this.run.hangUp(id);
 		const trouble = (err: Error) => this.run.notice(`${id}'s key was revoked${on}, and then: ${err.message}`);
 		if (!this.run.isMember(id)) {
-			void this.run.end(`the key of ${id} was revoked${on}, and no run goes on without it`).catch(trouble);
+			const next = `no run goes on without it: /swarm new-key ${id} makes a new one`;
+			void this.run.end(`the key of ${id} was revoked${on}, and ${next}`).catch(trouble);
 			return;
 		}
 		const what = `the run takes no post and no connection with it any more, so ${id} is stopped. What it did and posted until now stays`;
