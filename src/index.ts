@@ -18,6 +18,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import { shortError } from "./controller/resume.ts";
@@ -176,6 +177,8 @@ export interface LiveSwarm extends SwarmSource {
 		text: string;
 		kind?: "message" | "result" | "reject" | "brief";
 		ref?: number;
+		whole?: boolean;
+		due?: number;
 	}): BoardEntry;
 	/**
 	 * After a coordinator post, or an attempt the board refused (`failed`): a note for the coordinator
@@ -197,8 +200,9 @@ export interface LiveSwarm extends SwarmSource {
 	 */
 	setCoordinatorBusy(busy: boolean, failed?: string): void;
 	recordCoordinatorUsage(delta: Usage): void;
-	/** The coordinator's whois: who a name on the board is, from the run and its contacts. */
+	/** The coordinator's whois: who a name on the board is, from the run and its contacts, and who has a skill. */
 	whois?(name: string): string;
+	whoCan?(skill: string): string;
 	/** The coordinator's SWARM.md prompt (team and board). Its soul comes in a section of its own. */
 	coordinatorPrompt?(): string;
 	/** SWARM.md's `wake: coordinator` (the finish rule and the next action), sent with its board posts. */
@@ -301,7 +305,7 @@ export const defaultFactory: SwarmFactory = (opts) => {
 	return Object.assign(c, {
 		read: (since: number | undefined, limit?: number) =>
 			c.board.readSync(since ?? c.board.cursors.get("coordinator") ?? 0, "coordinator", limit),
-		postAsUser: (text: string) => c.board.postSync("user", { text }),
+		postAsUser: (text: string) => c.board.postSync("user", userDraft(text)),
 	});
 };
 
@@ -1014,6 +1018,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					}),
 				),
 				ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
+				...ASK_FIELDS,
 			}),
 			executionMode: "sequential",
 			async execute(_id, params) {
@@ -1021,7 +1026,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				let said: string;
 				let failed: string | undefined;
 				try {
-					said = postedText(swarm.post(params));
+					const { text, to, ref } = params;
+					said = postedText(swarm.post({ text, ...(to ? { to } : {}), ...(ref ? { ref } : {}), ...asked(params) }));
 				} catch (err) {
 					failed = (err as Error).message;
 					said = failed;
@@ -1074,11 +1080,15 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			promptSnippet: WHOIS.snippet,
 			promptGuidelines: [...WHOIS.guidelines],
 			defaultActive: false,
-			parameters: Type.Object({ name: Type.String({ description: WHOIS.name }) }),
+			parameters: Type.Object({
+				name: Type.Optional(Type.String({ description: WHOIS.name })),
+				skill: Type.Optional(Type.String({ description: WHOIS.skill })),
+			}),
 			async execute(_id, params) {
 				const swarm = needLive();
+				if (params.skill && swarm.whoCan) return { content: text(swarm.whoCan(params.skill)), details: {} };
 				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
-				return { content: text(swarm.whois(params.name)), details: {} };
+				return { content: text(swarm.whois(params.name ?? "")), details: {} };
 			},
 		});
 
@@ -1225,7 +1235,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (!action || action.type === "close") return;
 			const swarm = running();
 			if (action.type === "post") {
-				const msg = await ctx.ui.input("Post to the board as you", "@worker-1 …");
+				const msg = await ctx.ui.input("Post to the board as you", "@worker-1 …, or brief: @worker-1 … for work");
 				if (!msg?.trim()) return;
 				if (swarm) ctx.ui.notify(`Posted #${swarm.postAsUser(msg).seq}`, "info");
 				else ctx.ui.notify("Fixture mode: nothing is posted.", "info");

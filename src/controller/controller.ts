@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, w
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
+import { skillText } from "../asking.ts";
 import {
 	authFor,
 	type BoardHandler,
@@ -1839,6 +1840,11 @@ export class SwarmController implements SwarmSource {
 			this.coordinatorContacts,
 			here ? [] : registryCards(this.registry, id),
 		);
+	}
+
+	/** The coordinator's whois for a skill (asking.ts). */
+	whoCan(skill: string): string {
+		return skillText(skill, this.files.agents(), "coordinator");
 	}
 
 	/** The coordinator's placeholder values, with the run's live finish rule. */

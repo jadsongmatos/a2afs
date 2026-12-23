@@ -45,7 +45,7 @@
 // the run authenticated with the user's key (USER_SOCKET): the user's shell posts there.
 import { dirname, join } from "node:path";
 import { type AgentCard, isAgentId } from "../a2a.ts";
-import { cardText, cardToNdb, ndbText } from "../card.ts";
+import { cardFromNdb, cardText, cardToNdb, ndbText } from "../card.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
 import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
 import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
@@ -516,6 +516,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 	changed(): void;
 	closing(): void;
 	end(finished?: boolean): Promise<void>;
+	/** The agents in agents/, with their cards: the run's own, and those outside it. */
+	agents(): { id: string; card: AgentCard }[];
 	/** Who waits for work that `id` was asked for, in words, for a notice that it does not go on; "" when no member does. */
 	waitingFor(id: MemberId): string;
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
@@ -740,6 +742,13 @@ export function swarmFiles(src: SwarmFilesSource): {
 			office.end();
 			await tasks?.end(finished);
 		},
+		agents: () => [
+			...agents().flatMap((v) => {
+				const card = src.card(v.id);
+				return card ? [{ id: v.id, card }] : [];
+			}),
+			...outside(),
+		],
 		waitingFor: (id) => tasks?.waitingFor(id) ?? "",
 		contact(id) {
 			const far = outside().find((a) => a.id === id);
@@ -929,6 +938,15 @@ export class BoardFiles {
 		if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return undefined;
 		const c = await this.client();
 		return c.readText(`contacts/${name}`).catch(() => undefined);
+	}
+
+	/** The agents in the run's files, with their cards: the run's own, and those outside it. */
+	async agents(): Promise<{ id: string; card: AgentCard }[]> {
+		const c = await this.client();
+		const names = (await c.readdir("agents")).map((d) => d.name);
+		// One may be gone since: then it has no card, and cannot be asked.
+		const cards = names.map((id) => c.readText(`agents/${id}/card`).then((t) => cardFromNdb(parseNdb(t)[0]!)));
+		return (await Promise.allSettled(cards)).flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
 	}
 
 	/** The run's authors and their public keys, from its ndb. */
