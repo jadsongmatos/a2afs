@@ -918,7 +918,7 @@ describe("SwarmController with real Pi children", () => {
 			expect(((await c.finish("Done")) as RunResults).outcome).toBe("done");
 			// The finish ended the worker's task, and the reads that waited for it had that before the files went.
 			expect((await Promise.all(waits)).map((b) => Buffer.from(b).toString())).toEqual(["completed\n", "completed\n"]);
-			expect(await cat).toBe(FUSE ? "completed\n" : expect.stringContaining("No such file"));
+			expect(await cat).toEqual(FUSE ? "completed\n" : expect.stringContaining("No such file"));
 			expect(await status).toMatch(/state input-required\nstate completed\n$/);
 			user.close();
 		} finally {
