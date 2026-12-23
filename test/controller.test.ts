@@ -1289,7 +1289,8 @@ describe("SwarmController with real Pi children", () => {
 				},
 				verifier: () => {
 					const part = first(c, "worker-1", "brief");
-					if (!part || first(c, "verifier", "result")) return;
+					// It reads the part before it answers, also when that came before its own first turn.
+					if (!part || (c.board.cursors.get("verifier") ?? 0) < part.seq || first(c, "verifier", "result")) return;
 					// It names no one: its answer goes to whoever asked.
 					return { ...post({ kind: "result", ref: part.seq, text: "It reads an empty file" }), after: opened };
 				},
