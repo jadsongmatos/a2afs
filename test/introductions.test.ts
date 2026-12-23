@@ -214,16 +214,26 @@ describe("an agent on a computer that the user has not accepted", () => {
 
 describe("an agent that the user does not offer to a computer", () => {
 	it("is not introduced to that computer's agents either, whoever knows both", async () => {
-		const { home, lab, here, there } = await three();
+		const { home, here, there } = await three();
 		const me = here.member("worker-1");
 		await me.post({ to: ["tester"], text: "@worker-2 wrote it", introduces: "worker-2" });
 		const lost = await until(() => here.board.entries.find((e) => e.from === "system"), "the refusal");
 		expect(lost.text).toBe("#1 did not reach @tester: it introduces worker-2, whom the user does not offer to lab");
 		expect(lost.to).toEqual(["worker-1"]);
 		expect(there.board.entries).toEqual([]);
+		// It can write there itself, to be answered. That computer has its name then, and still not its card.
+		await here.member("worker-2").post({ to: ["tester"], text: "hello" });
+		await there.postBy("worker-2");
+		const c = await there.dial();
+		expect(await c.readText("contacts/worker-2")).toContain("pubkey=");
+		for (const [file, what] of [
+			["signed", "signed card"],
+			["status", "status"],
+		])
+			await expect(c.readText(`agents/worker-2/${file}`)).rejects.toThrow(`its ${what} is not offered`);
 		// Once the user offers it, it is.
 		home.accept(`${readFileSync(home.hosts, "utf8").replace("offer=worker-1", "offer=worker-1 offer=worker-2")}`);
-		await until(() => lab.names().includes("worker-2"));
+		await until(() => c.readText("agents/worker-2/signed").catch(() => ""), "its card on lab");
 		await me.post({ to: ["tester"], text: "@worker-2 wrote that", introduces: "worker-2" });
 		expect(await there.postBy("worker-1")).toMatchObject({ introduces: "worker-2", text: "@worker-2 wrote that" });
 	});
