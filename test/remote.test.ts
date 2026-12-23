@@ -660,7 +660,11 @@ describe("a key that the user revokes", () => {
 		const signal = AbortSignal.timeout(2000);
 		const dialed = dialTls(at, { signer: signerOf("user", a.env), pubkey: b.key, way: "ask", signal });
 		await expect(dialed).rejects.toThrow("connection refused");
+		expect(b.remote.text()).toMatch(
+			/^This computer's key: \w{64}\. It is not believed any more: you revoked your own key on \d+ \w+ \d{4}\. \/swarm new-key user makes a new one\.\n/,
+		);
 		expect(b.remote.text()).toContain("this computer's own key was revoked on ");
+		expect(b.remote.text()).not.toContain("To accept a computer");
 	});
 });
 

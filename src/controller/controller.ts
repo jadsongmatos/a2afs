@@ -19,7 +19,7 @@ import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
 import type { Standing, TaskSource } from "../board/tasks.ts";
 import { cardText, memberCard, writesSpecs } from "../card.ts";
-import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
+import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
 import { cardContent, introducedTo, signCard, thisComputer, withCard } from "../introduction.ts";
@@ -694,10 +694,7 @@ export class SwarmController implements SwarmSource {
 		});
 		this.server = new Server({
 			owner: ownerName(),
-			attach: (uname, aname) => {
-				this.revoked.check(uname);
-				return this.files.attach(uname, aname);
-			},
+			attach: (uname, aname) => this.files.attach(uname, aname),
 			auth: (uname) => this.authConversation(uname),
 		});
 		this.revoked = new RevokedInRun({
@@ -1906,7 +1903,7 @@ export class SwarmController implements SwarmSource {
 		return whoisText(
 			id,
 			here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
-			this.coordinatorContacts,
+			asNow(this.coordinatorContacts, this.env),
 			here ? [] : registryCards(this.registry, id),
 			loadContacts("coordinator", this.env),
 		);

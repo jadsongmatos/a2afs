@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { handOver } from "../src/board/outside.ts";
 import { cardText, memberCard } from "../src/card.ts";
-import { keepIntroduced, loadContacts, meetTeam, shortKey, whoisText } from "../src/contacts.ts";
+import { asNow, keepIntroduced, loadContacts, meetTeam, shortKey, whoisText } from "../src/contacts.ts";
 import { homeOf, makeHome } from "../src/home.ts";
 import { makeKey, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
 import { cardContent, signCard } from "../src/introduction.ts";
@@ -368,8 +368,10 @@ describe("a new key", () => {
 		const h = host();
 		agent(h, "verifier");
 		const old = agent(h, "worker-1");
-		const met = (run: string, day: string) =>
-			meetTeam("verifier", run, [["worker-1", publicKeyOf("worker-1", h.env)!]], h.env, Date.parse(day));
+		const met = (run: string, day: string) => {
+			const team: [string, string][] = [["worker-1", publicKeyOf("worker-1", h.env)!]];
+			return asNow(meetTeam("verifier", run, team, h.env, Date.parse(day)), h.env);
+		};
 		met("run-a", "2026-12-18");
 		met("run-b", "2026-12-19");
 		const { pubkey } = giveKey("worker-1", h.env, DAY);
@@ -392,10 +394,10 @@ describe("a new key", () => {
 		const whois = (contacts = loadContacts("verifier", h.env), changed?: string) =>
 			whoisText("worker-1", here(changed), contacts);
 		expect(whois(before)).toContain(
-			"From your contacts: You have worked with this @worker-1 in 2 earlier runs, from 2026-12-18 to 2026-12-19, when it had another key. It changed its key on 23 December 2026.",
+			"From your contacts: You have worked with this @worker-1 in 2 earlier runs, from 2026-12-18 to 2026-12-19, when it had another key.",
 		);
 		expect(whois()).toContain("in 3 earlier runs, from 2026-12-18 to 2026-12-24, first with another key.");
-		// For one that never met it, the run's files say so.
+		// The run's files say when, also to one that never met it.
 		expect(whois([], " changed=2026-12-23T10:15:00Z")).toContain(
 			"@worker-1 changed its key on 23 December 2026. The old one signed that this one is its own, so it is the same agent.",
 		);

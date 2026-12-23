@@ -21,6 +21,7 @@
 import { appendFileSync, type BigIntStats, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { attrValue, attrValues, formatEntry, parseNdb } from "../ndb.ts";
+import { USER } from "../types.ts";
 
 /** The file, in Pi's agent folder. */
 export const revokedPath = (agentDir: string): string => join(agentDir, "ndb", "revoked");
@@ -31,8 +32,9 @@ export const revokedPath = (agentDir: string): string => join(agentDir, "ndb", "
  */
 export type Refused = (pubkey: string, user?: string) => string | undefined;
 
-/** The user, for a reader of another board, whose user may be someone else. */
+/** The user, for a reader of another board, whose user may be someone else; and for the user. */
 export const USER_THERE = "the user there";
+export const YOU = "you";
 
 /** A key that the user has revoked. */
 export interface Revoked {
@@ -57,8 +59,14 @@ export function inWords(on: string): string {
 export const onDay = (at: string): string => (at ? ` on ${inWords(at)}` : "");
 
 /** A revoked key, by its owner where the entry names one: agents and the user see names, not keys. */
-const whose = ({ name, sys }: Revoked): string =>
-	name ? `the key of @${name}` : sys ? `the key of the computer ${sys}` : "this key";
+const whose = ({ name, sys }: Revoked, user: string): string =>
+	name === USER && user === YOU
+		? "your own key"
+		: name
+			? `the key of @${name}`
+			: sys
+				? `the key of the computer ${sys}`
+				: "this key";
 
 /** A time as the files about keys have it: to the second, in UTC. */
 export const isoTime = (ms: number): string => `${new Date(ms).toISOString().slice(0, 19)}Z`;
@@ -143,7 +151,7 @@ export class RevokedKeys {
 
 	readonly why: Refused = (pubkey, user = "the user") => {
 		const r = this.of(pubkey);
-		return r ? `${user} revoked ${whose(r)}${onDay(r.at)}` : this.unread;
+		return r ? `${user} revoked ${whose(r, user)}${onDay(r.at)}` : this.unread;
 	};
 
 	/** Why no key is believed now, while the file is there and cannot be read. */

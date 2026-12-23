@@ -67,12 +67,6 @@ export class RevokedInRun {
 		return pubkey && this.revoked.why(pubkey);
 	}
 
-	/** Throws when an author of the run is not believed any more: no connection of its begins, whenever it signed in. */
-	check(id: MemberId): void {
-		const why = this.why(id);
-		if (why) throw new Error(`@${id} is not let in: ${why}`);
-	}
-
 	/** The run is up: follow the file until it ends. */
 	start(): void {
 		this.timer = setInterval(() => this.look(), this.run.lookMs ?? 1000);

@@ -9,8 +9,8 @@
 // not worked with yet. An introduction says who someone is, and gives no trust and no rights.
 //
 // The file has each key as the agent met it. An agent that changed its key is one contact all the same:
-// its old keys lead to the one it has now (keys/changes.ts), whenever the list is read. So once the user
-// revokes a key, what it had said of the next one, and whom it had introduced, count no more.
+// its old keys lead to the one it has now (keys/changes.ts), whenever someone asks (asNow). So once the
+// user revokes a key, what it had said of the next one, and whom it had introduced, count no more.
 //
 // When a run starts, the agent's process adds the run's other authors (its teammates, the user and
 // the system), and its whois tool answers who a name on the board is: who it is in the run, and
@@ -65,13 +65,13 @@ export const shortKey = (pubkey: string): string => `${pubkey.slice(0, 8)}…${p
 
 /** `id`'s contact list; empty when it has none or cannot read it. */
 export const loadContacts = (id: string, env: NodeJS.ProcessEnv = process.env): Contact[] =>
-	known(readFile(id, env), env);
+	asNow(readFile(id, env), env);
 
-/** The contacts that `keys` stand for, as the user's files have those now: one for each agent, whatever keys it had. */
-function known(keys: readonly Contact[], env: NodeJS.ProcessEnv): Contact[] {
+/** The contacts that entries of the file stand for, as the user's files have the keys now: one for each agent. */
+export function asNow(entries: readonly Contact[], env: NodeJS.ProcessEnv = process.env): Contact[] {
 	const [changes, revoked] = [KeyChanges.forAgentDir(agentDir(env)), RevokedKeys.forAgentDir(agentDir(env))];
 	const out = new Map<string, Contact>();
-	for (const { introduced: shown, ...k } of keys) {
+	for (const { introduced: shown, revoked: _, ...k } of entries) {
 		// Nobody is introduced by a revoked key, nor known from that alone.
 		const introduced = shown && !revoked.of(shown.bykey) ? shown : undefined;
 		if (!k.runs && !introduced) continue;
@@ -168,9 +168,9 @@ const saveContacts = (id: string, contacts: Iterable<Contact>, env: NodeJS.Proce
 	writeFileSync(join(homeOf(id, env), CONTACTS_FILE), formatNdb([...contacts].map(contactNdb)));
 
 /**
- * Add the authors of run `runId` (name and key) to `id`'s contacts, and return the contacts as they
- * were before. Only `id`'s own process calls this: the file is in its own folder. A run met again
- * (the same run id) is not counted twice.
+ * Add the authors of run `runId` (name and key) to `id`'s contacts, and return the file's entries as they
+ * were before, one for each key (asNow). Only `id`'s own process calls this: the file is in its own folder.
+ * A run met again (the same run id) is not counted twice.
  */
 export function meetTeam(
 	id: string,
@@ -179,8 +179,8 @@ export function meetTeam(
 	env: NodeJS.ProcessEnv = process.env,
 	now = Date.now(),
 ): Contact[] {
-	const file = readFile(id, env);
-	const next = new Map(file.map((c) => [c.pubkey, { ...c }]));
+	const before = readFile(id, env);
+	const next = new Map(before.map((c) => [c.pubkey, { ...c }]));
 	const today = day(now);
 	for (const [name, pubkey] of people) {
 		if (name === id) continue;
@@ -190,7 +190,6 @@ export function meetTeam(
 			Object.assign(c, { name, first: c.first || today, last: today, runs: c.runs + 1, run: runId });
 		else c.name = name;
 	}
-	const before = known(file, env);
 	saveContacts(id, next.values(), env);
 	return before;
 }
@@ -212,7 +211,7 @@ export function keepIntroduced(id: string, all: readonly Introduced[], env: Node
 	saveContacts(id, contacts.values(), env);
 }
 
-/** That a contact changed its key, after the words about it, and that the user revoked the one it has. */
+/** That a contact changed its key, after the words about it, and that the user revoked the one it has: for one that is not here. */
 const hasChanged = ({ changed }: Contact): string => (changed ? ` It changed its key${onDay(changed.at)}.` : "");
 const isRevoked = ({ revoked }: Contact): string =>
 	revoked === undefined ? "" : ` The user revoked that key${onDay(revoked)}.`;
@@ -248,11 +247,11 @@ export function knownAs(
 		const renamed = same.name !== name ? `, when it was called @${same.name}` : "";
 		const key = !same.changed ? "" : same.changed.met ? ", first with another key" : ", when it had another key";
 		lines.push(
-			`You have worked with this @${name}${key ? "" : ", the same key,"} in ${runs}, ${when}${renamed}${key}.${hasChanged(same)}`,
+			`You have worked with this @${name}${key ? "" : ", the same key,"} in ${runs}, ${when}${renamed}${key}.`,
 		);
 	} else if (shownHere)
 		lines.push(
-			`You have not worked with @${name} ${shownHere.runs ? "before this run" : "yet"}. @${shownHere.by} introduced it to you on ${inWords(shownHere.on)}, which says who it is and no more.${hasChanged(shownHere)}`,
+			`You have not worked with @${name} ${shownHere.runs ? "before this run" : "yet"}. @${shownHere.by} introduced it to you on ${inWords(shownHere.on)}, which says who it is and no more.`,
 		);
 	else if (pubkey) lines.push(`@${name} is new to you: you have not worked with its key before.`);
 	for (const c of named)

@@ -13,6 +13,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { agentsDir } from "../home.ts";
 import { makeKey, publicKeyOf, type Signer, signerOf } from "../identity.ts";
+import { YOU } from "../keys/revoked.ts";
 import { attrValue } from "../ndb.ts";
 import { shellPath } from "../paths.ts";
 import { agentDir, Registry } from "../registry.ts";
@@ -295,7 +296,10 @@ export class Remote {
 		const file = shellPath(this.path, this.env.HOME || homedir());
 		const now = this.hosts ?? readHosts(this.path, key);
 		const listens = this.listening ?? now?.listen;
-		const out = [`This computer's key: ${key}`];
+		const revoked = this.registry.revoked.why(key, YOU);
+		const out = [
+			`This computer's key: ${key}${revoked ? `. It is not believed any more: ${revoked}. /swarm new-key ${USER} makes a new one.` : ""}`,
+		];
 		if (!now) out.push(`No other computer is accepted, and nothing listens: there is no ${file}.`);
 		else {
 			const holder = this.claimed ? undefined : this.registry.holder(CLAIM);
@@ -313,6 +317,8 @@ export class Remote {
 		const wrong = [...(now?.problems ?? []), ...(trouble ? [trouble] : [])];
 		for (const p of this.peers.values()) wrong.push(...p.problems.map((x) => `${p.sys}: ${x}`));
 		if (wrong.length) out.push(["To put right:", ...wrong.map((w) => `- ${w}`)].join("\n"));
+		// Nobody should accept this computer by a key that it is about to lose.
+		if (revoked) return out.join("\n\n");
 		out.push(
 			`To accept a computer, write its entry in ${file}, with the key that its own /swarm hosts shows. Its user accepts this one with this entry, in their file:`,
 			// One attribute per line: a line that the screen breaks in two is another entry when it is pasted.

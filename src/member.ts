@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { ASK_FIELDS, asked, askedWords, nextText, skillText } from "./asking.ts";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
-import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
+import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
 import {
@@ -406,7 +406,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			if (params.skill) return { content: text(skillText(params.skill, await board.agents(), member)), details: {} };
 			const name = (params.name ?? "").trim().replace(/^@/, "");
 			if (!name) throw new Error(WHOIS.neither);
-			const contacts = await meet();
+			const contacts = asNow(await meet());
 			const here = await board.contact(name);
 			const cards = here ? [] : hostCards(name);
 			const answer = whoisText(name, here ? { text: here } : undefined, contacts, cards, loadContacts(member));
