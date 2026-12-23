@@ -109,12 +109,19 @@ export interface AskedReview {
 export interface ReviewTasks {
 	/** The work of the task that the post `seq` belongs to, with that of its parts; undefined for a post about none. */
 	workOn(seq: number): TaskWork | undefined;
-	/** The review that a result by `id` is the answer to, from its Ref, if any; undefined when it was asked for none. */
-	reviewed(id: string, ref?: number): AskedReview | undefined;
-	/** What `id` still has to answer: the reviews it was asked for, and whether it has other work too. */
-	open(id: string): { reviews: AskedReview[]; work: boolean };
+	/** The reviews that `id` still has to answer, the oldest first. */
+	openReviews(id: string): AskedReview[];
+	/**
+	 * The review that a result of `id`'s is about, before it is posted. One that says what was `found`
+	 * answers it. Any other only seems to: its Ref leads there, or `id` has nothing else to answer.
+	 */
+	reviewFor(id: string, result: { ref?: number; found: boolean }): AskedReview | undefined;
+	/** The review that a post on the board answered. */
+	reviewAnswered(e: BoardEntry): AskedReview | undefined;
 	/** Whether `id` was asked for work of its own: not only for reviews, nor for what it has handed on. */
 	owes(id: string): boolean;
+	/** The tasks that are not over, and why; those handed on are the task of whoever has them now. */
+	unfinished(): { n: number; who: MemberId[]; why: string }[];
 }
 
 interface State {
@@ -394,7 +401,7 @@ export function taskFiles(
 	 * will. The coordinator ends the run with a result, which is its summary: one of its own answers a
 	 * task only by its Ref.
 	 *
-	 * A result that says what a review found answers that review (reviewFor), and no other result does:
+	 * A result that says what a review found answers that review (reviewOf), and no other result does:
 	 * that work is done says nothing of work that is to be checked.
 	 */
 	function answered(e: BoardEntry): TaskRecord[] {
@@ -403,7 +410,7 @@ export function taskFiles(
 		const mine = left(e.from).filter((x) => !x.brief.review);
 		const askedBy = (is: (id: string) => boolean) =>
 			mine.filter((x) => [askers(x).first ?? "", ...askers(x).between].some(is));
-		const one = (e.review ? reviewFor(e) : undefined) ?? referred(e, e.from);
+		const one = (e.review ? reviewOf(e) : undefined) ?? referred(e, e.from);
 		const some = one
 			? [one]
 			: e.from === "coordinator"
@@ -425,7 +432,7 @@ export function taskFiles(
 	 * the last that its author still has to answer; else the last that it answered, of which it is a
 	 * further result. A verifier may say it without having been asked: then there is none.
 	 */
-	function reviewFor(e: Pick<BoardEntry, "from" | "ref">): TaskRecord | undefined {
+	function reviewOf(e: Pick<BoardEntry, "from" | "ref">): TaskRecord | undefined {
 		const is = (t: TaskRecord) => t.brief.review !== undefined;
 		return referred(e, e.from, is) ?? left(e.from).filter(is).at(-1) ?? known(e.from).filter(is).at(-1);
 	}
@@ -733,14 +740,27 @@ export function taskFiles(
 		review: t.brief.review!,
 		open: left(id).includes(t),
 	});
-	function reviewed(id: string, ref?: number): AskedReview | undefined {
-		const t = reviewFor({ from: id, ...(ref ? { ref } : {}) });
-		return t && asReview(t, id);
-	}
-	function open(id: string): { reviews: AskedReview[]; work: boolean } {
+	const openReviews = (id: string): AskedReview[] =>
+		left(id)
+			.filter((t) => t.brief.review)
+			.map((t) => asReview(t, id));
+	function reviewFor(id: string, { ref, found }: { ref?: number; found: boolean }): AskedReview | undefined {
 		const mine = left(id);
-		const reviews = mine.filter((t) => t.brief.review).map((t) => asReview(t, id));
-		return { reviews, work: mine.length > reviews.length };
+		const only = mine.every((t) => t.brief.review) ? mine.at(-1) : undefined;
+		const t = found ? reviewOf({ from: id, ...(ref ? { ref } : {}) }) : ref ? referred({ ref }, id) : only;
+		return t?.brief.review ? asReview(t, id) : undefined;
+	}
+	function reviewAnswered(e: BoardEntry): AskedReview | undefined {
+		const t = answers.get(e)?.find((x) => x.brief.review);
+		return t && asReview(t, e.from);
+	}
+	function unfinished(): { n: number; who: MemberId[]; why: string }[] {
+		const open = tasks.filter((t) => isOpen(t) && !t.parts.every((p) => isElsewhere(t, p)));
+		return open.map((t) => ({
+			n: t.n,
+			who: t.parts.flatMap((p) => (isTerminal(p.now.state) ? [] : p.id || [])),
+			why: t.why ?? `${t.parts.map(who).join(" and ")} ${t.state === "submitted" ? "has yet to begin" : "is at work"}`,
+		}));
 	}
 	const owes = (id: string): boolean =>
 		tasks.some((t) => {
@@ -860,7 +880,7 @@ export function taskFiles(
 		check,
 		held,
 		waitingFor,
-		reviews: { workOn, reviewed, open, owes } satisfies ReviewTasks,
+		reviews: { workOn, openReviews, reviewFor, reviewAnswered, owes, unfinished } satisfies ReviewTasks,
 		/** What the board asks of the tasks. */
 		work: { held, concerns } satisfies BoardWork,
 		/** The run is being shut down: from here on only a result or a refusal changes a task, until end(). */

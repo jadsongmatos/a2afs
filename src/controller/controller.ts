@@ -54,7 +54,8 @@ import {
 } from "../types.ts";
 import { VERSION } from "../version.ts";
 import { deliveries } from "./deliveries.ts";
-import { type Collected, collectFolder, folderFiles, folderState, hasFiles } from "./folders.ts";
+import { names, type RunNow, stillMissing, type Unmet, unanswered } from "./ending.ts";
+import { type Collected, collectFolder } from "./folders.ts";
 import {
 	addScratchWorktree,
 	addWorktree,
@@ -74,6 +75,7 @@ import {
 import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
 import { checkMonitor, DEFAULT_RULES, ModelWait, type MonitorRules } from "./monitor.ts";
 import { clockTime, ENDED, endedText, lastingError, shortError, waitText } from "./resume.ts";
+import { type Reviewer, Reviews } from "./reviews.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
 import { failureWords, SilenceWatch } from "./silence.ts";
 import { Suggestions } from "./suggestions.ts";
@@ -443,22 +445,6 @@ export interface FinishRefusal {
 	endTurn?: boolean;
 }
 
-/** Something a finish still lacks, and the members who can do something about it. */
-interface Unmet {
-	text: string;
-	who: MemberId[];
-}
-
-/** Why a no-git sign-off whose last command did not run on the workers' files does not count. */
-const UNTESTED =
-	"the workers' files were not all in its folder, unchanged, both before its last command started and after it ended, so that command did not run on them (copy them in one command, then run the checks in the next).";
-
-/** "@a", "@a and @b", "@a, @b and @c". */
-const names = (ids: readonly MemberId[]): string => {
-	const at = ids.map((id) => `@${id}`);
-	return at.length > 1 ? `${at.slice(0, -1).join(", ")} and ${at.at(-1)}` : (at[0] ?? "");
-};
-
 /** What the coordinator's tool call returns once the run has ended because it could not go on. */
 const stuckNote = (text: string) =>
 	`${text}\n\nTell the user this in plain words, then end your turn. Do not call swarm tools again: the run is over.`;
@@ -560,21 +546,6 @@ export class SwarmController implements SwarmSource {
 	/** The explanation, once the run has ended because it could not go on (see endStuck). */
 	private stuckEnd: Promise<string> | undefined;
 	private stuckDetails: RunResults["cannotGoOn"];
-	/**
-	 * In a git repository: the commit the verifier's checkout was at when it posted each of its
-	 * results to the coordinator, by post number, and whether its last bash command ended there
-	 * (`tested`). A sign-off counts for the commit it was tested on, not the one its text names.
-	 */
-	private checkedAt = new Map<number, { at?: string; tested: boolean }>();
-	/**
-	 * Subfolder mode: the verifier's sign-offs, by post number. Each records the workers' files when
-	 * it was posted (`state`, and each file's fingerprint in `team`), why the verifier's folder did not
-	 * hold them as they were (`gap`; undefined when it did), and whether every one of them was in its
-	 * folder, unchanged, both just before its last bash command started and just after it ended
-	 * (`tested`). It is the folder equivalent of a git sign-off's commit: it counts only for files the
-	 * verifier's last command ran on. The verifier's own files (test output, notes) do not matter.
-	 */
-	private covered = new Map<number, { state: string; team: Map<string, string>; gap?: Unmet; tested: boolean }>();
 	/** A finish was refused while members worked: tell the coordinator when they have all stopped. */
 	private wakeWhenIdle = false;
 	/**
@@ -606,6 +577,10 @@ export class SwarmController implements SwarmSource {
 	private noGit = false;
 	/** The team's shared branch: members land work on it, and it is what the run produces. */
 	readonly branch: string;
+	/** Who gives out the run's work and gets its sign-off. */
+	private readonly lead: MemberId = "coordinator";
+	/** The checks of the team's work: the verifiers' sign-offs, and the reviews that agents ask of each other. */
+	private readonly reviews: Reviews;
 	results: RunResults | undefined;
 
 	constructor(private opts: ControllerOptions) {
@@ -668,6 +643,17 @@ export class SwarmController implements SwarmSource {
 				mail: mailboxes(opts.cwd, this.env),
 			});
 		this.board.outside = this.outside;
+		this.reviews = new Reviews({
+			board: this.board,
+			lead: this.lead,
+			tasks: () => this.files.reviews!,
+			members: () => this.reviewers(),
+			team: () => {
+				if (this.noGit) return "folders";
+				const own = this.plan.members.some((m) => m.role === "worker" && m.workspace.kind === "worktree");
+				return this.commit && own ? { root: this.root, branch: this.branch, base: this.commit } : "checkout";
+			},
+		});
 		this.files = swarmFiles({
 			...(this.outside ? { outside: this.outside, take: (letter) => this.outside!.take(letter) } : {}),
 			board: this.board,
@@ -777,126 +763,24 @@ export class SwarmController implements SwarmSource {
 		return undefined;
 	}
 
-	/**
-	 * Why the verifier's reports do not sign off on `head`, or undefined when one does: a sign-off
-	 * names that commit and was posted while the verifier's checkout was at it (recorded on posting).
-	 */
-	private async signOffGap(verifier: MemberId, reports: BoardEntry[], head: string): Promise<string | undefined> {
-		for (const e of reports.slice(-20).reverse()) {
-			const rec = this.checkedAt.get(e.seq);
-			if (rec?.at === head && rec.tested && (await this.namesCommit([e], head))) return undefined;
-		}
-		const sha = head.slice(0, 7);
-		const missing = `@${verifier} has not signed off on the last commit of \`${this.branch}\` (${sha})`;
-		const last = reports.at(-1);
-		if (!last)
-			return `${missing}: a sign-off is a post to @coordinator with kind result that names ${sha}, made while its checkout is at ${sha} (each wake moves it there).`;
-		const rec = this.checkedAt.get(last.seq);
-		if (rec?.at !== head)
-			return `${missing}: its last sign-off (#${last.seq}) was posted with its checkout at ${rec?.at?.slice(0, 7) ?? "no commit"}, so it covers that commit, not ${sha}. @mention it to check ${sha}: each wake moves its checkout there.`;
-		if (!rec.tested)
-			return `${missing}: its last sign-off (#${last.seq}) was posted at ${sha}, but none of its commands ran there after its checkout moved to it, so ${sha} was not tested. @mention it to run the tests at ${sha}.`;
-		return `${missing}: its last sign-off (#${last.seq}) was made at ${sha} but must name that commit.`;
-	}
-
-	/** Whether any of these posts names `commit` (a SHA or a prefix of 7 or more hex digits of it). */
-	private async namesCommit(posts: BoardEntry[], commit: string): Promise<boolean> {
-		for (const e of posts.slice(-20).reverse()) {
-			for (const sha of new Set(e.text.match(/\b[0-9a-f]{7,40}\b/gi) ?? [])) {
-				const named = await git(this.root, "rev-parse", "--verify", "-q", `${sha}^{commit}`).catch(() => undefined);
-				if (named === commit) return true;
-			}
-		}
-		return false;
-	}
-
-	/** The content of the workers' folders, as one hash, in subfolder mode. */
-	private workersState(): string {
-		return folderState(this.plan.members.filter((m) => m.role === "worker").map((m) => this.folderOf(m.id)));
-	}
-
-	/**
-	 * Subfolder mode: why the verifier's folder does not hold the workers' files as they are now, or
-	 * undefined when it does. Each worker file must be in it at the same path with the same content
-	 * (the verifier's own extra files do not matter). Two workers with different files at one path
-	 * cannot both be covered: the run would deliver both, so the coordinator must settle which counts.
-	 */
-	private coverage(verifier: MemberId, team = this.teamFiles()): Unmet | undefined {
-		const clip = (xs: string[]) =>
-			xs.length > 4 ? `${xs.slice(0, 4).join(", ")} and ${xs.length - 4} more` : xs.join(", ");
-		const conflicts = [...team].filter(([, versions]) => versions.size > 1);
-		if (conflicts.length)
-			return {
-				text: `${conflicts
-					.slice(0, 3)
-					.map(([rel, versions]) => `${names([...versions.values()].flat())} have different versions of ${rel}`)
-					.join(
-						"; ",
-					)}, so the run would deliver more than one. The worker who does not own the file deletes its copy, then @${verifier} copies the files again and checks them.`,
-				who: ["coordinator"],
-			};
-		const mine = folderFiles(this.folderOf(verifier));
-		const missing: string[] = [];
-		const differ: string[] = [];
-		for (const [rel, versions] of team) {
-			const [hash, owners] = [...versions][0]!;
-			const at = `${rel} (@${owners[0]}'s)`;
-			if (!mine.has(rel)) missing.push(at);
-			else if (mine.get(rel) !== hash) differ.push(at);
-		}
-		if (!missing.length && !differ.length) return undefined;
-		const what = [
-			differ.length ? `${clip(differ)} ${differ.length === 1 ? "is" : "are"} not the same in its folder` : "",
-			missing.length ? `${clip(missing)} ${missing.length === 1 ? "is" : "are"} not in its folder` : "",
-		]
-			.filter(Boolean)
-			.join(", and ");
-		return {
-			text: `@${verifier} did not check the workers' files as they are: ${what}. It copies each worker's folder into its own unchanged (cp -r <their folder>/. .), runs the checks there, then signs off again.`,
-			who: [verifier],
-		};
-	}
-
-	/** Subfolder mode: the workers' files, by path, with each version's fingerprint and its owners. */
-	private teamFiles(): Map<string, Map<string, MemberId[]>> {
-		const team = new Map<string, Map<string, MemberId[]>>();
-		for (const w of this.plan.members.filter((m) => m.role === "worker")) {
-			for (const [rel, hash] of folderFiles(this.folderOf(w.id))) {
-				const versions = team.get(rel) ?? new Map<string, MemberId[]>();
-				versions.set(hash, [...(versions.get(hash) ?? []), w.id]);
-				team.set(rel, versions);
-			}
-		}
-		return team;
-	}
-
-	/**
-	 * Subfolder mode: why no sign-off of the verifier's covers the workers' files as they are now, or
-	 * undefined when one does (see `covered`).
-	 */
-	private coverageGap(verifier: MemberId, reports: BoardEntry[]): Unmet | undefined {
-		const state = this.workersState();
-		for (const e of reports.slice(-20).reverse()) {
-			const r = this.covered.get(e.seq);
-			if (r && !r.gap && r.tested && r.state === state) return undefined;
-		}
-		const v = [verifier];
-		const last = reports.at(-1);
-		const r = last && this.covered.get(last.seq);
-		if (!last || !r)
-			return { text: `@${verifier} has not signed off (a post to @coordinator with kind result).`, who: v };
-		if (r.state !== state)
-			return { text: `Files in the workers' folders changed after @${verifier}'s sign-off (#${last.seq}).`, who: v };
-		if (r.gap) return { text: `@${verifier}'s sign-off (#${last.seq}) does not count: ${r.gap.text}`, who: r.gap.who };
-		return {
-			text: `@${verifier}'s sign-off (#${last.seq}) does not count: ${UNTESTED} @mention it to run the checks again and sign off.`,
-			who: v,
-		};
-	}
-
 	/** A member's own folder in subfolder mode. */
 	private folderOf(id: MemberId): string {
 		return join(this.runDir, "folders", id);
+	}
+
+	/** The workers and verifiers, for the checks of their work (reviews.ts). */
+	private reviewers(): Reviewer[] {
+		return this.plan.members.filter(isChildRole).map(({ id, role }) => {
+			const m = this.members.get(id);
+			return {
+				id,
+				verifier: role === "verifier",
+				cwd: this.noGit ? this.folderOf(id) : (m?.cwd ?? this.root),
+				...(m?.worktree ? { worktree: m.worktree.path } : {}),
+				scratch: join(this.runDir, "scratch", id),
+				runs: this.runs(m),
+			};
+		});
 	}
 
 	/**
@@ -1430,6 +1314,7 @@ export class SwarmController implements SwarmSource {
 						...(this.noGit ? { folder: m.cwd } : {}),
 					})),
 			}),
+			checked: (seq) => this.reviews.checked(seq),
 		};
 	}
 
@@ -1533,10 +1418,7 @@ export class SwarmController implements SwarmSource {
 				TEMP: scratch,
 				...this.gitPin(m, scratch),
 				...(this.suggestions.on ? { SWARMFS_SUGGEST: "1" } : {}),
-				// A verifier's sign-off counts only where its last command ran: it reports that commit.
-				...(m.plan.role === "verifier" && !this.noGit ? { SWARMFS_REPORT_HEAD: "1" } : {}),
-				// Without git, the state of its own folder there: a sign-off counts only for files it ran on.
-				...(m.plan.role === "verifier" && this.noGit ? { SWARMFS_REPORT_FOLDER: "1" } : {}),
+				...this.reports(m, scratch),
 			},
 			onEvent: (e) => {
 				if (m.generation === gen) this.onEvent(m, e);
@@ -1557,6 +1439,16 @@ export class SwarmController implements SwarmSource {
 		await child.send({ type: "get_state" });
 		m.state = "waiting";
 		m.activity = "ready";
+	}
+
+	/**
+	 * How its process says where its commands ran (ran.ts): a sign-off or a review counts only for the
+	 * commit, or without git the files, that its author's last one ran on.
+	 */
+	private reports(m: Member, scratch: string): NodeJS.ProcessEnv {
+		const verifier = m.plan.role === "verifier";
+		if (this.noGit) return { SWARMFS_REPORT_FOLDER: verifier ? "1" : join(scratch, "review") };
+		return verifier || m.worktree ? { SWARMFS_REPORT_HEAD: verifier ? "1" : "clean" } : {};
 	}
 
 	/**
@@ -1655,21 +1547,11 @@ export class SwarmController implements SwarmSource {
 		this.mayPost(member);
 		const m = this.members.get(member)!;
 		if (req.op === "post") {
+			await this.reviews.check(member, req.draft, req);
 			this.board.checkRules(member, this.board.wordsOf(member, req.draft));
 			const entry = this.board.postSync(member, req.draft);
 			m.posts++;
-			// From a member's session (not a test's or the controller's post): the sign-off counts only
-			// if the member's last command ended at the commit its checkout is at now.
-			const rec = this.checkedAt.get(entry.seq);
-			if (rec) rec.tested = rec.at !== undefined && req.tested === rec.at;
-			// Without git: the workers' files were in its folder, unchanged, all through its last command.
-			const cov = this.covered.get(entry.seq);
-			if (cov) {
-				const ran = req.ran;
-				cov.tested =
-					ran !== undefined && [...cov.team].every(([rel, fp]) => ran.before[rel] === fp && ran.after[rel] === fp);
-			}
-			const note = [await this.signOffNote(entry), this.noteOn(entry.seq)].filter(Boolean).join("\n\n");
+			const note = [await this.reviews.ranOn(entry, req), this.noteOn(entry.seq)].filter(Boolean).join("\n\n");
 			return note ? { entry, note } : { entry };
 		}
 		if (req.op === "read") {
@@ -1698,13 +1580,17 @@ export class SwarmController implements SwarmSource {
 	private async userRequest(req: BoardRequest): Promise<BoardReply> {
 		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
 		this.mayPost("user");
-		const entry = this.board.postSync("user", await this.withCard(req.draft));
+		const entry = this.board.postSync("user", await this.withCard(req.draft, "user"));
 		const note = this.noteOn(entry.seq);
 		return note ? { entry, note } : { entry };
 	}
 
-	/** A post that is made in this process, the coordinator's or the user's, with the signed card of the agent it introduces. */
-	withCard<T extends Pick<BoardDraft, "introduces">>(draft: T): Promise<T> {
+	/**
+	 * A post that is made in this process, the coordinator's or the user's, with the signed card of the
+	 * agent it introduces. A review is asked only of an agent that can give it.
+	 */
+	async withCard<T extends BoardDraft>(draft: T, author = "coordinator"): Promise<T> {
+		await this.reviews.check(author, draft);
 		return withCard(draft, (id) => this.files.signed(id));
 	}
 
@@ -1716,21 +1602,7 @@ export class SwarmController implements SwarmSource {
 	private onPost(e: BoardEntry): void {
 		if (e.introduces) this.introduceToCoordinator(e);
 		const author = this.members.get(e.from);
-		// A sign-off in subfolder mode speaks for the folders as they are now (later edits undo it), and
-		// only if the verifier's folder holds the workers' files as they are.
-		const report = author?.plan.role === "verifier" && e.kind === "result" && e.to.includes("coordinator");
-		if (report && this.noGit && author) {
-			const team = this.teamFiles();
-			const gap = this.coverage(author.plan.id, team);
-			this.covered.set(e.seq, {
-				state: this.workersState(),
-				team: new Map([...team].map(([rel, versions]) => [rel, [...versions.keys()][0]!])),
-				tested: true,
-				...(gap ? { gap } : {}),
-			});
-		}
-		// Read now, before anything else runs: the checkout the sign-off was made in.
-		else if (report && author) this.checkedAt.set(e.seq, { at: headSync(author.cwd), tested: true });
+		this.reviews.onPost(e);
 		if (author || this.outside?.guests.has(e.from)) {
 			this.coordinatorStreak.posts = 0;
 			this.coordinatorStreak.refused = 0;
@@ -2091,7 +1963,7 @@ export class SwarmController implements SwarmSource {
 	/** What members have done so far: their last post, and the team branch's head or the workers' files. */
 	private async progress(): Promise<string> {
 		const posted = Math.max(0, ...[...this.members.values()].map((m) => m.lastPost ?? 0));
-		return `${posted}:${this.noGit ? this.workersState() : await this.teamHead()}`;
+		return `${posted}:${await this.reviews.state()}`;
 	}
 
 	/**
@@ -2204,7 +2076,7 @@ export class SwarmController implements SwarmSource {
 
 	/** What a finish needs that the run does not have yet, without waiting for turns to settle. */
 	private async missing(): Promise<string[]> {
-		return (await this.finishCheck(0)).filter((u) => !u.includes("still working"));
+		return stillMissing(await this.runNow()).flatMap((u) => (u.busy ? [] : u.text));
 	}
 
 	/**
@@ -2324,31 +2196,6 @@ export class SwarmController implements SwarmSource {
 		const at = headSync(m.cwd);
 		if (!head || at === head) return undefined;
 		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${head.slice(0, 7)}, the latest commit of \`${this.branch}\`. To check ${head.slice(0, 7)}, run git checkout --detach ${this.branch} first; a sign-off counts only for the commit your checkout is at when you post it.`;
-	}
-
-	/**
-	 * For the verifier's sign-off (a result to the coordinator): when its checkout was not at the
-	 * team branch's latest commit, say so in the post's result. Such a sign-off does not count.
-	 */
-	private async signOffNote(e: BoardEntry): Promise<string | undefined> {
-		const cov = this.covered.get(e.seq);
-		if (cov) {
-			if (cov.gap) return `This sign-off does not count: ${cov.gap.text}`;
-			if (!cov.tested)
-				return `This sign-off does not count: ${UNTESTED.replace("its folder", "your folder").replace("its last command", "your last command")} Run the checks there again now, then post your sign-off again.`;
-			return undefined;
-		}
-		const rec = this.checkedAt.get(e.seq);
-		if (!rec) return undefined;
-		const at = rec.at;
-		const head = await this.teamHead();
-		if (!head) return undefined;
-		const sha = head.slice(0, 7);
-		if (at === head)
-			return rec.tested
-				? undefined
-				: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
-		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${sha}, the latest commit of \`${this.branch}\`, so this sign-off does not count for ${sha}. Run git checkout --detach ${this.branch}, run the committed tests and the program there, and post your sign-off again naming ${sha}.`;
 	}
 
 	/**
@@ -2898,77 +2745,37 @@ export class SwarmController implements SwarmSource {
 		const end = Date.now() + graceMs;
 		const settling = () => [...this.members.values()].some((m) => m.turnActive || m.queued);
 		while (settling() && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-		const busy = [...this.members.values()].filter((m) => m.turnActive || m.queued).map((m) => `@${m.plan.id}`);
-		if (busy.length)
-			unmet.push({
-				text: `${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} still working (a turn is in progress).`,
-				who: [],
-			});
-		const here = [...this.members.keys()].filter((id) => !this.suggestions.joining.includes(id));
+		return stillMissing(await this.runNow());
+	}
+
+	/** The run as it stands, for what it still lacks before it may end (ending.ts). It waits for nothing. */
+	private async runNow(): Promise<RunNow> {
+		const ms = [...this.members.values()];
+		const here = new Set([...this.members.keys()].filter((id) => !this.suggestions.joining.includes(id)));
 		// A turn that was cut short is not over while it waits to resume.
-		for (const m of this.members.values()) {
+		const resuming = ms.flatMap((m) => {
 			const f = this.failures.get(m.plan.id);
 			const r = f?.cut && !m.turnActive && !m.queued ? f.resume : undefined;
-			if (r)
-				unmet.push({
-					text: `@${m.plan.id} is still working (${failureWords(r.error).working}; it resumes at ${clockTime(r.at)}).`,
-					who: [],
-				});
-		}
-		// A member that refused a request of the coordinator's waits for its answer: a corrected request
-		// (a post that refs the refusal, or a later brief to that member) or why the work is dropped.
-		for (const r of this.board.entries) {
-			const asked = r.kind === "reject" ? this.board.entries.find((e) => e.seq === r.ref) : undefined;
-			if (asked?.from !== "coordinator") continue;
-			const answered = this.board.entries.some(
-				(e) =>
-					e.seq > r.seq &&
-					e.from === "coordinator" &&
-					(e.ref === r.seq || (e.kind === "brief" && e.to.includes(r.from as MemberId))),
-			);
-			if (!answered)
-				unmet.push({
-					text: `@${r.from} refused #${asked.seq} in #${r.seq}, and @coordinator has not answered it: post a corrected brief to @${r.from} with ref ${r.seq}, or say there why that work is dropped.`,
-					who: [],
-				});
-		}
-		// Only a verifier's result post to the coordinator is a report: status updates and questions,
-		// even ones naming a commit, are not.
-		const reports = (verifier: MemberId) =>
-			this.board.entries.filter((e) => e.from === verifier && e.kind === "result" && e.to.includes("coordinator"));
-		const verifiers = this.verifiers();
-		const workers = this.plan.members.filter((m) => m.role === "worker").map((m) => m.id);
-		if (this.noGit) {
-			// No commits to go by: each worker needs files in its folder, and the verifier a sign-off made
-			// with those files, as they are now, in its own folder. Who handed off to whom does not matter:
-			// the sign-off covers what the run delivers.
-			for (const w of workers)
-				if (!hasFiles(this.folderOf(w))) unmet.push({ text: `@${w}'s folder is empty.`, who: [w] });
-			if (workers.some((w) => hasFiles(this.folderOf(w))))
-				for (const v of verifiers) {
-					const gap = this.coverageGap(v, reports(v));
-					if (gap) unmet.push(gap);
-				}
-		} else if (this.commit && this.plan.members.some((m) => m.role === "worker" && m.workspace.kind === "worktree")) {
-			const head = await git(this.root, "rev-parse", this.branch).catch(() => this.commit);
-			if (head === this.commit) {
-				unmet.push({ text: `No member has landed a commit on \`${this.branch}\` yet.`, who: workers });
-			} else if (head) {
-				for (const v of verifiers) {
-					const gap = await this.signOffGap(v, reports(v), head);
-					if (gap) unmet.push({ text: gap, who: [v] });
-				}
-			}
-		} else {
-			for (const v of verifiers)
-				if (!reports(v).length)
-					unmet.push({ text: `@${v} has not signed off yet (a post to @coordinator with kind result).`, who: [v] });
-		}
-		// An agent that is joining has all of its work before it, and so has one that joined since the
-		// turns were counted.
-		for (const id of new Set([...this.suggestions.joining, ...this.members.keys()]))
-			if (!here.includes(id)) unmet.push({ text: `@${id} is still working (it is joining the run).`, who: [] });
-		return unmet;
+			return r ? [{ id: m.plan.id, why: `${failureWords(r.error).working}; it resumes at ${clockTime(r.at)}` }] : [];
+		});
+		const working = ms.filter((m) => m.turnActive || m.queued).map((m) => m.plan.id);
+		const facts = await this.reviews.facts();
+		const ofRole = (role: PlanMember["role"]) => this.plan.members.filter((m) => m.role === role).map((m) => m.id);
+		return {
+			lead: this.lead,
+			led: true,
+			working,
+			resuming,
+			// An agent that is joining has all of its work before it, and so has one that joined since the
+			// turns were counted.
+			joining: [...new Set([...this.suggestions.joining, ...this.members.keys()])].filter((id) => !here.has(id)),
+			refused: unanswered(this.board.entries, this.lead),
+			tasks: this.files.reviews!.unfinished(),
+			workers: ofRole("worker"),
+			verifiers: ofRole("verifier").map((id) => ({ id, runs: this.runs(this.members.get(id)) })),
+			suggest: this.suggestions.on,
+			...facts,
+		};
 	}
 
 	/**
@@ -3012,7 +2819,7 @@ export class SwarmController implements SwarmSource {
 			const key = unmet.join(" ");
 			// Refused again with nothing new from members (no post, nothing landed): count it. A refusal
 			// while members work does not count, since their turns are progress.
-			const busy = unmet.some((u) => u.includes("still working"));
+			const busy = gaps.some((g) => g.busy);
 			const progress = await this.progress();
 			// Once everyone has stopped, checkStuck takes it from here (a refusal while members work is
 			// left to wakeWhenIdle).
@@ -3035,7 +2842,7 @@ export class SwarmController implements SwarmSource {
 			}
 			this.lastRefusal = { turn: this.coordinatorTurn, unmet: key };
 			// Members still working may end their turns without posting to the coordinator: wake it then.
-			if (unmet.some((u) => u.includes("still working"))) this.wakeWhenIdle = true;
+			if (busy) this.wakeWhenIdle = true;
 			return {
 				refused: [
 					"swarm_finish refused: the work is not done yet.",

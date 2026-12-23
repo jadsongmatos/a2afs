@@ -19,6 +19,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
+import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import type { Acceptance, ComputerAsk } from "./controller/introductions.ts";
@@ -193,7 +194,7 @@ export interface LiveSwarm extends SwarmSource {
 		due?: number;
 	}): BoardEntry;
 	/** A post with the signed card of the agent that it introduces, if it does, which that agent's own run gives. */
-	withCard?<T extends { introduces?: string }>(draft: T): Promise<T>;
+	withCard?<T extends BoardDraft>(draft: T): Promise<T>;
 	/**
 	 * After a coordinator post, or an attempt the board refused (`failed`): a note for the coordinator
 	 * and whether its turn ends (it has posted many times this turn with no reply, has no posts left,
