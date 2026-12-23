@@ -76,18 +76,21 @@ export class Names {
 	nameOf(sys: string, agent: string, pubkey: string): string {
 		if (!isAgentId(agent)) throw new Error(`${JSON.stringify(agent)} is not an agent's name`);
 		const had = this.byKey.get(pubkey);
-		if (had && !this.own(had.name)) {
-			if (had.sys !== sys || had.agent !== agent) this.keep({ ...had, sys, agent });
-			return had.name;
-		}
 		if (!had && [...this.byKey.values()].filter((n) => n.sys === sys).length >= NAMES_PER_HOST)
 			throw new Error(`the agents of ${sys} have ${NAMES_PER_HOST} names here already: see ${this.file}`);
+		const name = this.would(sys, agent, pubkey);
+		if (had?.name !== name || had.sys !== sys || had.agent !== agent) this.keep({ name, agent, sys, pubkey });
+		return name;
+	}
+
+	/** The name that nameOf would give now, for a process that does not write the names. */
+	would(sys: string, agent: string, pubkey: string): string {
+		const had = this.byKey.get(pubkey);
+		if (had && !this.own(had.name)) return had.name;
 		for (let i = 0; ; i++) {
 			const end = i === 0 ? "" : i === 1 ? `-${sys}` : `-${sys}-${i}`;
 			const name = `${agent.slice(0, NAME_MAX - end.length).replace(/-+$/, "")}${end}`;
-			if (this.own(name) || (this.holder(name) && this.holder(name) !== had)) continue;
-			this.keep({ name, agent, sys, pubkey });
-			return name;
+			if (!this.own(name) && (!this.holder(name) || this.holder(name) === had)) return name;
 		}
 	}
 

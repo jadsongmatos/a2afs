@@ -1,6 +1,7 @@
-// The other computers this user accepts: <Pi's agent folder>/ndb/hosts, which only the user writes.
-// swarmfs reads it, never writes it, and no project, agent, card or DNS answer can add to it. It is
-// ndb, one entry per computer, and an entry of its own for where this one listens, if it does:
+// The other computers this user accepts: <Pi's agent folder>/ndb/hosts, which only the user writes. No
+// project, agent, card or DNS answer can add to it. swarmfs adds one kind of entry, and only when the
+// user has said yes to it on their screen: a computer whose agent another one introduced (acceptHost).
+// It is ndb, one entry per computer, and an entry of its own for where this one listens, if it does:
 //
 //	listen=tcp!192.168.1.5!5640
 //
@@ -15,11 +16,11 @@
 //
 // Other entries, such as `dom=lab.example.org ip=192.168.1.9`, only say what an address means
 // (resolve.ts). Without this file nothing here listens, dials or makes a key.
-import { readFileSync, type Stats, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, type Stats, statSync } from "node:fs";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isAgentId } from "../a2a.ts";
-import { attrValue, attrValues, type Entry, parseNdb } from "../ndb.ts";
+import { attrValue, attrValues, type Entry, formatEntry, parseNdb } from "../ndb.ts";
 
 /** The file, in Pi's agent folder. */
 export const hostsPath = (agentDir: string): string => join(agentDir, "ndb", "hosts");
@@ -115,26 +116,71 @@ export function parseHosts(text: string, self?: string): Hosts {
 export const offers = (host: Pick<Host, "offer">, id: string): boolean =>
 	host.offer.includes(id) || (host.offer.includes("*") && id !== "coordinator");
 
+/** The text of the hosts file at `path`, if there is one, or why the file is not used at all. */
+function textOf(path: string): { text?: string; bad?: string } {
+	let st: Stats | undefined;
+	let text: string;
+	try {
+		st = statSync(path, { throwIfNoEntry: false });
+		if (!st) return {};
+		text = readFileSync(path, "utf8");
+	} catch (err) {
+		return { bad: `cannot read it: ${(err as Error).message}` };
+	}
+	const uid = process.getuid?.();
+	if (st.mode & 0o022 || (uid !== undefined && st.uid !== uid && st.uid !== 0))
+		return { bad: "another user could write it, so nothing in it is used: make it yours alone, chmod go-w" };
+	return { text };
+}
+
 /**
  * The hosts file at `path` now, or undefined when there is none. A file that another user could
  * write is not used at all: whoever writes it says whom this computer trusts.
  */
 export function readHosts(path: string, self?: string): Hosts | undefined {
-	let st: Stats | undefined;
-	let text: string;
-	try {
-		st = statSync(path, { throwIfNoEntry: false });
-		if (!st) return undefined;
-		text = readFileSync(path, "utf8");
-	} catch (err) {
-		return { hosts: [], problems: [`cannot read it: ${(err as Error).message}`], entries: [] };
-	}
-	const uid = process.getuid?.();
-	if (st.mode & 0o022 || (uid !== undefined && st.uid !== uid && st.uid !== 0))
-		return {
-			hosts: [],
-			problems: ["another user could write it, so nothing in it is used: make it yours alone, chmod go-w"],
-			entries: [],
-		};
-	return parseHosts(text, self);
+	const { text, bad } = textOf(path);
+	if (bad) return { hosts: [], problems: [bad], entries: [] };
+	return text === undefined ? undefined : parseHosts(text, self);
+}
+
+/** What is wrong with `sys` as the name of one more computer beside `hosts`, if anything. */
+export function sysProblem(sys: string, hosts: readonly Host[] = []): string | undefined {
+	if (!isAgentId(sys) || sys.length > SYS_MAX)
+		return `a computer's name has lowercase letters, digits and inner hyphens, at most ${SYS_MAX}`;
+	return hosts.some((h) => h.sys === sys) ? `there is a computer called ${sys} already` : undefined;
+}
+
+/**
+ * Add a computer to the hosts file at `path`, when the user has said yes to it on their screen
+ * (../controller/introductions.ts). It is the entry that they would write themselves, at the end of the
+ * file, with `note` above it, and without offer=: the computer may use nothing here. Nothing else in the
+ * file changes, and a computer that is in it already keeps its entry. Returns the name that it has.
+ * Throws, with nothing written, when the entry would not count.
+ */
+export function acceptHost(
+	path: string,
+	{ sys, pubkey, addr }: { sys: string; pubkey: string; addr?: string },
+	note: string,
+	self?: string,
+): string {
+	const { text = "", bad } = textOf(path);
+	if (bad) throw new Error(`${path}: ${bad}`);
+	const { hosts } = parseHosts(text, self);
+	const had = hosts.find((h) => h.pubkey === pubkey);
+	if (had) return had.sys;
+	const wrong = sysProblem(sys, hosts);
+	if (wrong) throw new Error(wrong);
+	// The user may be half way through writing that line.
+	if (text && !text.endsWith("\n")) throw new Error(`the last line of ${path} has no line break at its end: add one`);
+	const pairs = [
+		{ attr: "sys", val: sys },
+		{ attr: "pubkey", val: pubkey },
+		...(addr ? [{ attr: "addr", val: addr }] : []),
+	];
+	const added = `${text ? "\n" : ""}# ${note.replace(/\s+/g, " ")}\n${formatEntry([pairs])}`;
+	const then = parseHosts(text + added, self);
+	if (!then.hosts.some((h) => h.pubkey === pubkey)) throw new Error(`${then.problems.at(-1) ?? "it is no entry"}`);
+	mkdirSync(dirname(path), { recursive: true });
+	appendFileSync(path, added, { mode: 0o600 });
+	return sys;
 }

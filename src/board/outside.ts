@@ -194,16 +194,16 @@ export interface OutsideOpts {
 	/** Throws unless the user may post in this run. */
 	mayPost?(author: string): void;
 	/**
-	 * What to make of an introduction, by the agent called `by`, of one that this host has no name for now.
-	 * Throws when the run does not take it. Without this it takes none.
+	 * What to make of an introduction, by the agent called `by`, of one that this host has no agent up for
+	 * (../controller/introductions.ts). Throws when the run does not take it.
 	 */
-	introduced?(who: SignedCard, by: string): Met;
+	introduced(who: SignedCard, by: string): Met;
 }
 
 /** An agent that a post from outside introduces: the name it has here, if it has one, and what follows once the post is on the board. */
 export interface Met {
 	name?: string;
-	then?(entry: BoardEntry): void;
+	posted?(entry: BoardEntry): void;
 }
 
 export class Outside implements OutsideNames {
@@ -273,7 +273,7 @@ export class Outside implements OutsideNames {
 		const met = introduces && this.met(introduces, from, of);
 		if (!own) this.guests.set(from, event.pubkey);
 		const entry = board.take(from, event, to, met?.name);
-		met?.then?.(entry);
+		met?.posted?.(entry);
 		return letterAnswer(entry.seq);
 	}
 
@@ -281,9 +281,7 @@ export class Outside implements OutsideNames {
 	private met(who: SignedCard, by: string, of: (key: string) => string | undefined): Met {
 		const guest = () => [...this.guests].find(([, key]) => key === who.pubkey)?.[0];
 		const name = of(who.pubkey) ?? this.list().find((a) => a.pubkey === who.pubkey)?.id ?? guest();
-		if (name) return { name };
-		if (!this.o.introduced) throw new Error(`that run does not know the ${who.agent} that the post introduces`);
-		return this.o.introduced(who, by);
+		return name ? { name } : this.o.introduced(who, by);
 	}
 
 	/** A post was made: hand it to those outside that it is for, where each answers. What does not arrive is said to its author. */

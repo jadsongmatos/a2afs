@@ -69,6 +69,7 @@ import {
 	snapshotCommit,
 	type Worktree,
 } from "./git.ts";
+import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
 import { checkMonitor, DEFAULT_RULES, ModelWait, type MonitorRules } from "./monitor.ts";
 import { clockTime, ENDED, endedText, lastingError, shortError, waitText } from "./resume.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
@@ -133,6 +134,11 @@ export interface ControllerOptions {
 	 * ask, and the answer is no.
 	 */
 	onSuggestion?: (ask: AgentAsk, signal: AbortSignal) => Promise<Decision | undefined>;
+	/**
+	 * Asks the user whether they accept the computer of an agent that one outside the run introduces
+	 * (introductions.ts), as onSuggestion asks about a new agent.
+	 */
+	onIntroduction?: (ask: ComputerAsk, signal: AbortSignal) => Promise<Acceptance | undefined>;
 	/** Every RPC event from a member's Pi, for measuring a run (counting tool calls, say). */
 	onMemberEvent?: (member: MemberId, e: RpcEvent) => void;
 	/** The SWARM.md prompt layer. Default: the bundled one with the project's SWARM.md over it. */
@@ -637,9 +643,21 @@ export class SwarmController implements SwarmSource {
 				this.emit();
 			},
 		});
+		const introductions =
+			this.registry &&
+			new Introductions({
+				suggestions: this.suggestions,
+				registry: this.registry,
+				env: this.env,
+				...(opts.onIntroduction ? { ask: opts.onIntroduction } : {}),
+				post: (author, draft) => this.board.postSync(author, draft),
+				notice: (text) => opts.onNotice?.(text),
+				changed: () => this.emit(),
+			});
 		this.outside =
 			this.registry &&
 			new Outside({
+				introduced: (who, by) => introductions!.met(who, by),
 				board: this.board,
 				registry: this.registry,
 				addr: () => this.addr,

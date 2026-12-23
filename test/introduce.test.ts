@@ -361,7 +361,7 @@ describe("a post that introduces an agent", () => {
 		// One that checks, of an agent that no one here knows.
 		const stranger = Signer.generate();
 		const unknown = signCard(stranger, cardContent(served("ghost", stranger), thisComputer(h.env)!));
-		await no(letter(unknown), "that run does not know the ghost that the post introduces");
+		await no(letter(unknown), "ghost is no agent of that computer, though its card says so");
 		expect(b.board.entries).toEqual([]);
 		expect([...b.outside.guests]).toEqual([]);
 		await handOver(b.addr, letter(card), user);

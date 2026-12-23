@@ -239,7 +239,8 @@ export class LocalBoard implements BoardBackend {
 		const { introduces } = draft;
 		if (introduces !== undefined) {
 			if (introduces === author) throw new Error("Post not sent: a post introduces someone else, not its author.");
-			if (!this.roster.includes(introduces) && !this.isOutside(introduces))
+			// The run itself says so of one that the user has just accepted (controller/introductions.ts), not up yet.
+			if (author !== "system" && !this.roster.includes(introduces) && !this.isOutside(introduces))
 				throw new Error(`Unknown member @${introduces}`);
 		}
 		const named = [...new Set(to)];
@@ -276,7 +277,7 @@ export class LocalBoard implements BoardBackend {
 		const text = draft.signed ? draft.text : cleanText(draft.text).trim();
 		if (!text.trim()) throw new Error("post_message needs some text");
 		const { to, named } = this.addressed(author, draft);
-		if (draft.introduces) checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces));
+		if (draft.introduces && author !== "system") checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces));
 		const entry: BoardEntry = {
 			seq: this.last + 1,
 			ts: this.clock(),
