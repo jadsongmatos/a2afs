@@ -40,10 +40,7 @@ import {
 } from "../identity.ts";
 import { attrValue, type Entry, formatEntry, type Pair, parseNdb } from "../ndb.ts";
 import { agentDir } from "../registry.ts";
-import { isoTime, RevokedKeys } from "./revoked.ts";
-
-/** The file, in Pi's agent folder. */
-export const changesPath = (agentDir: string): string => join(agentDir, "ndb", "keys");
+import { changesPath, isoTime, RevokedKeys } from "./revoked.ts";
 
 /** What an old key signed: that its agent has a new one. */
 export interface KeyChange {
@@ -205,6 +202,12 @@ export class KeyChanges {
 			out.push(c);
 		}
 		return out;
+	}
+
+	/** Whose key it was, by the name here, if its agent has another by now. */
+	nameOf(was: string): string | undefined {
+		this.look();
+		return this.byOld.get(was)?.name;
 	}
 
 	/** How many statements are kept of the agents of a computer. */

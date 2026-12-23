@@ -67,7 +67,8 @@ export class Names {
 		return new Names(namesPath(agentDir(env)), (name) => ownName(name, registry, env));
 	}
 
-	private holder(name: string): Named | undefined {
+	/** What is kept of the agent that has a name here. */
+	holder(name: string): Named | undefined {
 		return [...this.byKey.values()].find((n) => n.name === name);
 	}
 

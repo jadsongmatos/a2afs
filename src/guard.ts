@@ -333,10 +333,19 @@ function othersIn(
 	return undefined;
 }
 
+/** The user's commands about keys (keys/session.ts), as a command that starts a Pi of its own could give them. */
+const KEY_COMMANDS = /\/swarm[\s\\'"]+(?:revoke|new-key)\b/;
+
+/** Why a command names what only the user does, whichever agent runs it, or undefined. */
+const usersCommand = (command: string): string | undefined =>
+	KEY_COMMANDS.test(command)
+		? "Refused: /swarm revoke and /swarm new-key are the user's: only they say whose key is believed, in their own session, and no agent's command names them."
+		: undefined;
+
 /**
  * For a session that is not a member's, such as the coordinator's: why a bash command names
- * another agent's private files (home.ts othersFiles), or undefined. Like bashRefusal, it reads the
- * command's words: a script or program it runs is not checked.
+ * another agent's private files (home.ts othersFiles), or a command that is the user's, or undefined.
+ * Like bashRefusal, it reads the command's words: a script or program it runs is not checked.
  */
 export function othersRefusal(
 	command: string,
@@ -344,6 +353,8 @@ export function othersRefusal(
 	others: (abs: string) => string | undefined,
 	env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
+	const usersOnly = usersCommand(command);
+	if (usersOnly) return usersOnly;
 	const home = env.HOME ?? homedir();
 	const vars = { HOME: home, TMPDIR: env.TMPDIR, TMP: env.TMP, TEMP: env.TEMP, PWD: cwd };
 	const pathOf = (w: Word): string | undefined => {
@@ -389,6 +400,8 @@ const operands = (words: Word[]) => {
  * nothing.
  */
 export function bashRefusal(command: string, ctx: GuardContext): string | undefined {
+	const usersOnly = usersCommand(command);
+	if (usersOnly) return usersOnly;
 	const env = ctx.env ?? process.env;
 	const home = env.HOME ?? homedir();
 	const roots = [ctx.cwd, ...(ctx.scratch ? [ctx.scratch] : []), ...(ctx.home ? [ctx.home] : [])].map(

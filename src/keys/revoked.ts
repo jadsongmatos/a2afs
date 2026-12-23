@@ -26,6 +26,9 @@ import { USER } from "../types.ts";
 /** The file, in Pi's agent folder. */
 export const revokedPath = (agentDir: string): string => join(agentDir, "ndb", "revoked");
 
+/** Beside it, what the old keys of agents that have a new one signed (changes.ts). */
+export const changesPath = (agentDir: string): string => join(agentDir, "ndb", "keys");
+
 /**
  * Why nothing that is signed with this key counts here, or undefined when it may count: a clause, for a
  * sentence that says what is refused. `user` is who the user is to its reader, "the user" if not given.

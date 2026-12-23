@@ -17,8 +17,8 @@ import { asNow, keepIntroduced, loadContacts, meetTeam, shortKey, whoisText } fr
 import { homeOf, makeHome } from "../src/home.ts";
 import { makeKey, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
 import { cardContent, signCard } from "../src/introduction.ts";
-import { changesPath, changeText, giveKey, type KeyChange, KeyChanges, signChange } from "../src/keys/changes.ts";
-import { parseRevoked, RevokedKeys, revokedPath } from "../src/keys/revoked.ts";
+import { changeText, giveKey, type KeyChange, KeyChanges, signChange } from "../src/keys/changes.ts";
+import { changesPath, parseRevoked, RevokedKeys, revokedPath } from "../src/keys/revoked.ts";
 import { deliver, mailFor, waiting } from "../src/mail/maildir.ts";
 import { attrValue } from "../src/ndb.ts";
 import { acceptHost, hostsPath, readHosts } from "../src/remote/hosts.ts";

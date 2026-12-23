@@ -23,6 +23,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { changesPath, revokedPath } from "./keys/revoked.ts";
 import { foldersOf } from "./mount.ts";
 import { inside, landsAt } from "./paths.ts";
 import { agentDir } from "./registry.ts";
@@ -197,6 +198,7 @@ const USERS_SOCKET = /\/swarmfs-[^/]+\/user$/;
  *
  *	- the files that say which other computers the user accepts, and what name each of their agents
  *	  has here (remote/), and the folder they are in, where a file can be put without naming it;
+ *	- the files that say which keys the user has revoked, and which are new (keys/);
  *	- the socket of any run through which the user posts.
  *
  * Like the rest here, this keeps an agent from a mistake, or from doing what a text it read told it
@@ -206,8 +208,11 @@ export function usersFiles(env: NodeJS.ProcessEnv = process.env): (abs: string) 
 	const dir = agentDir(env);
 	const files = [hostsPath(dir), namesPath(dir)].map(real);
 	const folder = real(dirname(hostsPath(dir)));
+	const keys = [revokedPath(dir), changesPath(dir)].map(real);
 	return (abs) => {
 		const p = real(abs);
+		if (keys.some((f) => inside(f, p)))
+			return `${abs} says which keys the user does not believe any more, and which are new: only the user reads or changes it, with /swarm revoke and /swarm new-key.`;
 		if (files.some((f) => inside(f, p)))
 			return `${abs} says which other computers the user accepts, and their agents' names here: only the user reads or changes it. To them, /swarm hosts explains it.`;
 		if (p === folder)
@@ -256,7 +261,7 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 		}
 		if (inside(mail, p) && !inside(box, p))
 			return `${abs} is not your mailbox, which is ${box}: only its owner reads it. To write to an agent, post to it.`;
-		if (p === key)
+		if (p === key || p === `${key}.new`)
 			return `${abs} is your secret key: your process signs your posts with it, and no tool reads or changes it.`;
 		if (sessions && inside(sessions.root, p) && !(sessions.own && inside(sessions.own, p)))
 			return `${abs} is in the run's sessions, where each member's session holds its SOUL.md and memory.md: only that member reads it.`;
