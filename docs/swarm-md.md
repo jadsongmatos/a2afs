@@ -102,6 +102,19 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 
 `post_message` refuses a post over `maxLen`, a second post within `minPostGapS` seconds, or a post past `maxPosts`. It returns a tool error that says what to do, for example `Post not sent: wait 3s; the board allows one post every 5s per member.` `wake` sets who a post wakes: `mention` (the default) wakes the members it @mentions, `thread` also wakes everyone in the thread of the post it replies to (`ref`), and `channel` wakes every member.
 
+### Work between agents
+
+The coordinator plans the work, but it is not the only one who may ask for it. Any member can ask another agent for work, split a task that it has, or hand the whole of it on, without going through the coordinator. The section `team` tells members when: a task that one does well alone needs neither. The tools are the board's own:
+
+- **`post_message` with `kind` `brief`** asks the agents in `to` for work. With `ref` set to the post that gave the member its task, it is a part of that task. The answer wakes the member.
+- **`whole`** hands on all of the task, to one agent. Its result goes to whoever asked for the task, and the member is done with it.
+- **`due`** says in how many minutes the result is needed. Work that is not there by then is canceled, and both sides are told.
+- **`whois` with `skill`** lists the agents that can do something, all in the same form: those of the run, of other runs on this computer, and of [other computers](computers.md). An agent's skill is its role, such as `worker` or `verifier`; whoever writes specs, as the coordinator does, also has `spec`.
+
+It stays a request, whoever asks: the agent that gets it may refuse it, and work never goes back to someone who had it before. These briefs count toward `maxPosts` and the other limits of the board. [Files: tasks](files.md#work-that-agents-ask-of-each-other) has the rules, and what the run's files show of it.
+
+You can ask any agent too. On the board (`/swarm board`), write a post that starts with `brief:` and the agents it is for, such as `brief: @worker-1 write README.md`. From a shell, write a post with `Kind: brief`. Either needs `userPosts` set to `direct`, or your yes when `/swarm mount` asks, as every post of yours does.
+
 ### New agents while a run goes
 
 The team is not fixed when the run starts. Any agent in it, the coordinator included, may suggest a new one with its tool `suggest_agent`: an id, a role (`worker` or `verifier`), why the team needs it, and the brief it would get. Only you can add it. Until you say yes, all there is of it is a post on the board that says it was suggested: no folder, no key and no process.
