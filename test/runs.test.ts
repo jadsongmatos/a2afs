@@ -5,15 +5,19 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSy
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { swarmFiles } from "../src/board/files.ts";
 import { type BoardDraft, LocalBoard } from "../src/board/store.ts";
 import { memberCard } from "../src/card.ts";
 import { type Fcall, frameSize, OREAD, unpack } from "../src/ninep/fcall.ts";
 import { Server } from "../src/ninep/server.ts";
-import { FinishedRuns, leftover, NEWEST } from "../src/runs/finished.ts";
-import { LATEST, RunsWatch, startOf, type Timing } from "../src/runs/watch.ts";
+import { type FinishedRun, FinishedRuns, leftover, NEWEST } from "../src/runs/finished.ts";
+import { type Agent, LATEST, type Run, RunsWatch, startOf, type Timing } from "../src/runs/watch.ts";
 import type { MemberState, MemberView } from "../src/types.ts";
+import type { RenderKit } from "../src/ui/format.ts";
+import { plainKit } from "../src/ui/plain.ts";
+import { type RunsNow, RunsView, runsText } from "../src/ui/runs.ts";
 import { type Host, newHost, until } from "./helpers/run.ts";
 
 const undo: (() => unknown)[] = [];
@@ -39,6 +43,7 @@ async function tap(path: string, inner: string) {
 	const open = new Set<Socket>();
 	let count = 0;
 	let hung = false;
+	let last: RegExp | undefined;
 	const server = createServer((from) => {
 		count++;
 		open.add(from);
@@ -52,7 +57,10 @@ async function tap(path: string, inner: string) {
 			}
 			if (!hung) to.write(b);
 		});
-		to.on("data", (b: Buffer) => from.write(b));
+		to.on("data", (b: Buffer) => {
+			from.write(b);
+			if (last?.test(b.toString("latin1"))) hung = true;
+		});
 		for (const [a, b] of [
 			[from, to],
 			[to, from],
@@ -74,6 +82,10 @@ async function tap(path: string, inner: string) {
 		/** From now on it takes requests and answers none, until `false`. */
 		hang(yes = true) {
 			hung = yes;
+		},
+		/** It answers nothing more once an answer has this in it. */
+		cutAfter(text: RegExp) {
+			last = text;
 		},
 		async close() {
 			for (const s of open) s.destroy();
@@ -355,10 +367,12 @@ describe("the runs that are up", () => {
 		site.brief("worker-1", "Write the front page");
 		await until(() => run(SITE)!.tasks.length);
 		const kept = run(SITE)!;
+		// It closes its files as soon as it has ended them, before anything more can be read there.
+		site.wire.cutAfter(/^\d+ state canceled$/m);
 		await site.end();
 		await until(() => kept.endedAt);
 		expect(run(SITE)).toBe(kept);
-		expect(kept).toMatchObject({ posts: 1, down: undefined });
+		expect(kept).toMatchObject({ posts: 1, down: undefined, tasks: [{ n: 1, state: "canceled" }] });
 		expect(kept.agents.map((a) => a.down)).toEqual([undefined, undefined, undefined]);
 		await until(() => !run(SITE));
 	});
@@ -559,8 +573,8 @@ describe("the finished runs of a project", () => {
 			cost: 0.3,
 			posts: 9,
 			members: [
-				{ id: "worker-1", cost: 0.2, posts: 3 },
 				{ id: "coordinator", cost: 0.1, posts: 1 },
+				{ id: "worker-1", cost: 0.2, posts: 3 },
 			],
 		});
 		// Nothing new, until a file is.
@@ -661,5 +675,503 @@ describe("the finished runs of a project", () => {
 		appendFileSync(board, '{"seq": 100, "ts"');
 		expect((await leftover(p.folder(id(1)))).posts.at(-1)!.seq).toBe(99);
 		expect(await leftover(join(p.dir, "nowhere"))).toEqual({ roles: new Map(), posts: [] });
+	});
+});
+
+/** A time of the day the pictures below are of, on this computer's clock. */
+const at = (h: number, m: number, s = 0, day = 23) => new Date(2026, 11, day, h, m, s).getTime();
+
+const agentOf = (id: string, role: string, state: string, activity: string, cost: number, tokens = 12_000): Agent => ({
+	id,
+	role,
+	about: `What ${id} is asked for`,
+	standing: { state, activity, cost, tokens, lastPost: 4 },
+});
+
+/** Two runs up and one that hangs, two agents of another computer, and three finished runs. */
+function picture(): RunsNow & { runs: Run[]; finished: FinishedRun[] } {
+	const post = (
+		seq: number,
+		from: string,
+		to: string[],
+		text: string,
+		kind: "brief" | "system" | "result" = "result",
+	) => [seq, { seq, ts: at(10, 15, seq), from, to, kind, text }] as const;
+	const up = { texts: new Map(), read: true };
+	const over = { dir: "/project/.pi/swarms/x", members: [], startedAt: at(8, 15) };
+	return {
+		now: at(10, 27, 3),
+		runs: [
+			{
+				...up,
+				id: SITE,
+				pid: 1,
+				startedAt: at(10, 15),
+				goal: "Rewrite the site in plain HTML, with no script, and keep every address it has now as it is",
+				agents: [
+					agentOf("coordinator", "coordinator", "waiting", "this session · parked until you or an @mention", 0.1),
+					agentOf(
+						"worker-1",
+						"worker",
+						"tool",
+						"bash npm test -- --run test/pages.test.ts test/links.test.ts",
+						0.25,
+						34_000,
+					),
+					agentOf("verifier", "verifier", "waiting", "Waiting for a mention", 0, 3000),
+				],
+				tasks: [
+					{
+						n: 1,
+						agents: ["worker-1"],
+						from: "coordinator",
+						state: "working",
+						since: at(10, 16),
+						subject: "Write the front page",
+					},
+					{
+						n: 2,
+						agents: ["verifier"],
+						from: "coordinator",
+						state: "completed",
+						since: at(10, 20),
+						subject: "Check the pages",
+					},
+				],
+				posts: 5,
+				texts: new Map([
+					post(1, "coordinator", ["worker-1"], "Write the front page.\n\nIts title is the `project`'s name.", "brief"),
+					post(2, "coordinator", ["verifier"], "Check the pages", "brief"),
+					post(3, "system", [], "started 2 members", "system"),
+					post(4, "verifier", ["coordinator"], "The pages are fine"),
+					post(5, "worker-1", [], "The front page is in index.html:\n\n- its title\n- three links\n- no script"),
+				]),
+			},
+			{
+				...up,
+				id: DOCS,
+				pid: 4711,
+				startedAt: at(9, 42),
+				goal: "Document the registry",
+				agents: [agentOf("coordinator", "coordinator", "working", "thinking", 0.2)],
+				tasks: [],
+				posts: 31,
+			},
+			{
+				...up,
+				id: "a-plan-with-a-long-name-20261223-090000-0000",
+				startedAt: at(9, 0),
+				goal: "",
+				agents: [{ id: "coordinator", role: "coordinator", about: "" }],
+				tasks: [],
+				posts: 0,
+				read: false,
+				down: "no answer in 5 seconds",
+			},
+		],
+		computers: [
+			{
+				name: "lab",
+				agents: [
+					agentOf("tester", "verifier", "working", "opening a page on the phone", 0.3),
+					{ id: "checker", role: "worker", about: "What checker is asked for", down: "lab does not know checker" },
+				],
+			},
+		],
+		finished: [
+			{
+				...over,
+				id: "site-20261223-081500-77aa",
+				goal: "Rewrite the site",
+				outcome: "done",
+				summary: "The site is in plain HTML.",
+				endedAt: at(8, 23, 40),
+				cost: 0.31,
+				posts: 14,
+				members: [
+					{ id: "coordinator", cost: 0.11, posts: 5 },
+					{ id: "worker-1", cost: 0.2, posts: 9 },
+				],
+			},
+			{
+				...over,
+				id: "site-20261222-181000-77ab",
+				goal: "Rewrite the site",
+				outcome: "stopped",
+				why: "the budget is spent",
+				startedAt: at(18, 10, 0, 22),
+				endedAt: at(18, 13, 2, 22),
+				cost: 0.02,
+				posts: 4,
+			},
+		],
+		older: 0,
+	};
+}
+
+const COLORS = { accent: 34, error: 31, warning: 33, success: 32, dim: 2 } as Record<string, number>;
+const ansiKit: RenderKit = {
+	...plainKit,
+	theme: { fg: (c, s) => `\x1b[${COLORS[c] ?? 90}m${s}\x1b[39m`, bold: (s) => `\x1b[1m${s}\x1b[22m` },
+};
+const plain = (lines: string[]) =>
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: the codes that color text.
+	lines.map((l) => l.replace(/\x1b\[[\d;]*m/g, "").trimEnd());
+
+const DOWN = "\x1b[B";
+const UP = "\x1b[A";
+const ENTER = "\r";
+const ESC = "\x1b";
+const TAB = "\t";
+
+function screen(now: RunsNow = picture()) {
+	const v = new RunsView(now, 1);
+	return {
+		v,
+		lines: (width = 80, rows = 24, kit = plainKit) => plain(v.render(kit, width, rows)),
+		keys: (...keys: string[]) => keys.map((k) => v.handleInput(k)).at(-1),
+		/** The line the cursor is on. */
+		cursor: (width = 80, rows = 24) => plain(v.render(plainKit, width, rows)).find((l) => l.startsWith(" >")) ?? "",
+		update: (more: Partial<RunsNow>) => v.update({ ...now, ...more }),
+	};
+}
+
+describe("the screen of the runs", () => {
+	it("lists the runs up, the agents of other computers and the finished runs at 80 columns", () => {
+		expect(screen().lines(80, 27)).toEqual([
+			" Swarm runs · 3 up · 2 agents on other computers · 2 finished         read only",
+			"─".repeat(80),
+			" Up on this host · 3 runs",
+			" > ● site              12m 3s  1 working · 2 waiting   1 task open    $0.350",
+			"     Rewrite the site in plain HTML, with no script, and keep every address it …",
+			"   ● docs              45m 3s  1 working               no tasks open  $0.200",
+			"     Document the registry",
+			"   ✕ a-plan-with-a-lo… 1h 27m  not answering: no answer in 5 seconds",
+			"",
+			" On lab · 2 agents",
+			"   ● tester            verifier     working   opening a page on the phone",
+			"     What tester is asked for",
+			"   ✕ checker           worker       no status: lab does not know checker",
+			"     What checker is asked for",
+			"",
+			" Finished in this project · 2 runs",
+			"   ✓ site              08:23         8m 40s   $0.310  done",
+			"     Rewrite the site",
+			"   ■ site              Dec 22 18:13  3m 2s    $0.020  stopped: the budget is sp…",
+			"     Rewrite the site",
+			"",
+			"",
+			"",
+			"",
+			"─".repeat(80),
+			` ${SITE} · this Pi's run: act in it with /swarm board (alt+s)`,
+			" esc back · ↑↓ select · enter open",
+		]);
+	});
+
+	it("shows one run up close at 80 columns: its members, its tasks and its latest posts", () => {
+		const s = screen();
+		expect(s.keys(ENTER)).toEqual({ type: "open", id: SITE });
+		expect(s.lines(80, 24)).toEqual([
+			" Swarm run site · 12m 3s · 5 posts · $0.350 · [follow: on]",
+			"─".repeat(80),
+			" Rewrite the site in plain HTML, with no script, and keep every address it has…",
+			" Members · 1 working · 2 waiting",
+			"   ○ coordinator   waiting    12k   $0.100  parked until you or an @mention",
+			"   ◐ worker-1      tool       34k   $0.250  bash npm test -- --run test/pages.t…",
+			"   ○ verifier      waiting   3.0k       $0  Waiting for a mention",
+			" Tasks · 2 · 1 open",
+			"   ●   #1  working        worker-1       Write the front page",
+			"   ✓   #2  completed      verifier       Check the pages",
+			" Posts · 5",
+			"     #1  10:15  coordinator → worker-1 Write the front page.",
+			"     #2  10:15  coordinator → verifier Check the pages",
+			"     #3  10:15  system                 started 2 members",
+			"     #4  10:15  verifier → coordinator The pages are fine",
+			" >   #5  10:15  worker-1 → all         The front page is in index.html:",
+			"─".repeat(80),
+			" Message · #5 worker-1 → all · 10:15:05 · lines 1–3 of 5",
+			"   The front page is in index.html:",
+			"",
+			"   - its title",
+			"─".repeat(80),
+			` ${SITE} · this Pi's run: act in it with /swarm board (alt+s)`,
+			" esc back · tab members · ↑↓ select · enter expand · f follow",
+		]);
+	});
+
+	it("fits every width and height, whatever is open, with colors and without", () => {
+		for (const width of [160, 148, 120, 100, 80, 60, 40])
+			for (const rows of [60, 42, 24, 12]) {
+				const s = screen();
+				const check = (what: string) => {
+					const lines = s.v.render(ansiKit, width, rows);
+					expect(lines, `${what} at ${width}x${rows}`).toHaveLength(rows);
+					for (const line of lines) {
+						expect(visibleWidth(line), `${what} at ${width}: ${line}`).toBeLessThanOrEqual(width);
+						expect(line).not.toMatch(/[\r\n]/);
+					}
+				};
+				check("the list");
+				for (let i = 0; i < 6; i++) s.keys(DOWN);
+				check("its end");
+				s.keys(ENTER);
+				for (const pane of ["how it ended", "members", "posts"]) {
+					check(pane);
+					s.keys(TAB);
+				}
+				s.keys(ESC, ...Array(6).fill(UP), ENTER);
+				for (const pane of ["posts", "members", "tasks"]) {
+					check(pane);
+					s.keys(ENTER);
+					check(`${pane}, one in full`);
+					s.keys(ESC, TAB);
+				}
+			}
+	});
+
+	it("moves through the whole list, with the selected one on the screen and its section's title", () => {
+		const s = screen();
+		const seen = [s.cursor(80, 12)];
+		for (let i = 0; i < 7; i++) {
+			s.keys(DOWN);
+			seen.push(s.cursor(80, 12));
+		}
+		expect(seen.map((l) => l.slice(5, 23).trim())).toEqual([
+			"site",
+			"docs",
+			"a-plan-with-a-lo…",
+			"tester",
+			"checker",
+			"site",
+			"site",
+			"site",
+		]);
+		expect(s.lines(80, 12).slice(2, 9)).toEqual([
+			"     What checker is asked for",
+			"",
+			" Finished in this project · 2 runs",
+			"   ✓ site              08:23         8m 40s   $0.310  done",
+			"     Rewrite the site",
+			" > ■ site              Dec 22 18:13  3m 2s    $0.020  stopped: the budget is sp…",
+			"     Rewrite the site",
+		]);
+		s.keys(..."kkkkkkkkk");
+		expect(s.lines(80, 12).slice(2, 4)).toEqual([
+			" Up on this host · 3 runs",
+			" > ● site              12m 3s  1 working · 2 waiting   1 task open    $0.350",
+		]);
+	});
+
+	it("says where each one can be acted on, and has no key that acts", () => {
+		const s = screen();
+		const where = () => s.lines(100, 24).at(-2);
+		const found = [where()];
+		for (let i = 0; i < 6; i++) {
+			s.keys(DOWN);
+			found.push(where());
+		}
+		expect(found).toEqual([
+			` ${SITE} · this Pi's run: act in it with /swarm board (alt+s)`,
+			` ${DOCS} · act in it from its own Pi, process 4711`,
+			" a-plan-with-a-long-name-20261223-090000-0000 · act in it from its own Pi",
+			" tester at lab · members of a run here can write to @tester · see /swarm hosts",
+			" checker at lab · members of a run here can write to @checker · see /swarm hosts",
+			" Its files are in .pi/swarms/site-20261223-081500-77aa/",
+			" Its files are in .pi/swarms/site-20261222-181000-77ab/",
+		]);
+		// The keys that act on the board do nothing here, in the list or in a run.
+		for (const open of [[], [UP, UP, UP, UP, UP, UP, ENTER]]) {
+			s.keys(...open);
+			const before = s.lines();
+			for (const key of ["o", "n", "@", "p", "x", " ", "\x7f"]) expect(s.keys(key)).toBeUndefined();
+			expect(s.lines()).toEqual(before);
+		}
+	});
+
+	it("keeps the cursor on its run as others come and go", () => {
+		const now = picture();
+		const s = screen(now);
+		s.keys(DOWN);
+		expect(s.cursor()).toContain("docs");
+		const [site, docs, ...rest] = now.runs;
+		s.update({ runs: [{ ...docs!, id: "newer-20261223-102600-0001" }, site!, docs!, ...rest] });
+		expect(s.lines().at(-2)).toContain(DOCS);
+		// It ends, and its results are there: the cursor goes with it to the finished runs.
+		const ended: FinishedRun = { ...now.finished[0]!, id: DOCS, outcome: "stopped" };
+		s.update({ runs: [site!, docs!, ...rest], finished: [ended, ...now.finished] });
+		expect(s.cursor(80, 30)).toContain("■ docs");
+		expect(
+			s
+				.lines(80, 30)
+				.join("\n")
+				.match(/docs {3}/g),
+		).toHaveLength(1);
+		// It is gone altogether: the next one has its place.
+		s.update({ runs: [site!] });
+		expect(s.cursor(80, 30)).toMatch(/> . site .*\$0.020/);
+		s.update({ runs: [], computers: [], finished: [] });
+		expect(s.lines()).toContain(" Up on this host · none now: /swarm <goal> plans one");
+		expect(s.lines()).toContain(" Finished in this project · none yet");
+		expect(s.lines().at(-2)).toBe(" Nothing to read yet");
+		expect(s.keys(ENTER)).toBeUndefined();
+	});
+
+	it("follows the newest post, holds still for a reader, and stops following when asked", () => {
+		const now = picture();
+		const s = screen(now);
+		s.keys(ENTER);
+		const site = now.runs[0]!;
+		const add = (seq: number, text: string) => {
+			site.texts.set(seq, { seq, ts: at(10, 27), from: "worker-1", to: [], kind: "message", text });
+			site.posts = seq;
+			s.update({});
+		};
+		add(6, "six");
+		expect(s.cursor()).toContain("#6");
+		// Read alone on the screen, it stays, whatever comes; then the cursor goes to the newest again.
+		s.keys(ENTER);
+		add(7, "seven");
+		expect(s.lines()[2]).toBe(" Message · #6 worker-1 → all · 10:27:00");
+		s.keys(ESC);
+		expect(s.cursor()).toContain("#7");
+		// Up to an older one: follow is off until it is asked for.
+		s.keys(UP);
+		add(8, "eight");
+		expect(s.cursor()).toContain("#6");
+		expect(s.lines()[0]).toContain("[follow: off]");
+		s.keys("f");
+		expect(s.cursor()).toContain("#8");
+		s.keys("f");
+		add(9, "nine");
+		expect(s.cursor()).toContain("#8");
+		expect(s.keys("q")).toEqual({ type: "back" });
+		expect(s.lines()[0]).toContain("Swarm runs");
+		expect(s.keys("q")).toEqual({ type: "close" });
+	});
+
+	it("has a member, a task and a post in full below, and alone on the screen", () => {
+		const s = screen();
+		s.keys(ENTER, TAB, DOWN);
+		const below = s.lines(80, 30);
+		expect(below.slice(below.lastIndexOf("─".repeat(80), -4) + 1, -3).slice(0, 5)).toEqual([
+			" worker-1 · worker · tool · 34k tokens in its context · $0.250 · last post #4",
+			"   bash npm test -- --run test/pages.test.ts test/links.test.ts",
+			"",
+			"   What worker-1 is asked for",
+			"",
+		]);
+		s.keys(TAB);
+		s.keys(ENTER);
+		// A task's text is the post that asked for it.
+		expect(s.lines().slice(2, 7)).toEqual([
+			" Task #1 · working since 10:16 · coordinator → worker-1",
+			"   Write the front page.",
+			"",
+			"   Its title is the `project`'s name.",
+			"",
+		]);
+		expect(s.lines().at(-1)).toBe(" ↑↓ scroll · enter collapse · esc back");
+		s.keys(ESC, TAB, ENTER);
+		const short = () => s.lines(80, 9).slice(2, 6);
+		expect(short()).toEqual([
+			" Message · #5 worker-1 → all · 10:15:05 · lines 1–3 of 5",
+			"   The front page is in index.html:",
+			"",
+			"   - its title",
+		]);
+		s.keys(DOWN, DOWN, DOWN, DOWN);
+		expect(short().slice(1)).toEqual(["   - its title", "   - three links", "   - no script"]);
+	});
+
+	it("shows the end of the run that is open: first that it ended, then how", () => {
+		const now = picture();
+		const s = screen(now);
+		s.keys(ENTER);
+		const site = now.runs[0]!;
+		site.endedAt = at(10, 27);
+		site.tasks[0]!.state = "canceled";
+		s.update({});
+		expect(s.lines()[0]).toBe(" Swarm run site · ended · 12m 0s · 5 posts · $0.350");
+		expect(s.lines()[3]).toBe(" Members · 3 stopped");
+		expect(s.lines()).toContain("   ■ worker-1      stopped    34k   $0.250");
+		expect(s.lines()).toContain(" Tasks · 2 · none open");
+		expect(s.lines().at(-2)).toBe(` ${SITE} · it has ended`);
+		// Its results are there, and it is no longer among the runs that are up.
+		const over: FinishedRun = { ...now.finished[1]!, id: SITE, startedAt: at(10, 15), endedAt: at(10, 27), posts: 7 };
+		const last = { seq: 7, ts: at(10, 27), from: "system" as const, to: [], kind: "system" as const, text: "stopped" };
+		s.update({ runs: [], finished: [over], leftover: { roles: new Map([["worker-1", "worker"]]), posts: [last] } });
+		expect(s.lines().slice(0, 6)).toEqual([
+			" Swarm run site · stopped · 12m 0s · 7 posts · $0.020",
+			"─".repeat(80),
+			" Rewrite the site",
+			" How it ended",
+			"   ■ stopped: the budget is spent",
+			" Members · not known",
+		]);
+		// What was known of its tasks stays; the posts are those of its folder.
+		expect(s.lines()).toContain(" Tasks · 2 · none open");
+		expect(s.lines()).toContain(" Posts · 7 · the last 1");
+		expect(s.cursor()).toContain("#7  10:27  system");
+	});
+
+	it("opens a finished run on how it ended", () => {
+		const s = screen();
+		s.keys(...Array(5).fill(DOWN));
+		expect(s.keys(ENTER)).toEqual({ type: "open", id: "site-20261223-081500-77aa" });
+		expect(s.lines(80, 20)).toEqual([
+			" Swarm run site · done · 8m 40s · 14 posts · $0.310",
+			"─".repeat(80),
+			" Rewrite the site",
+			" How it ended",
+			" > ✓ done",
+			" Members · 2",
+			"   ■ coordinator   coordinator   $0.110  5 posts",
+			"   ■ worker-1                    $0.200  9 posts",
+			" Posts · 14 · reading them",
+			"─".repeat(80),
+			" What the coordinator said · 08:23",
+			"   The site is in plain HTML.",
+			"",
+			"",
+			"",
+			"",
+			"",
+			"─".repeat(80),
+			" Its files are in .pi/swarms/site-20261223-081500-77aa/",
+			" esc back · tab members · ↑↓ select · enter expand",
+		]);
+	});
+
+	it("puts a run and what it is for on one line where there is room", () => {
+		const lines = screen().lines(148, 24);
+		expect(lines[3]).toBe(
+			" > ● site                      12m 3s  1 working · 2 waiting         1 task open    $0.350   Rewrite the site in plain HTML, with no script, and ke…",
+		);
+		expect(lines[4]).toMatch(/^ {3}● docs .* Document the registry$/);
+	});
+
+	it("is the same list as text, with whole ids and nothing cut, for a Pi without a screen", () => {
+		expect(runsText(plainKit, { ...picture(), older: 3 })).toBe(
+			`Up on this host · 3 runs
+  ● ${SITE} · 12m 3s · 1 working · 2 waiting · 1 task open · $0.350
+    Rewrite the site in plain HTML, with no script, and keep every address it has now as it is
+  ● ${DOCS} · 45m 3s · 1 working · no tasks open · $0.200
+    Document the registry
+  ✕ a-plan-with-a-long-name-20261223-090000-0000 · 1h 27m · not answering: no answer in 5 seconds
+
+On lab · 2 agents
+  ● tester · verifier · working · opening a page on the phone
+    What tester is asked for
+  ✕ checker · worker · no status: lab does not know checker
+    What checker is asked for
+
+Finished in this project · 5 runs
+  ✓ site-20261223-081500-77aa · 08:23 · 8m 40s · $0.310 · done
+    Rewrite the site
+  ■ site-20261222-181000-77ab · Dec 22 18:13 · 3m 2s · $0.020 · stopped: the budget is spent
+    Rewrite the site
+  and 3 older, in .pi/swarms/`,
+		);
 	});
 });

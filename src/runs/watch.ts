@@ -419,7 +419,7 @@ class RunFollower extends Follower {
 				this.changed();
 			});
 		// The end of tasks/events comes after its tasks' last states: a run ends its tasks last.
-		const tasks = events?.each(() => this.inTime(c, this.tasked(c)));
+		const tasks = events?.each((lines) => this.inTime(c, this.tasked(c, lines)));
 		try {
 			await Promise.race([Promise.all([posts, tasks]), this.keepStandings(c)]);
 			await this.inTime(c, this.readStandings(c));
@@ -460,7 +460,13 @@ class RunFollower extends Follower {
 		this.soon();
 	}
 
-	private async tasked(c: Client): Promise<void> {
+	/** Lines of tasks/events: `<n> post …` or `<n> state <state>`. */
+	private async tasked(c: Client, lines: string[]): Promise<void> {
+		// What a run's tasks came to as it ended is in these lines alone: the run closes its files at once.
+		for (const [, n, state] of lines.map((l) => /^(\d+) state (\S+)/.exec(l)).filter((m) => m !== null)) {
+			const task = this.run.tasks.find((t) => t.n === Number(n));
+			if (task) task.state = inLine(state!);
+		}
 		await this.readTasks(c);
 		if (this.isOpen) await this.readTexts(c);
 		this.changed();

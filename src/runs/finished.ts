@@ -25,6 +25,7 @@ export interface FinishedRun {
 	/** In dollars. */
 	cost?: number;
 	posts?: number;
+	/** The coordinator first. */
 	members: FinishedMember[];
 }
 
@@ -87,9 +88,9 @@ function finished(id: string, dir: string, r: Fields): FinishedRun {
 		endedAt: time(r.endedAt),
 		cost: number(fields(r.totals).costUsd),
 		posts: number(r.posts),
-		members: Object.entries(fields(r.members)).map(([who, m]) =>
-			known({ id: inLine(who), cost: number(fields(m).costUsd), posts: number(fields(m).posts) }),
-		),
+		members: Object.entries(fields(r.members))
+			.map(([who, m]) => known({ id: inLine(who), cost: number(fields(m).costUsd), posts: number(fields(m).posts) }))
+			.sort((a, b) => Number(b.id === "coordinator") - Number(a.id === "coordinator")),
 	});
 }
 

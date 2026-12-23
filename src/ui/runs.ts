@@ -4,7 +4,7 @@
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { isTaskState, isTerminal } from "../a2a.ts";
 import type { FinishedMember, FinishedRun, Leftover, Outcome } from "../runs/finished.ts";
-import { type Agent, type Computer, LATEST, type Run, type Task } from "../runs/watch.ts";
+import { type Agent, type Computer, LATEST, type Run, type Standing, type Task } from "../runs/watch.ts";
 import type { BoardEntry, MemberState } from "../types.ts";
 import {
 	ago,
@@ -79,6 +79,9 @@ function when(ts: number, { now, clock }: Look): string {
 }
 
 const isOpen = (t: Task): boolean => !isTaskState(t.state) || !isTerminal(t.state);
+
+/** What an agent is doing. A coordinator's says that it is the session it is in, which is not this one. */
+const doing = (s: Standing): string => s.activity.replace(/^this session · /, "");
 
 const costOf = (agents: readonly Agent[]): number => agents.reduce((sum, a) => sum + (a.standing?.cost ?? 0), 0);
 
@@ -191,7 +194,7 @@ function rowOf(l: Look, e: Entry): Row {
 			: standing
 				? [
 						[stateText(t, standing.state as MemberState, 9), 10],
-						[standing.activity, 0],
+						[doing(standing), 0],
 					]
 				: [[t.fg("muted", "asking how it stands"), 0]];
 		return { sign: agentDot(t, e.agent), facts: [[id, nameW], [role, 13], ...stands], about };
@@ -455,7 +458,7 @@ export class RunsView {
 		const ended = this.ended();
 		return [
 			...(ended ? [endingPane(ended)] : []),
-			...(run ? [membersPane(run.agents)] : ended ? [finishedMembersPane(ended.members, this.all.leftover)] : []),
+			...(ended ? [finishedMembersPane(ended.members, this.all.leftover)] : run ? [membersPane(run)] : []),
 			// No file keeps the tasks of a finished run: they are here if it was open when it ended.
 			...(run ? [tasksPane(run)] : []),
 			postsPane(this.posts(), ended?.posts ?? run?.posts),
@@ -476,7 +479,7 @@ export class RunsView {
 		];
 		const title = t.fg("accent", t.bold("Swarm runs"));
 		const head = [
-			spread(` ${title}${t.fg("muted", ` · ${facts.join(" · ")}`)}`, t.fg("muted", "for reading only "), W),
+			spread(` ${title}${t.fg("muted", ` · ${facts.join(" · ")}`)}`, t.fg("muted", "read only "), W),
 			rule(l),
 		];
 		const e = entries[at];
@@ -532,11 +535,7 @@ export class RunsView {
 			this.mayGrow() && (this.follow ? t.fg("success", "[follow: on]") : t.fg("muted", "[follow: off]")),
 		].filter(Boolean);
 		const title = t.fg("accent", t.bold("Swarm run ")) + t.bold(nameOf(id));
-		return spread(
-			` ${[title, ...facts].join(t.fg("muted", " · "))}`,
-			narrow ? "" : t.fg("muted", "for reading only "),
-			W,
-		);
+		return spread(` ${[title, ...facts].join(t.fg("muted", " · "))}`, narrow ? "" : t.fg("muted", "read only "), W);
 	}
 
 	private runScreen(l: Look, id: string, rows: number): string[] {
@@ -607,7 +606,12 @@ export class RunsView {
 const wrapped = (text: string, W: number): string[] =>
 	text ? wrapTextWithAnsi(text, Math.max(10, W - 6)).map((line) => `   ${line}`) : [];
 
-function membersPane(agents: readonly Agent[]): Pane {
+function membersPane({ agents: all, endedAt }: Run): Pane {
+	// The run's end is the end of its members, whatever they were doing when their files last said.
+	const agents = all.map((a): Agent => {
+		if (endedAt === undefined || !a.standing) return a;
+		return { ...a, standing: { ...a.standing, state: "stopped", activity: "" } };
+	});
 	return {
 		name: "members",
 		title: "Members",
@@ -619,11 +623,10 @@ function membersPane(agents: readonly Agent[]): Pane {
 			if (down) return head + t.fg("error", `no status: ${down}`);
 			if (!s) return head + t.fg("muted", "asking how it stands");
 			const facts = `${stateText(t, s.state as MemberState, 9)}${lpad(tokens(s.tokens), 5)}  ${lpad(usd(s.cost), 7)}`;
-			return `${head}${facts}  ${t.fg("muted", s.activity)}`;
+			return `${head}${facts}  ${t.fg("muted", doing(s))}`;
 		},
 		full({ W }, i) {
 			const { id, role, about, standing: s, down } = agents[i]!;
-			const doing = down ? `no status: ${down}` : (s?.activity ?? "");
 			return {
 				title: id,
 				facts: [
@@ -631,7 +634,10 @@ function membersPane(agents: readonly Agent[]): Pane {
 					...(s ? [s.state, `${tokens(s.tokens)} tokens in its context`, usd(s.cost)] : []),
 					...(s?.lastPost ? [`last post #${s.lastPost}`] : []),
 				],
-				body: [...wrapped(doing, W), ...(about ? ["", ...wrapped(about, W)] : [])],
+				body: [
+					...wrapped(down ? `no status: ${down}` : s ? doing(s) : "", W),
+					...(about ? ["", ...wrapped(about, W)] : []),
+				],
 			};
 		},
 	};
