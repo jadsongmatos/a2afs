@@ -596,8 +596,11 @@ export function taskFiles(
 			const { from } = t.brief;
 			return p && !isTerminal(p.now.state) && !handedOn(t, p) && from !== "coordinator" && board.roster.includes(from);
 		});
-		const said = open.map((t) => `@${t.brief.from} waits for its result of #${t.n}`).join(", ");
-		return said && ` ${said}: go on without it, or ask another agent.`;
+		const said = [...new Set(open.map((t) => t.brief.from))].map((from) => {
+			const its = open.filter((t) => t.brief.from === from).map((t) => `#${t.n}`);
+			return `@${from} waits for its result of ${its.join(" and ")}`;
+		});
+		return said.length ? ` ${said.join(", ")}: go on without it, or ask another agent.` : "";
 	}
 
 	/** The agents of a task and, once it was handed on, those who had it then. */

@@ -1203,6 +1203,45 @@ describe("SwarmController with real Pi children", () => {
 			}
 		}, 120_000);
 
+		it("an agent is told when the one that it waits for does not go on, and can finish without it", async () => {
+			const c = controller(repo(), { resumeDelaysS: [] });
+			const told: string[] = [];
+			const parts = () => c.board.entries.filter((e) => e.from === "worker-1" && e.kind === "brief");
+			hook = acting({
+				"worker-1": (r) => {
+					const last = /\[system\]\\n((?:stopped @verifier|verifier is stopped)[^"]*? ask another agent\.)/;
+					const notice = last.exec(lastTold(r))?.[1];
+					if (notice && told.length < parts().length) told.push(notice);
+					if (told.length < parts().length) return;
+					if (parts().length < 2) return post({ kind: "brief", to: ["verifier"], text: "Time the reader" });
+					if (!first(c, "worker-1", "result"))
+						return post({ kind: "result", text: "@coordinator reader.py is there, not timed" });
+				},
+				// First its key is refused, for good. Asked again, it parks with no answer, and the user stops it.
+				verifier: () => (parts().length === 1 ? { fail: 401, message: "Incorrect API key provided" } : undefined),
+			});
+			try {
+				await c.start();
+				const done = shellRead(c, `tasks/${taskOf(c, "worker-1")}/wait`);
+				await until(
+					() => parts().length === 2 && parked(c, "worker-1") && parked(c, "verifier"),
+					30_000,
+					"both parked",
+				);
+				await c.stopMember("verifier");
+				await until(() => first(c, "worker-1", "result") !== undefined, 20_000, "worker-1's own result");
+				const [one, two] = parts().map((e) => e.seq);
+				expect(told).toEqual([
+					expect.stringMatching(`^verifier is stopped: .* @worker-1 waits for its result of #${one}: go on without it`),
+					`stopped @verifier. @worker-1 waits for its result of #${one} and #${two}: go on without it, or ask another agent.`,
+				]);
+				await done;
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
+
 		it("work that is not done by its time is canceled, and both sides know", async () => {
 			const c = controller(repo());
 			const [asked, late] = [{ worker: "", verifier: "" }, "Time is up, with no result"];
