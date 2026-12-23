@@ -16,7 +16,7 @@ import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
-import { dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
+import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
 
 export interface BoardDraft {
 	to?: MemberId[];
@@ -316,6 +316,8 @@ export class LocalBoard implements BoardBackend {
 		if (task && !asked.length)
 			throw new Error(`Post not sent: name the agent that you ask for a part of #${task.n} in to.`);
 		const due = dueBy(draft.due, task?.due);
+		if (due !== undefined && !(due <= DUE_MAX))
+			throw new Error("Post not sent: due is too far off. Leave it out for no limit.");
 		if (due !== undefined && due <= this.clock())
 			throw new Error(
 				due === task?.due

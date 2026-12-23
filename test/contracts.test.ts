@@ -277,7 +277,7 @@ describe("messages", () => {
 		expect(parseDue("2026-12-22T15:00:00Z", now)).toBe(due);
 		expect(parseDue(" 1h30m ", now)).toBe(now + 90 * 60_000);
 		expect(parseDue("45s", now)).toBe(now + 45_000);
-		for (const bad of ["soon", "30", "2h later", "2026-12-22", "-5m", "99999999999999d"])
+		for (const bad of ["soon", "30", "2h later", "2026-12-22", "-5m", "2000000d"])
 			expect(() => parseDue(bad, now), bad).toThrow(/Due must be a time, such as .*, or how long from now/);
 		expect(() => parseDraft("Whole: no\n\nx")).toThrow(/Whole must be yes, or left out/);
 	});

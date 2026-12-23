@@ -160,6 +160,7 @@ export const WHOIS = {
 		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
 	],
 	name: "The name, such as worker-1 or @user",
+	neither: "Give a name to look up, or a skill.",
 	skill: "In place of a name: a skill, such as worker, for the agents that have it, in this run and outside it",
 } as const;
 
@@ -357,6 +358,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		async execute(_id, params) {
 			if (params.skill) return { content: text(skillText(params.skill, await board.agents(), member)), details: {} };
 			const name = (params.name ?? "").trim().replace(/^@/, "");
+			if (!name) throw new Error(WHOIS.neither);
 			const contacts = await meet();
 			const here = await board.contact(name);
 			const answer = whoisText(name, here ? { text: here } : undefined, contacts, here ? [] : hostCards(name));

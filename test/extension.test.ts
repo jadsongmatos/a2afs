@@ -545,6 +545,7 @@ describe("extension wiring", () => {
 		expect(due - 30 * 60_000).toBeLessThanOrEqual(Date.now());
 		expect(plain).toEqual({ text: "hi" });
 		expect((await f.tool("whois", { skill: "docs" })).content[0]?.text).toBe("who can docs");
+		await expect(f.tool("whois", {})).rejects.toThrow("Give a name to look up, or a skill.");
 	});
 
 	it("a timed swarm tells the coordinator the time left, and swarm_finish needs a blocker to end it early", async () => {

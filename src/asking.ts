@@ -3,6 +3,7 @@
 // brief reads to those who get it and to its author, and who has a skill.
 import { Type } from "typebox";
 import type { AgentCard } from "./a2a.ts";
+import { DUE_MAX } from "./board/work.ts";
 import { waitText } from "./controller/resume.ts";
 import type { Draft } from "./message.ts";
 import { type BoardEntry, USER } from "./types.ts";
@@ -29,10 +30,14 @@ export function asked(
 	now = Date.now(),
 ): Pick<Draft, "kind" | "whole" | "due"> {
 	const kind = p.kind ?? (p.whole ? "brief" : undefined);
+	const due = p.due ? now + p.due * 60_000 : undefined;
+	// A model may give a time where the field asks for minutes.
+	if (due !== undefined && !(due <= DUE_MAX))
+		throw new Error(`Post not sent: due is in how many minutes you need the result, such as 30, not ${p.due}.`);
 	return {
 		...(kind ? { kind } : {}),
 		...(p.whole ? { whole: true } : {}),
-		...(p.due ? { due: now + p.due * 60_000 } : {}),
+		...(due === undefined ? {} : { due }),
 	};
 }
 

@@ -36,6 +36,10 @@ describe("asking for work", () => {
 		expect(asked({ whole: true }, NOW)).toEqual({ kind: "brief", whole: true });
 		expect(asked({ kind: "result", whole: false, due: 0 }, NOW)).toEqual({ kind: "result" });
 		expect(asked({}, NOW)).toEqual({});
+		// A time, where the field asks for minutes.
+		expect(() => asked({ kind: "brief", due: NOW }, NOW)).toThrow(
+			`Post not sent: due is in how many minutes you need the result, such as 30, not ${NOW}.`,
+		);
 	});
 
 	it("reads as what it is, to those who get it and to its author", () => {

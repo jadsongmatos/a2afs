@@ -840,6 +840,8 @@ describe("work that goes from agent to agent", () => {
 			expect(post({ kind: "message", whole: true })).toThrow("only a post that asks for work has whole or due");
 			expect(post({ kind: "result", due: s.later(0) + 9000 })).toThrow("only a post that asks for work");
 			expect(post({ to: ["worker-2"], due: s.later(0) })).toThrow(/^Post not sent: due is 2026-.*that time is over/);
+			// No date that can be written: every read of the tasks would fail on it.
+			expect(post({ to: ["worker-2"], due: 1e17 })).toThrow("Post not sent: due is too far off");
 			expect(s.board.last).toBe(1);
 		} finally {
 			await s.close();

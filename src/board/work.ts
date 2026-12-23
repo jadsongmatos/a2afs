@@ -43,6 +43,9 @@ export function workOf(tags: readonly string[][]): Work {
 	};
 }
 
+/** The latest time that the tag says, in 11 digits: in the year 5138. */
+export const DUE_MAX = 99_999_999_999_000;
+
 /** By when something is needed, as an event can say it: a whole number of seconds, and no later than `most`. */
 export const dueBy = (due: number | undefined, most?: number): number | undefined =>
 	due === undefined ? most : Math.min(Math.floor(due / 1000) * 1000, most ?? Number.POSITIVE_INFINITY);
@@ -58,7 +61,7 @@ export function parseDue(text: string, now = Date.now()): number {
 		: /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(v)
 			? Date.parse(v)
 			: Number.NaN;
-	if (!Number.isSafeInteger(at) || at > 8.64e15)
+	if (!Number.isSafeInteger(at) || at > DUE_MAX)
 		throw new Error(
 			`Due must be a time, such as 2026-12-22T15:00:00Z, or how long from now, such as 30m or 2h, not ${JSON.stringify(text)}`,
 		);

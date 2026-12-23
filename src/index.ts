@@ -1087,8 +1087,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			async execute(_id, params) {
 				const swarm = needLive();
 				if (params.skill && swarm.whoCan) return { content: text(swarm.whoCan(params.skill)), details: {} };
+				if (!params.name?.trim()) throw new Error(WHOIS.neither);
 				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
-				return { content: text(swarm.whois(params.name ?? "")), details: {} };
+				return { content: text(swarm.whois(params.name)), details: {} };
 			},
 		});
 
