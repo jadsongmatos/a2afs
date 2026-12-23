@@ -20,11 +20,12 @@
 // (board/files.ts). Agents see names: no tool shows them a card's signature, or asks them for one.
 import type { AgentCard } from "./a2a.ts";
 import { cardFromNdb, travelling } from "./card.ts";
+import type { Introduced } from "./contacts.ts";
 import { CARD_KIND, cleanText, isEvent, publicKeyOf, type Signer, SKEW_S, verifyEvent } from "./identity.ts";
 import { type Entry, formatEntry, parseNdb } from "./ndb.ts";
 import { agentDir } from "./registry.ts";
 import { hostsPath, isPlace, onlyHere, readHosts } from "./remote/hosts.ts";
-import { USER } from "./types.ts";
+import { type BoardEntry, USER } from "./types.ts";
 
 /** The most bytes of a signed card: a post carries it whole. */
 export const SIGNED_MAX = 8 * 1024;
@@ -127,6 +128,19 @@ export async function withCard<T extends Introducing>(draft: T, signed: (id: str
 		throw new Error(`Post not sent: @${name} cannot be introduced now, since ${(err as Error).message}`);
 	});
 	return { ...draft, introduces: name, ...(card.trim() ? { card: card.trim() } : {}) };
+}
+
+/**
+ * Whom post `e` introduces to `reader`, for its contacts, or undefined: it is for those the post is to, or
+ * for everyone when it is to no one. The run's own notice of an introduction speaks for the post that it
+ * refs, `about`.
+ */
+export function introducedTo(reader: string, e: BoardEntry, about?: BoardEntry): Introduced | undefined {
+	const by = e.from === "system" && about ? about : e;
+	const card = e.nostr?.tags.find((t) => t[0] === "card")?.[1];
+	if (!e.introduces || !card || !by.nostr || [by.from, e.introduces].includes(reader)) return undefined;
+	if (e.to.length && !e.to.includes(reader)) return undefined;
+	return { name: e.introduces, pubkey: checkCard(card).pubkey, by: by.from, bykey: by.nostr.pubkey, at: by.ts };
 }
 
 /** Throws unless the card in a draft shows who the agent it introduces is: one that this board knows by the key `pubkey`. */

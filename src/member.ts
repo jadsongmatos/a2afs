@@ -10,7 +10,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
-import { type Contact, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
+import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
 import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
 import {
@@ -233,6 +233,14 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		if (at) await board.signCard(at);
 	};
 	pi.on("session_start", () => sign().catch(() => {}));
+	/** The posts it has just read: whom they introduce to it goes in its contacts. */
+	const learn = async (posts: BoardEntry[]) => {
+		try {
+			keepIntroduced(member, await board.introduced(posts));
+		} catch {
+			// It reads the board without them, as it works without its contacts.
+		}
+	};
 	pi.on("before_agent_start", (event) => {
 		void meet();
 		void sign().catch(() => {});
@@ -363,7 +371,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const name = params.name.trim().replace(/^@/, "");
 			const contacts = await meet();
 			const here = await board.contact(name);
-			const answer = whoisText(name, here ? { text: here } : undefined, contacts, here ? [] : hostCards(name));
+			const cards = here ? [] : hostCards(name);
+			const answer = whoisText(name, here ? { text: here } : undefined, contacts, cards, loadContacts(member));
 			return { content: text(answer), details: {} };
 		},
 	});
@@ -407,6 +416,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}),
 		async execute(_id, params) {
 			const { page, note } = await board.read(params.after, params.limit);
+			await learn(page.entries);
 			return { content: text(withNote(formatPage(page), note)), details: { last: page.last } };
 		},
 	});
@@ -430,6 +440,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		executionMode: "sequential",
 		async execute(_id, params) {
 			const reply = await board.park(params.reason);
+			await learn(reply.unread);
 			if (!reply.parked) {
 				// A mention landed while we were finishing: hand it over instead of parking.
 				return {

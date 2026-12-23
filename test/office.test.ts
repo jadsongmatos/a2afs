@@ -142,7 +142,13 @@ describe("post files", () => {
 		const { board, dial, close } = await servedOffice();
 		try {
 			const c = await dial("worker-1");
-			expect((await c.readdir("agents/verifier")).map((d) => d.name)).toEqual(["card", "signed", "status", "post", "ctl"]);
+			expect((await c.readdir("agents/verifier")).map((d) => d.name)).toEqual([
+				"card",
+				"signed",
+				"status",
+				"post",
+				"ctl",
+			]);
 			await c.writeFile("agents/verifier/post", "ready at abc123\n");
 			expect(board.entries).toMatchObject([{ seq: 1, from: "worker-1", to: ["verifier"], text: "ready at abc123" }]);
 			// Many writes are one post, and none before the close. Offsets do not matter: `>>` writes where it likes.

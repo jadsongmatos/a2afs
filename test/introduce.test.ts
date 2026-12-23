@@ -250,6 +250,31 @@ describe("a post that introduces an agent", () => {
 		expect(eventOf(got)).toEqual(eventOf(a.board.entries[0]!));
 	});
 
+	it("is kept by those it is for: who was introduced, by whom and when", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2", "worker-3"]);
+		const b = await run(h, ["tester"]);
+		const key = (id: string) => publicKeyOf(id, h.env)!;
+		const { entry } = await a.member("worker-1").post({ text, introduces: "tester" });
+		const introduced = async (r: Run, who: string) =>
+			r.member(who).introduced((await r.member(who).read(0)).page.entries);
+		const tester = { name: "tester", pubkey: key("tester"), by: "worker-1", bykey: key("worker-1"), at: entry.ts };
+		expect(await introduced(a, "worker-2")).toEqual([tester]);
+		// Not by its author, nor by one who reads what is said to another.
+		expect(await introduced(a, "worker-1")).toEqual([]);
+		expect(await introduced(a, "worker-3")).toEqual([]);
+		// A post to no one is for everyone, but does not introduce an agent to itself.
+		await a.member("worker-1").post({ text: "we have a verifier", introduces: "worker-3" });
+		expect((await introduced(a, "worker-2")).map((i) => i.name)).toEqual(["tester", "worker-3"]);
+		expect(await introduced(a, "worker-3")).toEqual([]);
+		// Whoever reads it in another run has the names that both agents have there.
+		await a.member("worker-1").post({ to: ["tester"], text: "@worker-2 wrote it", introduces: "worker-2" });
+		await b.postBy("worker-1");
+		expect(await introduced(b, "tester")).toMatchObject([
+			{ name: "worker-2", pubkey: key("worker-2"), by: "worker-1" },
+		]);
+	});
+
 	it("is refused unless the card is by that agent's key, and checks", async () => {
 		const h = host();
 		const r = await run(h, ["worker-1", "worker-2"]);

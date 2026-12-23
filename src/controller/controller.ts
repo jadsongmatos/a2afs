@@ -18,10 +18,10 @@ import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
 import type { Standing, TaskSource } from "../board/tasks.ts";
 import { cardText, memberCard, writesSpecs } from "../card.ts";
-import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
+import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
-import { cardContent, signCard, thisComputer, withCard } from "../introduction.ts";
+import { cardContent, introducedTo, signCard, thisComputer, withCard } from "../introduction.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
@@ -1681,6 +1681,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private onPost(e: BoardEntry): void {
+		if (e.introduces) this.introduceToCoordinator(e);
 		const author = this.members.get(e.from);
 		// A sign-off in subfolder mode speaks for the folders as they are now (later edits undo it), and
 		// only if the verifier's folder holds the workers' files as they are.
@@ -1847,7 +1848,18 @@ export class SwarmController implements SwarmSource {
 			here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
 			this.coordinatorContacts,
 			here ? [] : registryCards(this.registry, id),
+			loadContacts("coordinator", this.env),
 		);
+	}
+
+	/** Whom a post introduces to the coordinator goes in its contacts, as a member's own process does it. */
+	private introduceToCoordinator(e: BoardEntry): void {
+		try {
+			const who = introducedTo("coordinator", e, e.ref ? this.board.entries[e.ref - 1] : undefined);
+			if (who) keepIntroduced("coordinator", [who], this.env);
+		} catch {
+			// The coordinator works without its contacts, as from the start.
+		}
 	}
 
 	/** The coordinator's placeholder values, with the run's live finish rule. */

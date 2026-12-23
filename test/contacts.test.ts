@@ -3,7 +3,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { knownAs, loadContacts, meetTeam, registryCards, shortKey, whoisText } from "../src/contacts.ts";
+import {
+	keepIntroduced,
+	knownAs,
+	loadContacts,
+	meetTeam,
+	registryCards,
+	shortKey,
+	whoisText,
+} from "../src/contacts.ts";
 import { homeOf, makeHome } from "../src/home.ts";
 import { Registry } from "../src/registry.ts";
 
@@ -129,6 +137,58 @@ describe("contacts", () => {
 			].join("\n\n"),
 		);
 		expect(registryCards(undefined, "reviewer")).toEqual([]);
+	});
+
+	it("keeps who introduced an agent it has not worked with, and when, until they work together", () => {
+		const env = agentHost();
+		makeHome("worker-2", env);
+		const file = () => readFileSync(join(homeOf("worker-2", env), "contacts"), "utf8");
+		const tester = { name: "tester", pubkey: K("5"), by: "worker-1", bykey: K("1"), at: DAY1 };
+		keepIntroduced("worker-2", [tester], env);
+		expect(file()).toBe(`pubkey=${K("5")} name=tester runs=0 introduced=2026-12-18 by=worker-1 bykey=${K("1")}\n`);
+		const introduced = { on: "2026-12-18", by: "worker-1", bykey: K("1") };
+		const contact = { pubkey: K("5"), name: "tester", first: "", last: "", runs: 0, introduced };
+		expect(loadContacts("worker-2", env)).toEqual([contact]);
+		// The first introduction stands.
+		keepIntroduced("worker-2", [{ ...tester, by: "verifier", bykey: K("2"), at: DAY2 }], env);
+		expect(loadContacts("worker-2", env)).toEqual([contact]);
+		// They meet in a run, and it stays known who introduced them.
+		expect(meetTeam("worker-2", "run-a", [["tester", K("5")]], env, DAY2)).toEqual([contact]);
+		const worked = { first: "2026-12-19", last: "2026-12-19", runs: 1, run: "run-a" };
+		expect(loadContacts("worker-2", env)).toEqual([{ ...contact, ...worked }]);
+		expect(file()).toContain("first=2026-12-19 last=2026-12-19 runs=1 run=run-a introduced=2026-12-18 by=worker-1 ");
+		// One it has worked with can be introduced to it as well: what it knows of it stays.
+		meetTeam("worker-2", "run-b", [["checker", K("6")]], env, DAY2);
+		keepIntroduced("worker-2", [{ ...tester, name: "checker", pubkey: K("6"), at: DAY2 }], env);
+		expect(loadContacts("worker-2", env)[1]).toMatchObject({ runs: 1, introduced: { by: "worker-1" } });
+	});
+
+	it("says in whois who introduced an agent, and that this is no more than who it is", () => {
+		const env = agentHost();
+		makeHome("worker-2", env);
+		const now = () => loadContacts("worker-2", env);
+		keepIntroduced("worker-2", [{ name: "tester", pubkey: K("5"), by: "worker-1", bykey: K("1"), at: DAY1 }], env);
+		const by = "@worker-1 introduced it to you on 18 December 2026, which says who it is and no more.";
+		// Introduced in this run or in an earlier one, it is the same.
+		for (const before of [[], now()])
+			expect(knownAs("tester", K("5"), before, now())).toBe(`You have not worked with @tester yet. ${by}`);
+		// Another agent has the name here, or none.
+		expect(knownAs("tester", K("9"), [], now())).toBe(
+			[
+				"@tester is new to you: you have not worked with its key before.",
+				`Careful: the @tester that @worker-1 introduced to you on 18 December 2026 had another key, ${shortKey(K("5"))}. This @tester is another agent with the same name.`,
+			].join("\n"),
+		);
+		expect(whoisText("tester", undefined, [], [], now())).toBe(
+			`No one is called @tester in this run.\n\nFrom your contacts: @worker-1 introduced an @tester to you on 18 December 2026, whose key is ${shortKey(K("5"))}. You have not worked with it yet.`,
+		);
+		// In the run where they meet it is still new; in the next one, they have worked together.
+		const before = meetTeam("worker-2", "run-a", [["tester", K("5")]], env, DAY2);
+		expect(knownAs("tester", K("5"), before, now())).toBe(`You have not worked with @tester before this run. ${by}`);
+		expect(knownAs("tester", K("5"), now(), now())).toBe(
+			"You have worked with this @tester, the same key, in 1 earlier run, on 2026-12-19.",
+		);
+		for (const text of [by, knownAs("tester", K("5"), [], now())]) expect(text).not.toMatch(/trust|safe|may|can /i);
 	});
 
 	it("reads no contacts when the agent has none, or the file is not ndb", () => {

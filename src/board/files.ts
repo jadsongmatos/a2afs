@@ -47,8 +47,9 @@
 import { dirname, join } from "node:path";
 import { type AgentCard, isAgentId } from "../a2a.ts";
 import { cardText, cardToNdb, ndbText } from "../card.ts";
+import type { Introduced } from "../contacts.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
-import { type Computer, cardContent, checkCard, signCard, withCard } from "../introduction.ts";
+import { type Computer, cardContent, checkCard, introducedTo, signCard, withCard } from "../introduction.ts";
 import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
 import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
@@ -904,6 +905,17 @@ export class BoardFiles {
 		const [entry] = await this.posts(c, headers.get("seq"));
 		if (!entry) throw new Error("the board did not say which post it made");
 		return body ? { entry, note: body } : { entry };
+	}
+
+	/** Whom these posts introduce to the member (../introduction.ts), for its contacts. */
+	async introduced(entries: readonly BoardEntry[]): Promise<Introduced[]> {
+		const found: Introduced[] = [];
+		for (const e of entries.filter((x) => x.introduces)) {
+			const about = e.from === "system" && e.ref ? await this.posts(await this.client(), String(e.ref)) : [];
+			const who = introducedTo(this.member, e, about[0]);
+			if (who) found.push(who);
+		}
+		return found;
 	}
 
 	/** The signed card of an agent that a post introduces; "" when there is no such agent here, which the board then says. */
