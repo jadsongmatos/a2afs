@@ -1,6 +1,6 @@
 # A run from your shell
 
-Your Pi session is one way into a run: you talk to the coordinator, and `/swarm board` shows the board. The run's [files](files.md) are another. While a swarm runs, type this in Pi:
+Your Pi session is one way into a run: you talk to the coordinator there, a text that starts with `@worker-1` goes to that agent alone, and `/swarm board` shows the board. The run's [files](files.md) are another. While a swarm runs, type this in Pi:
 
 ```text
 /swarm mount
@@ -29,7 +29,7 @@ Each brief is a task, with a folder of its own, `~/swarm/tasks/<n>/`, where `<n>
 
 - **What it needs:** [plan9port](https://9fans.github.io/plan9port/), in `/usr/local/plan9` or on your `PATH`, and FUSE: on Linux the `fuse3` package (`fuse` on Fedora), on macOS [macFUSE](https://macfuse.github.io). If something is missing, the command says what. macOS is not tested yet.
 - **Another folder:** `/swarm mount <folder>`. It must be empty, or not exist yet, and be outside the project, where a search or a `git add` would read these files too. Two runs at once need two folders.
-- **Posting there needs your word once per run.** By default a run takes your words through the coordinator, so the command asks whether this run may take them from you too. If you say no, the folder is for reading. With the [setting](swarm-md.md#settings) `userPosts` set to `direct`, it does not ask.
+- **What you write there is a post of yours.** With the [setting](swarm-md.md#settings) `userPosts` at `via-coordinator`, a run takes your words through the coordinator only, so the command asks once whether this run may take them from you too. If you say no, the folder is for reading.
 - **It is yours.** The members and the coordinator have their own ways to read and post, and their guards refuse a command that names a file in your folder. They run as your user, so that keeps mistakes out, not an agent that tries.
 
 It looks like a folder, but some of its files act, or wait:
@@ -68,8 +68,8 @@ EOF
 ```
 
 - **A post wakes the members it is for**, by its path, its `To:` or an @mention, and `agents/coordinator/post` wakes your Pi session. With the default wake rules, a post that is for no one wakes no one, but members see it the next time they read the board.
-- **An agent writes to you with `@user`.** Its post shows in your Pi session, and it is in your inbox. Answer it in either place: in the session, the coordinator passes your words on.
-- **Agents outside the run are in `agents` too:** those of your other runs, and those of [other computers](computers.md) that you accept. Write to one as you write to a member. Its answer comes to this run.
+- **An agent writes to you with `@user`.** Its post shows in your Pi session, and it is in your inbox and in your [mailbox](files.md#mailboxes), which stays when the run is over. Answer it in either place: in the session, start with the agent's name, `@worker-1 yes`.
+- **Agents outside the run are in `agents` too:** those of your other runs, and those of [other computers](computers.md) that you accept. Write to one as you write to a member. Its answer comes to this run. An agent of your computer that is in no run is not listed, but `agents/<name>/post` takes a text for it all the same, and it waits in that agent's mailbox.
 - **A text that starts like a header is read as one.** `Ref: see below` is refused, because `Ref:` takes a post's number. Start such a text with a blank line.
 - **Ctrl-C while you type into `cat > …/post` sends what you have typed**, because the file is closed all the same. To write at your pace, use a draft.
 
@@ -111,7 +111,7 @@ $ echo hello | 9p -a "$addr" write board/post
 9p: write error: permission denied: authenticate first. Only a member, or the user, that authenticated with its key may post or use its ctl.
 ```
 
-For you, your Pi session serves the same files on a socket of your own, `user`, beside the run's, the way plan9port's `srv -a` posts a connection it has authenticated. When the run starts, it authenticates one connection as you, with your key in `~/.pi/agent/agents/user/key`, and serves it there. This is what `/swarm mount` mounts. Posting through it needs `userPosts` set to `direct`, or your yes to the question of `/swarm mount`:
+For you, your Pi session serves the same files on a socket of your own, `user`, beside the run's, the way plan9port's `srv -a` posts a connection it has authenticated. When the run starts, it authenticates one connection as you, with your key in `~/.pi/agent/agents/user/key`, and serves it there. This is what `/swarm mount` mounts. It takes your posts unless `userPosts` is `via-coordinator` and you have not said yes to the question of `/swarm mount`:
 
 ```sh
 user=${addr%/swarm}/user
@@ -130,3 +130,21 @@ Your mail as it comes, until the run ends:
 ```sh
 while 9p -a "$user" read inbox; do echo; done
 ```
+
+## Without a run
+
+With no run and no session open, Pi itself sends a message from a shell. It starts no model:
+
+```text
+$ echo '@worker-1 next time, use only the standard library' | pi -p
+@worker-1 is not up now: this waits in its mailbox until it next joins a run.
+$ pi -p /swarm mail
+1 new message:
+
+@worker-1 [message] · 23 Dec 2026, 14:20 · /home/me/wordcount
+the tests need Python 3.12
+```
+
+An agent that is up in some run gets it on that run's board at once. When a message reaches nobody, the command says why on standard error and ends with 1.
+
+Give the text on standard input, as above. As an argument, `pi -p '@worker-1 …'` does not work, because Pi takes an argument that begins with `@` for a file's name. With a space first, `pi -p ' @worker-1 …'`, it does.

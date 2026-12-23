@@ -36,7 +36,7 @@ import { basename, dirname, join } from "node:path";
 import { isAgentId } from "../a2a.ts";
 import { hasHome, mailboxOf } from "../home.ts";
 import { eventOf, makeKey, POST_KINDS, publicKeyOf, verifyEvent } from "../identity.ts";
-import { namesIn, signatureIn, signatureLines, splitMessage } from "../message.ts";
+import { namesIn, shownText, signatureIn, signatureLines, splitMessage } from "../message.ts";
 import { RESERVED } from "../plan.ts";
 import { agentDir } from "../registry.ts";
 import { namesPath } from "../remote/hosts.ts";
@@ -168,7 +168,7 @@ export function take({ file, bad }: Pick<Mail, "file" | "bad">): void {
 
 /** One message, as an agent is given it. */
 const given = (m: Message): string =>
-	`@${m.from} [${m.kind}] on ${new Date(m.ts).toISOString().slice(0, 16).replace("T", " at ")} UTC${m.folder ? `, in ${m.folder}` : ""}\n${m.text}`;
+	`@${m.from} [${m.kind}] on ${new Date(m.ts).toISOString().slice(0, 16).replace("T", " at ")} UTC${m.folder ? `, in ${m.folder}` : ""}\n${shownText(m.text)}`;
 
 /** What an agent is told of the files that are not from who they say, which are in `cur` from now on. */
 function notShown(odd: Mail[], cur: string): string {

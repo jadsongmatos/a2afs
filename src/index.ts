@@ -1063,7 +1063,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			name: "post_message",
 			label: "Post to board",
 			description:
-				"Post to the swarm board as @coordinator. @mention the members who should act on it, or @user to answer a post the user made on the board.",
+				"Post to the swarm board as @coordinator. @mention the members who should act on it, or @user to answer a post the user made on the board. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
 			promptGuidelines: ["Use post_message to relay the user's swarm instructions to members, @mentioning them."],
 			defaultActive: false,
 			parameters: Type.Object({

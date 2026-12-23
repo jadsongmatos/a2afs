@@ -9,6 +9,7 @@ import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { mailboxOf } from "../home.ts";
+import { shownText } from "../message.ts";
 import { type BoardEntry, USER } from "../types.ts";
 import { deliver, had, type Mail, take, waiting } from "./maildir.ts";
 
@@ -39,7 +40,7 @@ export async function print(text: string): Promise<void> {
 function messageText({ message: m, bad, file }: Mail): string {
 	if (!m) return `${basename(file)} is not shown, since ${bad}: it is in ${file}`;
 	const when = new Date(m.ts).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-	return `@${m.from} [${m.kind}] · ${when}${m.folder ? ` · ${m.folder}` : ""}\n${m.text}`;
+	return `@${m.from} [${m.kind}] · ${when}${m.folder ? ` · ${m.folder}` : ""}\n${shownText(m.text)}`;
 }
 
 export function userMail(pi: Pick<ExtensionAPI, "appendEntry" | "registerEntryRenderer">) {

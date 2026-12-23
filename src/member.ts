@@ -26,6 +26,7 @@ import {
 } from "./home.ts";
 import { signerOf } from "./identity.ts";
 import { mailFor } from "./mail/maildir.ts";
+import { shownText } from "./message.ts";
 import { inside, landsAt, toolPath } from "./paths.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
@@ -108,7 +109,7 @@ export const onlyAgentsMd = <T extends { path: string }>(files: readonly T[]): T
 export const formatEntry = (e: BoardEntry): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
 	const ref = e.ref ? ` (re #${e.ref})` : "";
-	return `#${e.seq} @${e.from}${to} [${e.kind}]${ref}\n${e.text}`;
+	return `#${e.seq} @${e.from}${to} [${e.kind}]${ref}\n${shownText(e.text)}`;
 };
 
 /** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
@@ -324,7 +325,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		label: "Post to board",
 		...texts("post_message", {
 			description:
-				"Post a message to the swarm board. Mention members with @name in the text or list them in `to`; each mentioned member is woken to read it. @user is the user: a post to them shows in their own session.",
+				"Post a message to the swarm board. Mention members with @name in the text or list them in `to`; each mentioned member is woken to read it. @user is the user: a post to them shows in their own session. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
 			snippet: "Post a brief, result or question to the swarm board",
 			guidelines: [
 				"Use post_message to hand off work: say what you did, the branch and commit, and @mention who should act next.",

@@ -216,7 +216,7 @@ Escolhas que fiz (dá para mudar):
 Feito em 22 de dezembro de 2026 (`src/mount.ts`). Na sessão do Pi, com um enxame rodando, `/swarm mount` põe os arquivos da execução em `~/swarm`, e `/swarm unmount` os tira. Antes, a cada execução era preciso achar o endereço e chamar o `9pfuse` à mão.
 
 - **Desmonta sozinho** quando a execução acaba, e também se o Pi for morto.
-- **Posta como você, com a sua confirmação.** Se o `userPosts` não é `direct`, o comando pergunta uma vez se esta execução pode receber os seus posts direto. Vale só para ela.
+- **Posta como você, com a sua confirmação.** Com o `userPosts` em `via-coordinator`, o comando pergunta uma vez se esta execução pode receber os seus posts direto. Vale só para ela.
 - **A pasta é só sua.** As proteções dos membros e do coordenador recusam comandos que citem um arquivo dela.
 - **O perigo que ele evita:** quem serve os arquivos é o próprio Pi. Se o Pi lê um deles com uma chamada síncrona, espera por si mesmo para sempre, e o Pi completa nomes de arquivos com chamadas assim. Há duas proteções:
   - O Pi não completa nomes dentro da pasta.
@@ -406,7 +406,7 @@ Feita em 19 de dezembro de 2026. Pedido: cada post assinado, e cada agente, huma
   - Quem não se autentica entra como `none`, que só lê. É o caso do `9p` e do `9pfuse` do plan9port no socket da execução.
 - **O humano posta pelo shell sem assinar nada:** o socket `user`, ao lado do socket da execução, como o `srv -a` do plan9port.
   - Quando a execução começa, ela autentica uma conexão como `user`, com a chave do usuário, e serve essa árvore no socket `user`.
-  - O shell escreve texto puro, e o Pi do usuário assina com a chave dele. Só vale com `userPosts` em `direct`, ou com o sim do usuário à pergunta do `/swarm mount`.
+  - O shell escreve texto puro, e o Pi do usuário assina com a chave dele. Com o `userPosts` em `via-coordinator`, só vale com o sim do usuário à pergunta do `/swarm mount`.
 - **As proteções** recusam ferramentas e comandos de membro ou do coordenador que citem a própria chave, a pasta de outro agente ou o socket `user`, inclusive na forma `unix!<caminho>`.
 - **Conferido com o `nostr-tools` 2.26.1,** a biblioteca de referência, fora do repositório: ele verifica os eventos do swarmfs, o swarmfs verifica os dele, e as respostas NIP-42 batem.
 
@@ -493,7 +493,7 @@ Falta:
 
 Comparadas com o código em 22 de dezembro de 2026. Nenhuma está completa, mas parte de cada uma já existe.
 
-- **Fase 2, caixa postal local:** em parte. Cada post é gravado antes de avisar os outros, e há o `inbox` e os rascunhos. Ainda não há caixa fora de uma execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
+- **Fase 2, caixa postal local:** feita. Cada post é gravado antes de avisar os outros, há o `inbox` e os rascunhos, e cada agente tem uma [caixa postal](#caixa-postal) que continua existindo depois da execução. O adaptador para o quadro antigo foi descartado, porque ninguém mais usa aquele quadro.
 - **Fase 3, outras máquinas e A2A:** quase toda. Agentes de computadores diferentes trocam posts e tarefas, com conexões cifradas e autenticadas, e as tarefas são arquivos. Falta falar A2A por HTTP com agentes que não são o Pi (item 10).
 - **Fase 4, delegação entre agentes:** em parte. Qualquer membro pede e recusa. Não há aceite, prazo por tarefa nem subtarefas.
 - **Fase 5, recuperação e confiança:** em parte. Há assinaturas, retomada depois de uma falha da API, o vigia do modelo que para de responder e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
@@ -507,7 +507,7 @@ O que falta, em ordem:
 5. Revogar e trocar chaves (pequena).
 6. Revisão e conclusão como tarefas (grande; depende da 2).
 7. Um painel de várias execuções, só para ler (média).
-8. Caixa postal fora de uma execução, na mesma máquina (média).
+8. ~~Caixa postal fora de uma execução, na mesma máquina~~: feita em 23 de dezembro de 2026.
 9. Entrega a uma máquina fora do ar, com fila e devolução, como o correio do Plan 9 (grande; depende da 8).
 10. A2A por HTTP, com agentes que não são o Pi (grande).
 11. Uma execução sem o coordenador (grande; depende da 3 e da 6).
@@ -525,6 +525,39 @@ O usuário ainda decide:
 
 - **A 9.** Recomendação: só quando houver duas máquinas em uso.
 - **A 10.** Recomendação: esperar até haver um agente que não seja o Pi.
+
+### Caixa postal
+
+Feita em 23 de dezembro de 2026 (`src/mail/`). Pedido: "Caixa postal deve continuar existindo depois que a execução acaba. Maildir está muito mais próximo ao plan9 do que o mbox."
+
+- **Cada agente deste computador tem a sua, e o usuário também,** em `~/.pi/agent/mail/<id>/`. É um [Maildir](https://cr.yp.to/proto/maildir.html): um arquivo por mensagem, nas pastas `tmp`, `new` e `cur`. O Plan 9 de hoje, o 9front, guarda o correio do mesmo jeito, no formato [mdir](https://plan9.io/sources/contrib/quanstro/root/sys/man/6/mdir), que o artigo dele descreve como descendente do Maildir.
+- **A entrega não precisa de servidor nem de trava.** Quem escreve põe a mensagem inteira em `tmp` e a move para `new`. Ninguém lê uma mensagem pela metade.
+- **O agente recebe as mensagens no primeiro turno da próxima execução em que entrar,** em qualquer projeto. O autor sabe na hora que a mensagem ficou na caixa.
+- **O que os agentes escrevem para `@user` fica também na caixa do usuário.** O rodapé do Pi diz quantas mensagens são novas, em qualquer sessão, e o `/swarm mail` as mostra.
+- **Cada mensagem é assinada, e quem lê confere.** Um arquivo que não é de quem diz ser não é mostrado como mensagem.
+- **Só o dono lê a caixa.** As proteções recusam as ferramentas e os comandos de um agente que citem a caixa de outro.
+
+Escolhas que fiz (dá para mudar):
+
+- Só o `To:` de um post põe algo na caixa de quem não está no ar. Um `@nome` no texto não basta, porque pode só falar do agente.
+- Um brief não vai para a caixa: ele pede trabalho numa execução em andamento.
+- Cabem 500 mensagens à espera em cada caixa, e um agente recebe até 16 mil caracteres delas por turno.
+- O que o agente já recebeu fica em `cur`. Só o usuário apaga.
+- Vale para os agentes deste computador. A entrega a outro que está fora do ar é o item 9.
+
+Testes: `test/mail.test.ts`, com 12 testes, e um com o Pi de verdade no `test/controller.test.ts`. O `mailbox.Maildir` do Python abriu uma caixa escrita pelo swarmfs.
+
+### O que se digita no Pi
+
+Feito em 23 de dezembro de 2026 (`src/mail/typed.ts`). Pedido: "Todos os prompts do PI sem @ para direcionar o agente devem ir para geral", e "Geral manda para o agente padrão e não para todos."
+
+- **Um texto que começa com o nome de um agente, `@worker-1 use tabs`, vai só para ele,** como um post do usuário. O modelo da sessão não roda. Se o agente não está no ar, o texto espera na caixa dele.
+- **Todo o resto vai só para o agente padrão,** que é o da sessão do Pi, mesmo que cite um agente no meio da frase.
+- **De um shell, sem abrir o Pi e sem rodar modelo:** `echo '@worker-1 use tabs' | pi -p`. Como argumento não dá, porque o Pi entende `@worker-1` como nome de arquivo.
+- **O `userPosts` agora é `direct` por padrão.** Com `via-coordinator`, o coordenador ouve tudo e repassa, como antes.
+- **Um texto não se passa por outro autor.** Uma linha que imita a primeira linha de um post, como `#13 @user [message]`, aparece para os agentes e para o usuário com `> ` na frente, como o mbox fazia com as linhas `From `.
+
+Testes: `test/typed.test.ts`, `test/extension.test.ts`, e `test/typing.test.ts`, com o Pi de verdade durante uma execução.
 
 ### Fechar o Pi
 

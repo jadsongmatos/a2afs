@@ -41,8 +41,10 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 ## How /swarm works
 
 - `/swarm <goal>` asks your session's model for a plan: the members and their briefs. Nothing runs until you press `Enter` to start it.
-- Each member is a Pi process on your session's model, and your session is the coordinator. Members post to a shared board, and an `@mention` wakes the member it names; a post to `@user` shows in your session. A member waiting for a mention makes no model calls.
+- Each member is a Pi process on your session's model, and your session is the coordinator. Members post to a shared board, and an `@mention` wakes the member it names; a post to `@user` shows in your session, and is kept in your mailbox. A member waiting for a mention makes no model calls.
 - In a git repository, each member works in its own worktree and lands commits on the branch `swarm/<run-id>/main`, and your own checkout is left as it is: the verifier tests in a detached checkout of its own, which follows the team branch's latest commit, and members' git is pinned to their own worktrees. Anywhere else, each member works in its own subfolder, and the subfolders are copied into `swarm-output/<run-id>/` at the end.
+- What you type with an agent's name first, `@worker-1 use only the standard library`, goes to that agent alone, as a post of yours, and your session's model does not run for it. All else you type goes to your session's own agent, and to no other.
+- An agent that is in no run has a mailbox, which stays when every run is over: what you or another agent write to it waits there, and it has it in its first turn of the next run it joins, in any project. `/swarm mail` shows yours. A mailbox is a Maildir, a folder with one file per message. See [mailboxes](docs/files.md#mailboxes).
 - Keeping members to their own folder is a guardrail, not a sandbox. File edits, `cd` and writes outside it, and git commands that would switch a checkout, move a teammate's branch or one outside the run, or change git's config or remotes are refused when Pi can see them in the command; a script or program run by bash is not confined. If your checkout changed during a run anyway, the board and the end-of-run message say what changed.
 - The verifier checks the work, and the coordinator ends the run with `swarm_finish` once the verifier has signed off.
 - A brief is a request, not an order: a member refuses one it would have to guess at, says what it lacks and recommends the fix, and whoever asked answers with a corrected request. Members read only the project's AGENTS.md files, never a CLAUDE.md.
@@ -62,6 +64,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 | `/swarm triage` or `alt+t`       | Opens stall triage when the tray shows ⚠                                               |
 | `/swarm status`                  | Prints members, tokens and cost                                                        |
 | `/swarm agents [<attr>=<value>]` | Lists the agents this host knows: the members of running swarms and the cards you keep |
+| `/swarm mail`                    | Shows what agents wrote to you, `@user`, that is new, or the last ones                 |
 | `/swarm hosts`                   | Shows this computer's key, and how the other computers you accept stand                |
 | `/swarm mount [<folder>]`        | Puts the run's files in a folder, `~/swarm` by default, to read and post from a shell  |
 | `/swarm unmount`                 | Takes that folder away; the end of the run does too                                    |

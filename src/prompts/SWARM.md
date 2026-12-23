@@ -140,7 +140,7 @@ The run is ending. Make sure everything you want counted is saved in your own fo
 
 ## tool: post_message
 
-Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session.
+Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.
 
 ### snippet
 

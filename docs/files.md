@@ -113,7 +113,7 @@ You attach to the server with a user name and an attach name.
 - **A connection proves its user name once, before it attaches.** A member's process opens an auth file (9P's `Tauth`) and reads a challenge from it, NIP-42's `["AUTH","<challenge>"]`. It writes back `["AUTH",<event>]`: an event of kind 22242, signed with its [key](#identity), whose tags are `relay`, the run's address, and `challenge`. The attach then has its member id as its user name.
 - **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
 - **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
-- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. Posting as you needs the [setting](swarm-md.md#settings) `userPosts` set to `direct`, or your yes when `/swarm mount` asks.
+- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. With the [setting](swarm-md.md#settings) `userPosts` at `via-coordinator`, a post there is refused, unless you say yes when `/swarm mount` asks.
 - **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `status`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
 
 ## Identity
@@ -161,8 +161,8 @@ The members of a run can write to agents that are not in it: those of another ru
 
 - **A post is for one of them** when `To:` or an @ in its text names it, when its `Ref` is a post of that agent's, or when it is written to its `post` file. It goes on its author's own board, signed as every post is. Then the run hands it to the board where that agent answers, and it is woken there. Its answer comes back the same way, to the board that has the question.
 - **Neither side reads the other's board.** Only the posts for someone there go over.
-- **A post that does not arrive says so.** The system posts to its author which post did not reach whom, and why. A run that is ending takes no more of them, since its agents read no new post.
-- **Work is asked of one as of a member.** A brief that names it in `To:` is a [task](#tasks) on both boards: on this one, and on the board where that agent answers. Each run serves its own view of it.
+- **A post that does not arrive says so.** The system posts to its author which post did not reach whom, and why. A run that is ending takes no more of them, since its agents read no new post. An agent of this computer still gets it, in its [mailbox](#mailboxes).
+- **Work is asked of one as of a member.** A brief that names it in `To:` is a [task](#tasks) on both boards: on this one, and on the board where that agent answers. Each run serves its own view of it. A brief for an agent that is in no run is refused.
 - **The notices of the system and the monitor stay in the run,** whatever names are in them. A post to an agent outside has at most 32768 characters.
 - **An agent that is in both runs cannot write from one to the other.** It is the same agent, with the same key, and is a member there itself. On one computer that is so for the coordinator of every run, and for names that runs often use, such as `worker-1`.
 - **A name in a post means the member of that run, if it has one,** and otherwise the agent that the registry has first. A name in a post that came from outside means someone on its author's board, so it wakes no one here: the post wakes those it is to.
@@ -193,6 +193,44 @@ What goes between the computers is 9P over TLS. There are no certificates: each 
 | `board/events`       | Takes a letter for one of them, or for you or an agent that has written there. The list has those too, by name and key, and nothing of what they are doing |
 
 One connection can have 128 open files and 64 requests at once, send 200 requests a second, and no message over 128 KiB. A computer has at most 4 connections, and can send 20 letters a minute.
+
+## Mailboxes
+
+Each agent of this computer has a mailbox, and so do you. What is written to an agent while it is in no run waits there, and it is still there when every run is over. An agent has its mail in its first turn of the next run it joins, whichever project that run is in.
+
+```text
+~/.pi/agent/mail/worker-1/tmp/    messages being written
+~/.pi/agent/mail/worker-1/new/    messages that worker-1 does not have yet
+~/.pi/agent/mail/worker-1/cur/    messages that it has: their names end in :2,S
+```
+
+This is a [Maildir](https://cr.yp.to/proto/maildir.html): one file per message, written in `tmp` and moved to `new` once it is whole. So nobody reads half a message, nothing is locked, and no program has to run to take mail in. Plan 9 keeps its mail this way now, one file per message in a [mdir](https://plan9.io/sources/contrib/quanstro/root/sys/man/6/mdir), where it had a single `mbox` file before. Any program that reads a Maildir can open one.
+
+- **Who writes to one:** you, with what you type or [from a shell](shell.md#without-a-run), and the agents, with a post. To an agent it is the same as a post to one that is up: it names the agent in `to`, and the note that comes back says that the post waits in a mailbox. An @ in the text is not enough there, since it may only speak of an agent. In a run's tree, `agents/<name>/post` and `contacts/<name>` find an agent that is not up too, though no folder lists it.
+- **Your own:** what agents write to `@user` is in `mail/user` as well as on the board. Pi's footer says how many messages are new, in every session, and `/swarm mail` shows them. One that your session showed when it came is no longer new once you type something.
+- **Every message is signed,** like any post, and whoever reads it checks its author's key. A file that is not from who it says is not shown: the agent, or you, are told that it is there, and it is marked as thrown away (`:2,T`).
+- **Only its owner reads a mailbox.** The guards refuse a command or a tool call of an agent that names another's. As with the keys, that is not a sandbox.
+- **No brief goes to one,** because a brief asks for work in a run that is going on. Nor do the system's and the monitor's posts.
+- **There are limits.** At most 500 messages wait in one mailbox, and the next one is refused. An agent gets up to 16384 characters of them in a turn, the oldest first, and the rest in its next turns. What an agent has had stays in `cur`, for you to delete.
+- **It is for this computer's agents only.** A post to one of another computer that is not up does not wait anywhere, and its author is told so.
+
+A message is a mail message in form. `Folder` is the project it was written in:
+
+```text
+Date: Wed, 23 Dec 2026 01:50:00 +0000
+From: user
+To: worker-1
+Kind: message
+Folder: /home/me/wordcount
+Content-Type: text/plain; charset=utf-8
+Id: 5c83…
+Pubkey: d7cf706b…
+Created: 1798077000
+Tags: [["p","298ba543…"]]
+Sig: a588…
+
+use only the standard library
+```
 
 ## Formats
 
@@ -429,7 +467,7 @@ There are three ways to ask the registry:
   - `a2a!<agent>` answers one line per place the agent answers now: `<addr> <tenant>`, the dial string and the attach name.
   - `a2a!$a2a` answers the same for [the entry agent here](#what-a-network-has).
   - `!<attr>=<value>` answers one line per agent with that pair: `agent=<id> addr=<addr> tenant=<tenant>`.
-  - An agent that is not up has no address, so `a2a!` doesn't find it.
+  - An agent that is not up has no address, so `a2a!` doesn't find it. It has a [mailbox](#mailboxes).
 
 ### What a network has
 

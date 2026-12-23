@@ -20,6 +20,7 @@
 // are the whole signed event, so anyone can check a post from its file alone. A member signs what it
 // writes with Pubkey, Created and Sig; the board rebuilds the tags from To and Ref.
 import type { Message } from "./a2a.ts";
+import { POST_KINDS } from "./identity.ts";
 import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
 
 /** What a member posts: the post's own fields, and what its last command ran on (a verifier's sign-off). */
@@ -86,6 +87,18 @@ export function splitMessage(text: string, known: readonly string[]): { headers:
 	if (lines[i] !== undefined && /^\r?$/.test(lines[i]!)) i++;
 	return { headers, body: lines.slice(i).join("\n") };
 }
+
+/** The first line of a post, as its readers are shown it: `#12 @worker-1 → @verifier [message]`. In a mailbox it has no number. */
+const FIRST_LINE = new RegExp(
+	`^(?=[^\\S\\n]*(?:#\\d+[^\\S\\n]+)?@[\\w-]+[^\\[\\n]*\\[(?:${Object.keys(POST_KINDS).join("|")})\\])`,
+	"gmi",
+);
+
+/**
+ * A post's text, as its readers are shown it under the line that says who wrote it. A line in it that
+ * looks like that one gets "> " before it, so that no text passes for a post by someone else.
+ */
+export const shownText = (text: string): string => text.replace(FIRST_LINE, "> ");
 
 /** The names in a To or Wake header, between spaces or commas. */
 export const namesIn = (v: string | undefined): MemberId[] =>
