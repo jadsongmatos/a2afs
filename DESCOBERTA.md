@@ -8,12 +8,12 @@ Este documento mostra como o Plan 9 resolve nomes de máquinas e de serviços (`
 
 São três peças, cada uma um banco de texto ou um servidor de arquivos, e o `dial` por cima:
 
-| peça | onde | o quê |
-|---|---|---|
-| `ndb` | `/lib/ndb/local` e os arquivos do `database=` | o banco: tuplas `atributo=valor` em texto |
-| `ndb/dns` | `/net/dns` | resolvedor com cache e servidor das zonas descritas no `ndb` |
-| `ndb/cs` | `/net/cs` | o *connection server*: traduz `rede!máquina!serviço` em endereços |
-| `dial(2)` | libc | pergunta ao `cs` e disca as respostas |
+| peça      | onde                                          | o quê                                                             |
+| --------- | --------------------------------------------- | ----------------------------------------------------------------- |
+| `ndb`     | `/lib/ndb/local` e os arquivos do `database=` | o banco: tuplas `atributo=valor` em texto                         |
+| `ndb/dns` | `/net/dns`                                    | resolvedor com cache e servidor das zonas descritas no `ndb`      |
+| `ndb/cs`  | `/net/cs`                                     | o _connection server_: traduz `rede!máquina!serviço` em endereços |
+| `dial(2)` | libc                                          | pergunta ao `cs` e disca as respostas                             |
 
 O `dial` não sabe nada de nomes, o `cs` não fala o protocolo do DNS e o `dns` não disca. Cada peça pode ser trocada sem mexer nas outras.
 
@@ -36,7 +36,7 @@ O `dial` da 4ª edição atual disca todas as respostas em paralelo e fica com a
 
 ### Metanomes: "o X daqui"
 
-Um `$` seguido de um atributo, no lugar da máquina, pede ao `cs` o valor desse atributo para o sistema em que ele roda: `tcp!$auth!rexauth` disca o servidor de autenticação *desta* rede. O valor vem do `ndbipinfo`, que procura na entrada da máquina e depois sobe pelas sub-redes e redes que a contêm, bit a bit, até achar. O exemplo do `ndb(6)`:
+Um `$` seguido de um atributo, no lugar da máquina, pede ao `cs` o valor desse atributo para o sistema em que ele roda: `tcp!$auth!rexauth` disca o servidor de autenticação _desta_ rede. O valor vem do `ndbipinfo`, que procura na entrada da máquina e depois sobe pelas sub-redes e redes que a contêm, bit a bit, até achar. O exemplo do `ndb(6)`:
 
 ```
 ipnet=murray-hill ip=135.104.0.0 ipmask=255.255.0.0
@@ -89,17 +89,17 @@ O `cs` e o `dns` são arquivos em `/net`. O `/net.alt` pode ter outro par, e um 
 
 ## O que trazer para o a2afs
 
-| Plan 9 | a2afs |
-|---|---|
-| `/lib/ndb/local` com `database=` | `agente/agentes.ndb`, a raiz, e `agente/enderecos.ndb`: onde cada agente atende |
-| `/net/ndb`, o que o DHCP disse | `/tmp/a2afs.run/presenca.ndb`: o que os agentes de pé publicaram, na frente do banco |
-| `sys=helix ip=…` e `tcp=9fs port=564` | `agent=graficos addr=tcp!127.0.0.1!5642` |
-| atributo repetido (`dns=a dns=b`) | um par por tipo: `inputmode=text/csv inputmode=text/plain` |
-| `ipnet=… auth=…` e `$auth` | `ipnet=… a2a=coordenador` e `$a2a`: o agente de entrada de cada lugar |
-| `/net/cs` | um `cs` de agentes: `a2a!graficos`, `a2a!$a2a`, `!inputmode=text/csv` |
-| o `dial` tenta todas as respostas | o coordenador tenta o agente seguinte que aceita o tipo, se o primeiro não atende |
-| `/srv` | o `$NAMESPACE`, como já é |
-| `ndb/dns` com `dom=… soa=` e `srv=` | publicar os agentes de uma máquina para as outras |
+| Plan 9                                | a2afs                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| `/lib/ndb/local` com `database=`      | `agente/agentes.ndb`, a raiz, e `agente/enderecos.ndb`: onde cada agente atende      |
+| `/net/ndb`, o que o DHCP disse        | `/tmp/a2afs.run/presenca.ndb`: o que os agentes de pé publicaram, na frente do banco |
+| `sys=helix ip=…` e `tcp=9fs port=564` | `agent=graficos addr=tcp!127.0.0.1!5642`                                             |
+| atributo repetido (`dns=a dns=b`)     | um par por tipo: `inputmode=text/csv inputmode=text/plain`                           |
+| `ipnet=… auth=…` e `$auth`            | `ipnet=… a2a=coordenador` e `$a2a`: o agente de entrada de cada lugar                |
+| `/net/cs`                             | um `cs` de agentes: `a2a!graficos`, `a2a!$a2a`, `!inputmode=text/csv`                |
+| o `dial` tenta todas as respostas     | o coordenador tenta o agente seguinte que aceita o tipo, se o primeiro não atende    |
+| `/srv`                                | o `$NAMESPACE`, como já é                                                            |
+| `ndb/dns` com `dom=… soa=` e `srv=`   | publicar os agentes de uma máquina para as outras                                    |
 
 Em passos, cada um pequeno e com teste próprio:
 
@@ -175,13 +175,13 @@ Testes: um agente que entra na presença recebe partes sem que o coordenador rei
 
 Um servidor pequeno, com lib9p e libndb, postado como `a2acs` e exportado por TCP, com um arquivo `cs` de pergunta e resposta por fid, como o `/net/cs`:
 
-| escrita | leituras |
-|---|---|
-| `a2a!graficos` | `tcp!127.0.0.1!5642` |
-| `a2a!$a2a` | o endereço do agente de entrada de quem pergunta |
+| escrita               | leituras                                                                 |
+| --------------------- | ------------------------------------------------------------------------ |
+| `a2a!graficos`        | `tcp!127.0.0.1!5642`                                                     |
+| `a2a!$a2a`            | o endereço do agente de entrada de quem pergunta                         |
 | `!inputmode=text/csv` | uma entrada por leitura: `agent=graficos addr=… skill=desenhar_barras …` |
-| `refresh` | nada; o banco é relido |
-| `add agent=… addr=…` | nada; a entrada vai para a presença, como o `add` do `cs` |
+| `refresh`             | nada; o banco é relido                                                   |
+| `add agent=… addr=…`  | nada; a entrada vai para a presença, como o `add` do `cs`                |
 
 O `!` do `cs` do Plan 9 devolve só a primeira tupla; este devolveria todas.
 
@@ -205,17 +205,17 @@ Os passos 1 a 3 resolvem os endereços fixos, o endereço errado que o modelo re
 
 Num contêiner Linux, com o plan9port compilado do commit `e883f78` (`WSYSTYPE=nowsys`, sem X11) e o a2afs do commit `822e6c9`:
 
-| | o quê | resultado |
-|---|---|---|
-| 1 | um `database=` que junta os três cards de `agente/`, com caminhos relativos | `ndbquery -f agentes.ndb name pesquisador` devolve o card |
-| 2 | procurar pelo tipo no card de hoje | `ndbquery inputmodes text/csv` não acha nada; só o valor inteiro, `text/csv text/plain`, casa |
-| 3 | procurar pelo tipo com um par `inputmode=` por tipo | `text/csv` acha o graficos, e `text/plain` acha os dois, na ordem do banco |
-| 4 | um processo longo com o banco aberto, como o `cs` | acha, na busca seguinte, a entrada que outro processo acrescentou, sem que o programa reabra o banco |
-| 5 | herança pelo `ipnet=` com o `ndbipquery` | `sys=cliente` herda `a2a=coordenador`, `sys=pi` fica com o seu, e um `ip=` sem entrada herda o da rede |
-| 6 | o `dial` do plan9port com nomes | `9p -a 'tcp!localhost!a2afs'` dá `unknown service tcp!*!a2afs`, e `9p -a 'tcp!$a2a!5640'` dá `unknown host $a2a` |
-| 7 | dois a2afs de pé (5640 e 5642), e o do coordenador não | o registrador escreveu as duas entradas do passo 2, e o endereço do coordenador recusou a conexão e ficou de fora; o `ndbquery` respondeu ao passo 3 sem discar ninguém; `9p -a` no endereço tirado do banco leu o `card` |
-| 8 | `a2a!$a2a` composto com `ndbipquery` e `ndbquery` | `tcp!127.0.0.1!5641` para o cliente e `tcp!127.0.0.1!5640` para o pi |
-| 9 | o `ndb/dns` do plan9port | não subiu, porque o leitor de interfaces do plan9port não viu o `eth0` do contêiner e o `dns` recusa o loopback. Com o `myipaddr` trocado, postou o serviço `dns`, mas não respondeu ao Tversion. Não investiguei mais; o protocolo descrito acima vem do código |
+|     | o quê                                                                       | resultado                                                                                                                                                                                                                                                        |
+| --- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | um `database=` que junta os três cards de `agente/`, com caminhos relativos | `ndbquery -f agentes.ndb name pesquisador` devolve o card                                                                                                                                                                                                        |
+| 2   | procurar pelo tipo no card de hoje                                          | `ndbquery inputmodes text/csv` não acha nada; só o valor inteiro, `text/csv text/plain`, casa                                                                                                                                                                    |
+| 3   | procurar pelo tipo com um par `inputmode=` por tipo                         | `text/csv` acha o graficos, e `text/plain` acha os dois, na ordem do banco                                                                                                                                                                                       |
+| 4   | um processo longo com o banco aberto, como o `cs`                           | acha, na busca seguinte, a entrada que outro processo acrescentou, sem que o programa reabra o banco                                                                                                                                                             |
+| 5   | herança pelo `ipnet=` com o `ndbipquery`                                    | `sys=cliente` herda `a2a=coordenador`, `sys=pi` fica com o seu, e um `ip=` sem entrada herda o da rede                                                                                                                                                           |
+| 6   | o `dial` do plan9port com nomes                                             | `9p -a 'tcp!localhost!a2afs'` dá `unknown service tcp!*!a2afs`, e `9p -a 'tcp!$a2a!5640'` dá `unknown host $a2a`                                                                                                                                                 |
+| 7   | dois a2afs de pé (5640 e 5642), e o do coordenador não                      | o registrador escreveu as duas entradas do passo 2, e o endereço do coordenador recusou a conexão e ficou de fora; o `ndbquery` respondeu ao passo 3 sem discar ninguém; `9p -a` no endereço tirado do banco leu o `card`                                        |
+| 8   | `a2a!$a2a` composto com `ndbipquery` e `ndbquery`                           | `tcp!127.0.0.1!5641` para o cliente e `tcp!127.0.0.1!5640` para o pi                                                                                                                                                                                             |
+| 9   | o `ndb/dns` do plan9port                                                    | não subiu, porque o leitor de interfaces do plan9port não viu o `eth0` do contêiner e o `dns` recusa o loopback. Com o `myipaddr` trocado, postou o serviço `dns`, mas não respondeu ao Tversion. Não investiguei mais; o protocolo descrito acima vem do código |
 
 Quatro detalhes do libndb e do plan9port para quem escrever os scripts:
 
