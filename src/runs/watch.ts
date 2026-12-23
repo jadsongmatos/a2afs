@@ -198,7 +198,7 @@ function inWords(err: unknown, limit: number): string {
 
 const noAnswer = (ms: number) => `no answer in ${ms / 1000} seconds`;
 
-/** What `job` gives, or an error once `ms` have passed. A 9P request has no limit of its own, so its connection is closed. */
+/** What `job` gives, or an error once `ms` have passed. Then the connection is closed: a 9P request has no limit. */
 async function inTime<T>(c: Client, ms: number, job: Promise<T>): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const late = new Promise<never>((_, rej) => {

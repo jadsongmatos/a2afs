@@ -108,7 +108,7 @@ The team is not fixed when the run starts. Any agent in it, the coordinator incl
 
 Pi asks you as soon as an agent suggests one. The question says who suggests it, whether this host knows the agent from earlier runs (it then keeps its SOUL.md and memory.md), why the team needs it, and the whole brief, which you can edit first.
 
-- **You can put it off.** The run does not wait for your answer, and Pi's footer reminds you. `/swarm suggestions` shows the question again. While the board is open, or while you type, the question does not open by itself.
+- **You can put it off.** The run does not wait for your answer, and Pi's footer reminds you. `/swarm suggestions` shows the question again. While the board or `/swarm runs` is open, or while you type, the question does not open by itself.
 - **A no reaches the agent that suggested it,** with your reason if you give one. The same work is not asked about again, under any name.
 - **There are limits.** One suggestion waits for you at a time, and the agents of one run may make 3 in all (`suggestAgents`; with 0 they don't have the tool). `/swarm suggestions off` stops them in this run, and `on` lets them make as many again.
 - **You can add one yourself:** `/swarm add-agent docs worker Write README.md: what the program does and how to run it`. You see the same question, and it does not count toward the limit.
@@ -191,3 +191,19 @@ Every 30 seconds the monitor, which follows rules and makes no model calls, look
 - **Every member parked with nothing unread for 5 minutes,** and the run not finished.
 
 An agent that waits to [resume its turn](#when-the-models-api-fails) is not stalled. The alert goes on the board and in your session, once for each blocker. Press `alt+t`, or run `/swarm triage`, to choose what to do. `stallTriage` opens it by itself.
+
+## Every run at once
+
+`/swarm board` shows the run of this Pi. `/swarm runs` opens a screen with all of them, for reading:
+
+- **The runs that are up on this computer,** in any Pi and any project, each with its goal, how long it has run, how its members stand, its open tasks and its cost.
+- **The agents of [other computers](computers.md)** that you may use, by computer, each with what it is doing.
+- **The finished runs of this project,** the newest first, with how each one ended: `done`, `finished early` for a blocker, `stopped`, `failed`, or `cut off` when its Pi was gone before the run could end. The 50 newest are there, and the older ones are counted.
+
+`enter` opens a run: its members with what each is doing, its tasks with their states, and its 50 latest posts. There, `tab` goes from one part to the next, and `enter` shows the selected row in full. `esc` goes back. A finished run shows how it ended, its members and its last posts, but not its tasks: no file keeps them.
+
+The screen follows the runs while it is open. A post, a task that changes its state and a run that ends show at once. What the members are doing is read again every 2 seconds, and from other computers every 10. A run that does not answer within 5 seconds says so in its line and is asked again, and the others don't wait for it.
+
+It only reads: it changes nothing and wakes no agent. This Pi's own run is there like any other. The line above the keys says where you can act: `/swarm board` for this Pi's run, and its own Pi for another. When a question comes up for you, such as a plan to approve, the title says that it waits, and it opens once you leave the screen.
+
+All of it comes from the [files that each run serves](files.md) and from what a finished run leaves in `.pi/swarms/`, so a program of yours can show the same. Without a screen, `pi -p "/swarm runs"` prints the list once, and [a shell can ask for less](shell.md#every-run-on-this-host).

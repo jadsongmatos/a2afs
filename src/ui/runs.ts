@@ -177,7 +177,7 @@ function sections({ runs, computers, finished, older, problem }: RunsNow): Secti
 	];
 }
 
-/** An entry as its sign, its facts, each with the width of its column (0 for the rest of the line), and what it is for. */
+/** An entry: its sign, its facts with the widths of their columns (0 is the rest of the line), and what it is for. */
 interface Row {
 	sign: string;
 	facts: [text: string, width: number][];
@@ -233,7 +233,7 @@ function rowOf(l: Look, e: Entry): Row {
 	return { sign: runDot(t, e.run), facts: [[id, nameW], [t.fg("muted", time), 8], ...stands], about: oneLine(goal) };
 }
 
-/** An entry on the screen, without the cursor: its facts in columns, and what it is for beside them or on a line below. */
+/** An entry on the screen, without the cursor: its facts in columns, and what it is for beside them or below. */
 function entryLines(l: Look, e: Entry): string[] {
 	const { sign, facts, about } = rowOf(l, e);
 	const columns = facts.map(([text, w], i) => {
