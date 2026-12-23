@@ -25,8 +25,8 @@ import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
 
 /**
  * What a member posts: the post's own fields, and what its last command ran on (a verifier's sign-off).
- * Who `had` the work of a brief before is for its signature alone, and is not written: the board works
- * it out again from the brief's Ref.
+ * Who `had` the work of a brief before, and its `asker`, are for its signature alone, and are not
+ * written: the board works them out again from the brief's Ref.
  */
 export interface Draft extends Work {
 	text: string;

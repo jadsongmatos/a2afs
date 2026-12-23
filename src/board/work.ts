@@ -5,7 +5,8 @@
 //
 //	["had", "<key>"]               who had the work before the brief's author, a tag for each: first
 //	                               whoever asked for it, then every agent that it went through
-//	["whole"]                      it is the whole of its author's task, not a part
+//	["whole", "<key>"]             it is the whole of its author's task, not a part; the key is of
+//	                               whoever waits for the result, who asked for that task first
 //	["expiration", "<seconds>"]    by when it is needed, in Unix time (Nostr's NIP-40)
 //
 // Nobody gets the same work twice: no board takes a brief for someone in its had tags. So a chain of
@@ -17,6 +18,8 @@ export interface Work {
 	had?: string[];
 	/** It is the whole of its author's task, not a part. */
 	whole?: boolean;
+	/** Then who waits for the result, by public key: whoever asked for the task first, before it was handed on. */
+	asker?: string;
 	/** By when it is needed, in ms, a whole number of seconds. */
 	due?: number;
 }
@@ -24,17 +27,18 @@ export interface Work {
 /** The tags that say it. */
 export const workTags = (w: Work): string[][] => [
 	...(w.had ?? []).map((key) => ["had", key]),
-	...(w.whole ? [["whole"]] : []),
+	...(w.whole ? [["whole", ...(w.asker ? [w.asker] : [])]] : []),
 	...(w.due === undefined ? [] : [["expiration", String(Math.floor(w.due / 1000))]]),
 ];
 
 /** What an event's tags say of the work. */
 export function workOf(tags: readonly string[][]): Work {
 	const had = tags.flatMap(([name, key]) => (name === "had" && key ? [key] : []));
+	const whole = tags.find(([name]) => name === "whole");
 	const at = tags.find(([name]) => name === "expiration")?.[1];
 	return {
 		...(had.length ? { had } : {}),
-		...(tags.some(([name]) => name === "whole") ? { whole: true } : {}),
+		...(whole ? { whole: true, ...(whole[1] ? { asker: whole[1] } : {}) } : {}),
 		...(at && /^\d{1,11}$/.test(at) ? { due: Number(at) * 1000 } : {}),
 	};
 }

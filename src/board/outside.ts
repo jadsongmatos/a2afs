@@ -200,6 +200,10 @@ export class Outside implements OutsideNames {
 		return this.guests.get(id) ?? this.list().find((a) => a.id === id)?.pubkey;
 	}
 
+	nameOf(key: string): string | undefined {
+		return [...this.guests].find(([, k]) => k === key)?.[0] ?? this.list().find((a) => a.pubkey === key)?.id;
+	}
+
 	private find(id: string): AgentUp {
 		const a = this.list().find((x) => x.id === id);
 		if (!a) throw new Error(`${id} is not up now`);

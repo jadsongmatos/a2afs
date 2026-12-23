@@ -284,8 +284,13 @@ describe("messages", () => {
 
 	it("says what a brief asks for in the tags of its event, and reads it back from them", () => {
 		const [a, b] = ["aa".repeat(32), "bb".repeat(32)];
-		const work = { had: [a, b], whole: true, due: Date.UTC(2026, 11, 22, 15) };
-		expect(workTags(work)).toEqual([["had", a], ["had", b], ["whole"], ["expiration", "1797951600"]]);
+		const work = { had: [a, b], whole: true, asker: a, due: Date.UTC(2026, 11, 22, 15) };
+		expect(workTags(work)).toEqual([
+			["had", a],
+			["had", b],
+			["whole", a],
+			["expiration", "1797951600"],
+		]);
 		expect(workOf([["p", a], ...workTags(work)])).toEqual(work);
 		expect(workTags({})).toEqual([]);
 		expect(workOf([["p", a]])).toEqual({});
