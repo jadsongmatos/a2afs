@@ -18,14 +18,14 @@ export interface FinishedRun {
 	outcome: Outcome;
 	/** Why it was stopped, what was in its way, or what failed. */
 	why?: string;
-	/** What the coordinator said of it when it finished it. */
+	/** What the coordinator said of it when it finished it or, in a run without one, what came of each task. */
 	summary?: string;
 	startedAt: number;
 	endedAt?: number;
 	/** In dollars. */
 	cost?: number;
 	posts?: number;
-	/** The coordinator first. */
+	/** The coordinator first, if the run had one. */
 	members: FinishedMember[];
 }
 

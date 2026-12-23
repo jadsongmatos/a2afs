@@ -39,6 +39,7 @@ import { inside, shellPath, toolPath } from "./paths.ts";
 import {
 	buildPlan,
 	hostedModelFrom,
+	leadOf,
 	type PlanInput,
 	planningPrompt,
 	RESERVED,
@@ -69,7 +70,7 @@ import { BoardView } from "./ui/board.ts";
 import { clip, defaultClock, type RenderKit } from "./ui/format.ts";
 import { askComputer, computerLater } from "./ui/introduce.ts";
 import { plainKit } from "./ui/plain.ts";
-import { planLines, startChoices, toggleWorkspaces } from "./ui/plan.ts";
+import { EDIT_BRIEF, planChanges, planLines, startChoices } from "./ui/plan.ts";
 import { print } from "./ui/print.ts";
 import { ADD_USAGE, addArgs, askLater, askUser, suggestionsText } from "./ui/suggest.ts";
 import { statusText, trayLines } from "./ui/tray.ts";
@@ -80,6 +81,8 @@ const STATUS = "swarm";
 /** The footer's reminder of a suggested agent that waits for the user's answer. */
 const SUGGESTED = "swarm-suggested";
 const COORDINATOR_TOOLS = ["post_message", "read_board", "swarm_finish", "remember", "whois"];
+/** Those that are for the coordinator alone: this session has none of them in a run without one. */
+const COORDINATOR_ONLY: ReadonlySet<string> = new Set(["post_message", "swarm_finish", "whois", "suggest_agent"]);
 /** Pi's tools that take a file or folder in `path`. */
 const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
@@ -120,6 +123,7 @@ interface PlanDetails {
 interface Ended {
 	totals: Usage;
 	outcome: string;
+	summary?: string;
 	checkout?: { root: string; changes: string[] };
 }
 
@@ -227,6 +231,7 @@ export type SwarmFactory = (
 		| "onNotice"
 		| "onSuggestion"
 		| "onIntroduction"
+		| "onEnd"
 		| "coordinatorUsage"
 	>,
 ) => LiveSwarm;
@@ -309,9 +314,10 @@ export const defaultFactory: SwarmFactory = (opts) => {
 		pi: piCommand(),
 		memberExtension: fileURLToPath(new URL("./member.ts", import.meta.url)),
 	});
+	const reader = leadOf(opts.plan);
 	return Object.assign(c, {
 		read: (since: number | undefined, limit?: number) =>
-			c.board.readSync(since ?? c.board.cursors.get("coordinator") ?? 0, "coordinator", limit),
+			c.board.readSync(since ?? c.board.cursors.get(reader) ?? 0, reader, limit),
 		postAsUser: (text: string, to?: string[]) =>
 			c.board.postSync("user", to ? { text, to, toOnly: true } : userDraft(text)),
 	});
@@ -425,17 +431,19 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// post each held: the same position again with no newer post is a poll, not progress.
 		const pagesThisTurn = new Map<string, number>();
 		/**
-		 * Count one wait in the coordinator's turn. At the limit, its turn ends here (the same latch as
+		 * Count one wait in this session's turn. At the limit, its turn ends here (the same latch as
 		 * the post limit's) and the note says why; below it, the note says to end the turn instead.
 		 */
 		const waited = (what: string): { note: string; endTurn: boolean } => {
 			waits++;
-			if (waits < COORDINATOR_WAITS_PER_TURN)
-				return {
-					note: `${what} Do not poll the board or sleep to wait: members' posts to you wake you, but only once your turn ends. End your turn now.`,
-					endTurn: false,
-				};
-			const note = `${what} That is ${waits} waits in this turn with nothing new: members' posts reach you only once your turn ends, so waiting cannot bring them sooner. Your turn ends here.`;
+			const [how, why] = coordinating()
+				? [
+						"Do not poll the board or sleep to wait: members' posts to you wake you, but only once your turn ends.",
+						": members' posts reach you only once your turn ends, so waiting cannot bring them sooner",
+					]
+				: ["Do not poll the board to wait: the user sees what is written to them, and how the run ends.", ""];
+			if (waits < COORDINATOR_WAITS_PER_TURN) return { note: `${what} ${how} End your turn now.`, endTurn: false };
+			const note = `${what} That is ${waits} waits in this turn with nothing new${why}. Your turn ends here.`;
 			turnEnd ??= note;
 			return { note, endTurn: true };
 		};
@@ -449,6 +457,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const running = (): LiveSwarm | undefined => {
 			const p = live?.snapshot().phase;
 			return p === "running" || p === "stalled" ? live : undefined;
+		};
+		/** The running swarm, while this session coordinates it. */
+		const coordinating = (): LiveSwarm | undefined => {
+			const swarm = running();
+			return swarm?.snapshot().plan.noCoordinator ? undefined : swarm;
 		};
 
 		// Keep the tray and footer status in step with whichever source is showing.
@@ -508,8 +521,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// go on). Pi ends a turn only when every result of a tool batch asks to, so from then on every
 		// tool call in this turn is refused and asks too. The swarm tools run one at a time, which makes
 		// their whole batch sequential: the calls after the one that ended the turn are refused at once.
-		// While a swarm runs, a bash command that sleeps is a wait for members' posts: it is refused, and
-		// counts toward the turn's waits.
+		// While it coordinates a swarm, a bash command that sleeps is a wait for members' posts: it is
+		// refused, and counts toward the turn's waits.
 		const programs = new Programs();
 		pi.on("tool_call", (event, ctx) => {
 			if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
@@ -532,7 +545,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						? others(toolPath(path, ctx.cwd))
 						: undefined;
 			if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
-			if (typeof command !== "string" || !isSleep(command) || !swarm) return undefined;
+			if (typeof command !== "string" || !isSleep(command) || !coordinating()) return undefined;
 			const w = waited("Not run: sleeping does not bring members' posts sooner.");
 			return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
 		});
@@ -772,7 +785,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				await uncovered();
 				const choice = await ctx.ui.select(`Start swarm ${plan.id}?`, choices, { blockedKind: "permission" });
 				if (choice === choices[0]) return { plan, cardId };
-				if (choice === choices[1]) {
+				if (choice === EDIT_BRIEF) {
 					const editable = plan.members.filter((m) => m.role === "worker" || m.role === "verifier");
 					const who = await ctx.ui.select(
 						"Edit whose brief?",
@@ -789,8 +802,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					}
 					continue;
 				}
-				if (!plan.noGit && !plan.snapshot && choice === choices[2]) {
-					plan = toggleWorkspaces(plan);
+				const changed = planChanges(plan).find(([words]) => words === choice);
+				if (changed) {
+					plan = changed[1];
 					continue;
 				}
 				ctx.ui.notify(`Swarm ${plan.id} cancelled`, "info");
@@ -933,41 +947,73 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			return { git: root !== undefined, snapshot: root !== undefined && !(await hasCommit(root)) };
 		};
 
-		/** Start a confirmed plan. Returns the message for the coordinator's tool result. */
+		/**
+		 * The run ended by itself, with no call of this session's: say how, for the user and, from its next
+		 * turn on, for this session's agent.
+		 */
+		const onEnd = (r: Ended) => {
+			const how = r.outcome === "done" ? "is done" : "has stopped";
+			pi.sendMessage({
+				customType: "swarm",
+				content: `**The swarm ${how}** · $${r.totals.costUsd.toFixed(3)}\n\n${r.summary ?? ""}`.trim(),
+				display: true,
+			});
+			const moved = checkoutWarning(r);
+			if (moved) uiCtx?.ui.notify(moved, "warning");
+		};
+
+		/** Start a confirmed plan. Returns what this session's agent is told of it. */
 		const startLive = async (plan: SwarmPlan, cardId: string, ctx: ExtensionContext): Promise<string> => {
+			const coordinated = !plan.noCoordinator;
 			const runBase = coordinatorActive ? turnBase : sessionUsage(ctx.sessionManager.getEntries());
 			const swarm = factory({
 				cwd: ctx.cwd,
 				plan,
-				policy,
+				policy: { ...policy, coordinator: coordinated },
 				onCoordinatorMention: onMention,
 				onAlert,
 				onUserPost: (e) => onUserPost(e, ctx.cwd),
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
 				...(ctx.hasUI ? { onSuggestion, onIntroduction } : {}),
-				coordinatorUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1),
+				onEnd,
+				...(coordinated
+					? { coordinatorUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1) }
+					: {}),
 			});
 			fixture.clear();
 			live = swarm;
 			swarm.subscribe(refresh);
 			// Reserve the coordinator's slot before members start, and charge the planning turn so far.
-			usageTarget = swarm;
-			swarm.setCoordinatorBusy(coordinatorActive);
-			swarm.recordCoordinatorUsage(turnUsage);
+			usageTarget = coordinated ? swarm : undefined;
+			usageTarget?.setCoordinatorBusy(coordinatorActive);
+			usageTarget?.recordCoordinatorUsage(turnUsage);
 			await swarm.start();
+			coordinatorSelf = undefined;
 			try {
-				coordinatorSelf = { soul: loadSoul("coordinator", "coordinator"), memory: loadMemory("coordinator") };
+				if (coordinated)
+					coordinatorSelf = { soul: loadSoul("coordinator", "coordinator"), memory: loadMemory("coordinator") };
 			} catch {
-				coordinatorSelf = undefined;
+				// It coordinates without them.
 			}
 			startedCards.add(cardId);
 			const suggest = swarm.suggestions?.on ? ["suggest_agent"] : [];
-			pi.setActiveTools([...new Set([...pi.getActiveTools(), ...COORDINATOR_TOOLS, ...suggest])]);
+			const had = pi.getActiveTools();
+			const tools = coordinated
+				? [...had, ...COORDINATOR_TOOLS, ...suggest]
+				: [...had.filter((t) => !COORDINATOR_ONLY.has(t)), "read_board"];
+			pi.setActiveTools([...new Set(tools)]);
 			trayHidden = false;
 			if (ctx.hasUI) showTray(ctx);
 			refresh();
 			const snap = swarm.snapshot();
 			const briefs = snap.posts.filter((p) => p.kind === "brief").map((p) => p.seq);
+			if (!coordinated)
+				return [
+					`Started swarm ${plan.id} (${swarm.runId}) without a coordinator. Its briefs are the user's, #${briefs[0]}–#${briefs.at(-1)} on the board, ${snap.plan.boardPath}.`,
+					"The members share out the work among themselves, and the run ends by itself once it is done and checked.",
+					"This session is not one of them: read_board shows it their board, and what they write to the user and how the run ends show here.",
+					`The user writes to an agent by its name, such as @${plan.members[0]!.id}.`,
+				].join(" ");
 			const prompt = swarm.coordinatorPrompt?.() ?? "";
 			// One finish rule, from the controller: the coordinator's prompt ends with it, or it is stated
 			// here when a controller's prompt leaves it out.
@@ -1020,11 +1066,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				if (planning) planning.called = true;
 				if (!ctx.model) throw new Error("No model is selected");
 				const plan = await repoRelative(
-					buildPlan(
-						params as PlanInput,
-						hostedModelFrom(ctx.model as unknown as SessionModel),
-						await gitState(ctx.cwd),
-					),
+					buildPlan(params as PlanInput, hostedModelFrom(ctx.model as unknown as SessionModel), {
+						...(await gitState(ctx.cwd)),
+						coordinator: policy.coordinator,
+					}),
 					ctx,
 				);
 				// The card goes out as a partial result, which Pi draws in this tool's row right away, while
@@ -1042,7 +1087,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					};
 				}
 				try {
-					const started = await startLive(approved.plan, approved.cardId, ctx);
+					let started = await startLive(approved.plan, approved.cardId, ctx);
+					if (approved.plan.noCoordinator)
+						started += " Reply in one line and end your turn. Read the board when the user asks how it goes.";
 					return { content: text(started), details: { ...approved, outcome: "started" } };
 				} catch (err) {
 					live = undefined;
@@ -1656,12 +1703,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const { git } = await gitState(ctx.cwd);
 			pi.setActiveTools([...new Set([...pi.getActiveTools(), "swarm_plan"])]);
 			planning = { goal, called: false, nudged: false };
-			pi.sendUserMessage(planningPrompt(goal, { git }));
+			pi.sendUserMessage(planningPrompt(goal, { git, coordinator: policy.coordinator }));
 		};
 
 		/**
 		 * Start a saved plan ({id, goal, members}, e.g. an earlier run's plan.json) on the session's
-		 * model, after the usual approval. The coordinator then gets its prompt and the start notice.
+		 * model, after the usual approval. The coordinator then gets its prompt and the start notice. A run
+		 * saved without one starts without one, and the notice starts no turn.
 		 */
 		const planFromFile = async (file: string, ctx: ExtensionContext) => {
 			if (running()) {
@@ -1673,8 +1721,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				return;
 			}
 			let input: PlanInput;
+			let { coordinator } = policy;
 			try {
-				const raw = JSON.parse(readFileSync(resolve(ctx.cwd, file), "utf8")) as PlanInput;
+				const raw = JSON.parse(readFileSync(resolve(ctx.cwd, file), "utf8")) as PlanInput & { noCoordinator?: unknown };
+				if (raw.noCoordinator === true) coordinator = false;
 				input = {
 					id: raw.id,
 					goal: raw.goal,
@@ -1697,7 +1747,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			}
 			const approved = await confirmPlan(
 				await repoRelative(
-					buildPlan(input, hostedModelFrom(ctx.model as unknown as SessionModel), await gitState(ctx.cwd)),
+					buildPlan(input, hostedModelFrom(ctx.model as unknown as SessionModel), {
+						...(await gitState(ctx.cwd)),
+						coordinator,
+					}),
 					ctx,
 				),
 				ctx,
@@ -1705,7 +1758,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (!approved) return;
 			try {
 				const started = await startLive(approved.plan, approved.cardId, ctx);
-				pi.sendUserMessage(started);
+				if (approved.plan.noCoordinator) pi.sendMessage({ customType: "swarm", content: started, display: true });
+				else pi.sendUserMessage(started);
 			} catch (err) {
 				live = undefined;
 				usageTarget = undefined;

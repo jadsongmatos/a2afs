@@ -729,7 +729,7 @@ function postsPane(posts: readonly BoardEntry[], count = posts.length, read = fa
 	};
 }
 
-function endingPane({ outcome, why, summary, endedAt, startedAt }: FinishedRun): Pane {
+function endingPane({ outcome, why, summary, endedAt, startedAt, members }: FinishedRun): Pane {
 	const [color, sign] = OUTCOMES[outcome];
 	return {
 		name: "ending",
@@ -739,7 +739,8 @@ function endingPane({ outcome, why, summary, endedAt, startedAt }: FinishedRun):
 		row: ({ t }) => t.fg(color, `${sign} ${outcome}`) + (why ? t.fg("muted", `: ${why}`) : ""),
 		full(l) {
 			const facts = [when(endedAt ?? startedAt, l)];
-			if (summary) return { title: "What the coordinator said", facts, body: l.kit.markdown(summary, l.W, 3) };
+			const title = members.some((m) => m.id === "coordinator") ? "What the coordinator said" : "What came of it";
+			if (summary) return { title, facts, body: l.kit.markdown(summary, l.W, 3) };
 			return { title: "Why", facts, body: wrapped(why ?? "Nobody said.", l.W) };
 		},
 	};

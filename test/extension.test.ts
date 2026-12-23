@@ -1363,6 +1363,97 @@ describe("finishing and planning", () => {
 	});
 });
 
+describe("a run without a coordinator", () => {
+	/** The start dialog's answers: the choices that begin with these words, in turn. */
+	const choose = (f: ReturnType<typeof fakePi>, ...words: string[]) =>
+		f.answer((choices) => choices.find((c) => c.startsWith(words[0]!) && words.shift()));
+	const mark = () => ({ costUsd: 0.25, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
+
+	it("is a choice when it starts, and leaves this session's agent a reader of its board", async () => {
+		const f = fakePi();
+		choose(f, "Run it without a coordinator", "Start");
+		f.handlers.get("agent_start")?.({}, f.ctx);
+		const r = await f.swarmPlan();
+		expect(f.selects.at(-1)).toContain("Coordinate it from this session");
+		const { plan, policy, coordinatorUsage } = f.seen.opts! as Parameters<SwarmFactory>[0] & {
+			coordinatorUsage?: unknown;
+		};
+		expect(plan.noCoordinator).toBe(true);
+		expect(plan.members.map((m) => m.role)).toEqual(["worker", "worker", "verifier", "monitor"]);
+		expect(policy.coordinator).toBe(false);
+		expect(r.content[0]!.text).toMatch(
+			/^Started swarm gguf-peek \(gguf-peek-run\) without a coordinator\. Its briefs are the user's/,
+		);
+		expect(r.content[0]!.text).toContain("The user writes to an agent by its name, such as @worker-1.");
+		expect(r.content[0]!.text).not.toMatch(/swarm_finish|post_message|You are the coordinator/);
+		// It reads the board, and has no other tool of a coordinator's.
+		expect(f.active().filter((t) => !["read", "bash", "swarm_plan"].includes(t))).toEqual(["read_board"]);
+		// Its turns, their cost and what it runs are its own, as in any session.
+		f.handlers.get("agent_settled")?.({}, f.ctx);
+		f.handlers.get("agent_start")?.({}, f.ctx);
+		f.handlers.get("message_end")?.({ message: { role: "assistant", usage: mark() } }, f.ctx);
+		expect(f.handlers.get("tool_call")?.({ toolName: "bash", input: { command: "sleep 5" } }, f.ctx)).toBeUndefined();
+		expect(coordinatorUsage).toBeUndefined();
+		expect(f.log).toEqual(["start gguf-peek"]);
+		// The board has nothing new: it is told to stop looking, and that the user is told by the run.
+		const poll = async () => (await f.tool("read_board", {})).content[0]!.text;
+		expect(await poll()).toContain(
+			"Do not poll the board to wait: the user sees what is written to them, and how the run ends. End your turn now.",
+		);
+		await poll();
+		expect(await poll()).toMatch(/That is 3 waits in this turn with nothing new\. Your turn ends here\.$/);
+	});
+
+	it("says in the session how it ended, by itself or by its time limit", async () => {
+		const f = fakePi();
+		choose(f, "Run it without a coordinator", "Start");
+		await f.swarmPlan();
+		const end = f.seen.opts!.onEnd as (r: object) => void;
+		const totals = { ...ZERO_USAGE, costUsd: 0.5 };
+		end({ outcome: "done", totals, summary: "- @worker-1, #1: reader.py reads the rows." });
+		expect(f.messages.at(-1)).toMatchObject({
+			customType: "swarm",
+			content: "**The swarm is done** · $0.500\n\n- @worker-1, #1: reader.py reads the rows.",
+		});
+		const checkout = { root: "/r", changes: ["a new branch"] };
+		end({ outcome: "stopped", totals, summary: "Time limit reached", checkout });
+		expect(f.messages.at(-1)!.content).toBe("**The swarm has stopped** · $0.500\n\nTime limit reached");
+		expect(f.notes.at(-1)).toContain("a new branch");
+		expect(f.userMessages).toEqual([]);
+	});
+
+	it("is what every run is when the user has set that, unless they choose otherwise as it starts", async () => {
+		const f = fakePi({ coordinator: false });
+		await f.commands.get("swarm")!.handler("Build gguf-peek", f.ctx);
+		expect(f.userMessages[0]).toContain("no coordinator");
+		choose(f, "Coordinate it from this session", "Start");
+		const r = await f.swarmPlan();
+		expect(f.selects[0]).toContain("Coordinate it from this session");
+		expect(f.seen.opts!.plan.noCoordinator).toBeUndefined();
+		expect(f.seen.opts!.plan.members[0]!.id).toBe("coordinator");
+		expect(f.seen.opts!.policy.coordinator).toBe(true);
+		expect(f.active()).toEqual(expect.arrayContaining(["post_message", "read_board", "swarm_finish", "whois"]));
+		expect(r.content[0]!.text).toContain("swarm_finish");
+		// The next one, without a coordinator again, takes its tools away.
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		f.answer((choices) => choices[0]);
+		await f.swarmPlan();
+		expect(f.seen.opts!.plan.noCoordinator).toBe(true);
+		expect(f.active()).toContain("read_board");
+		for (const t of ["post_message", "swarm_finish", "whois", "suggest_agent"]) expect(f.active()).not.toContain(t);
+	});
+
+	it("starts again from its plan.json as it was, and that starts no turn of this session's", async () => {
+		const f = fakePi();
+		const file = join(f.ctx.cwd, "plan.json");
+		writeFileSync(file, JSON.stringify({ ...f.planArgs(), noCoordinator: true }));
+		await f.commands.get("swarm")!.handler("plan plan.json", f.ctx);
+		expect(f.seen.opts!.plan.noCoordinator).toBe(true);
+		expect(f.userMessages).toEqual([]);
+		expect(f.messages.at(-1)!.content).toMatch(/^Started swarm gguf-peek .* without a coordinator/);
+	});
+});
+
 describe("swarm workspaces with and without git", () => {
 	const notRepo = () => mkdtempSync(join(tmpdir(), "swarm-norepo-"));
 	const unborn = () => {
