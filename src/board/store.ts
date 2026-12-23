@@ -12,6 +12,7 @@ import {
 	SKEW_S,
 	verifyEvent,
 } from "../identity.ts";
+import { checkIntroduction } from "../introduction.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
@@ -22,6 +23,9 @@ export interface BoardDraft {
 	kind?: PostKind;
 	text: string;
 	ref?: number;
+	/** An agent that this post introduces to those it is for, and that agent's signed card (introduction.ts). */
+	introduces?: MemberId;
+	card?: string;
 	/**
 	 * The author's signature, for a post its author signed elsewhere (a member, through the files).
 	 * The text is then taken as it is, since the signature covers it.
@@ -130,13 +134,14 @@ export class LocalBoard implements BoardBackend {
 	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. The @names are
 	 * the members', the user's, and those of the agents outside the run. In two kinds of post, one outside
 	 * is not taken from the text: a brief, which is for those its author named, and the notices of the
-	 * system and the monitor.
+	 * system and the monitor. Nor is the agent that a post introduces: the post is about it, not to it.
 	 */
-	recipients(entry: Pick<BoardEntry, "from" | "to" | "text" | "kind">): MemberId[] {
+	recipients(entry: Pick<BoardEntry, "from" | "to" | "text" | "kind" | "introduces">): MemberId[] {
 		const own = [...this.roster, USER];
 		const stays = entry.kind === "brief" || this.isNotice(entry.from);
 		const names = stays ? own : [...own, ...(this.outside?.names() ?? [])];
-		const ids = [...entry.to, ...parseMentions(entry.text, names)];
+		const named = parseMentions(entry.text, names).filter((id) => id !== entry.introduces);
+		const ids = [...entry.to, ...named];
 		return [...new Set(ids)].filter((id) => id !== entry.from && (own.includes(id) || this.isOutside(id)));
 	}
 
@@ -231,6 +236,12 @@ export class LocalBoard implements BoardBackend {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
 		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
+		const { introduces } = draft;
+		if (introduces !== undefined) {
+			if (introduces === author) throw new Error("Post not sent: a post introduces someone else, not its author.");
+			if (!this.roster.includes(introduces) && !this.isOutside(introduces))
+				throw new Error(`Unknown member @${introduces}`);
+		}
 		const named = [...new Set(to)];
 		const asked = draft.ref ? this.entries.find((e) => e.seq === draft.ref) : undefined;
 		if (draft.kind === "reject") {
@@ -265,6 +276,7 @@ export class LocalBoard implements BoardBackend {
 		const text = draft.signed ? draft.text : cleanText(draft.text).trim();
 		if (!text.trim()) throw new Error("post_message needs some text");
 		const { to, named } = this.addressed(author, draft);
+		if (draft.introduces) checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces));
 		const entry: BoardEntry = {
 			seq: this.last + 1,
 			ts: this.clock(),
@@ -273,11 +285,12 @@ export class LocalBoard implements BoardBackend {
 			kind: draft.kind ?? "message",
 			text,
 			...(draft.ref ? { ref: draft.ref } : {}),
+			...(draft.introduces ? { introduces: draft.introduces } : {}),
 		};
 		entry.to = this.recipients(entry);
 		this.checkOutside(entry.to, text);
 		this.setWake(entry, draft.wake ?? (draft.mentionsOnly ? this.members(entry.to) : this.wakeesFor(entry)));
-		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft.ref, draft.signed);
+		if (this.keys) entry.nostr = this.signature(this.keys, author, entry.kind, text, named, draft);
 		return this.record(entry);
 	}
 
@@ -285,8 +298,9 @@ export class LocalBoard implements BoardBackend {
 	 * Record a post that an agent outside the run signed: its event `e`, which outside.ts has checked,
 	 * under the name `from` that its key has on this host. It is `to` those its author's board says, and
 	 * wakes them alone, whatever this board's wake rules: an @name in its text is a name there, not here.
+	 * `introduces` is the name here of the agent that it introduces.
 	 */
-	take(from: string, e: NostrEvent, to: MemberId[]): BoardEntry {
+	take(from: string, e: NostrEvent, to: MemberId[], introduces?: MemberId): BoardEntry {
 		const answered = e.tags.find((t) => t[0] === "e")?.[1];
 		const ref = answered && this.entries.find((x) => x.nostr?.id === answered)?.seq;
 		const { id, pubkey, created_at, tags, sig } = e;
@@ -298,6 +312,7 @@ export class LocalBoard implements BoardBackend {
 			kind: postKindOf(e.kind)!,
 			text: e.content,
 			...(ref ? { ref } : {}),
+			...(introduces ? { introduces } : {}),
 		};
 		this.setWake(entry, this.members(to));
 		entry.nostr = { id, pubkey, created_at, tags, sig };
@@ -338,13 +353,12 @@ export class LocalBoard implements BoardBackend {
 		kind: PostKind,
 		text: string,
 		named: MemberId[],
-		ref: number | undefined,
-		signed: Signed | undefined,
+		{ ref, card, signed }: Pick<BoardDraft, "ref" | "card" | "signed">,
 	): PostSignature {
 		const idOf = (seq: number) => this.entries.find((e) => e.seq === seq)?.nostr?.id;
 		const created_at = signed?.created_at ?? Math.floor(this.clock() / 1000);
 		const t = postTemplate(
-			{ kind, text, to: named, ...(ref ? { ref } : {}), created_at },
+			{ kind, text, to: named, ...(ref ? { ref } : {}), ...(card ? { card } : {}), created_at },
 			(id) => keys.pubkeyOf(id),
 			idOf,
 		);

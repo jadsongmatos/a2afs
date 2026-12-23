@@ -9,6 +9,10 @@
 // author's key has on its host. So an answer finds its way back the same way, and nobody reads the
 // other's board: only the posts for its own agents reach it.
 //
+// A post that introduces an agent (../introduction.ts) has that agent's signed card with it, which every
+// board and computer on the way checks. The name in it is one on its author's board: this one finds the
+// name here by the key.
+//
 // A post on its way is a letter, written to board/events in one write by a process of this user's,
 // which authenticates as the user. The answer is the post's number on that board:
 //
@@ -28,7 +32,7 @@ import {
 	SKEW_S,
 	verifyEvent,
 } from "../identity.ts";
-import { checkCard } from "../introduction.ts";
+import { checkCard, type SignedCard } from "../introduction.ts";
 import { splitMessage } from "../message.ts";
 import { attrValue } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
@@ -107,16 +111,21 @@ export interface Letter {
 	replyTo?: string;
 	/** The author's name on its own computer, when the letter comes from another (remote/peer.ts). */
 	from?: string;
+	/** Who the post introduces, from the signed card in it. */
+	introduces?: SignedCard;
 }
 
-export const letterText = (l: Letter): string =>
+export const letterText = (l: Omit<Letter, "introduces">): string =>
 	`${[
 		`To: ${l.to.join(" ")}`,
 		...(l.from ? [`From: ${l.from}`] : []),
 		...(l.replyTo ? [`Reply-To: ${l.replyTo}`] : []),
 	].join("\n")}\n\n${JSON.stringify(l.event)}`;
 
-/** A letter, with its event checked: its author signed it, just now, and it is a post that may go from board to board. */
+/**
+ * A letter, with its event checked: its author signed it, just now, and it is a post that may go from board
+ * to board. So did the agent that it introduces sign its own card.
+ */
 export function parseLetter(text: string, now = Date.now()): Letter {
 	const { headers, body } = splitMessage(text, ["to", "from", "reply-to"]);
 	let v: unknown;
@@ -137,9 +146,18 @@ export function parseLetter(text: string, now = Date.now()): Letter {
 	if (cleanText(v.content) !== v.content) throw new Error("the post's text has control characters");
 	if (Math.abs(v.created_at - now / 1000) > SKEW_S)
 		throw new Error("the post's date is more than 10 minutes from this clock: set both computers' clocks right");
+	const [card, ...more] = v.tags.filter((t) => t[0] === "card");
+	if (more.length) throw new Error("a post introduces one agent");
+	const introduces = card && checkCard(card[1] ?? "");
 	const replyTo = headers.get("reply-to");
 	const from = headers.get("from");
-	return { event: v, to, ...(replyTo ? { replyTo } : {}), ...(from ? { from } : {}) };
+	return {
+		event: v,
+		to,
+		...(replyTo ? { replyTo } : {}),
+		...(from ? { from } : {}),
+		...(introduces ? { introduces } : {}),
+	};
 }
 
 /** The answer to a letter: the post's number on the board that took it. */
@@ -175,6 +193,17 @@ export interface OutsideOpts {
 	user(): Signer | undefined;
 	/** Throws unless the user may post in this run. */
 	mayPost?(author: string): void;
+	/**
+	 * What to make of an introduction, by the agent called `by`, of one that this host has no name for now.
+	 * Throws when the run does not take it. Without this it takes none.
+	 */
+	introduced?(who: SignedCard, by: string): Met;
+}
+
+/** An agent that a post from outside introduces: the name it has here, if it has one, and what follows once the post is on the board. */
+export interface Met {
+	name?: string;
+	then?(entry: BoardEntry): void;
 }
 
 export class Outside implements OutsideNames {
@@ -229,7 +258,7 @@ export class Outside implements OutsideNames {
 	take(text: string): string {
 		const { board } = this.o;
 		if (this.ending) throw new Error("its run is ending");
-		const { event, to: keys } = parseLetter(text);
+		const { event, to: keys, introduces } = parseLetter(text);
 		const had = board.entries.find((e) => e.nostr?.id === event.id);
 		if (had) return letterAnswer(had.seq);
 		const of = (key: string) => [...board.roster, USER].find((id) => this.o.keyOf(id) === key);
@@ -240,11 +269,21 @@ export class Outside implements OutsideNames {
 		const to = keys.map(of).filter((id) => id !== undefined);
 		if (!to.length) throw new Error("the post is for no one in that run");
 		if (own) this.o.mayPost?.(USER);
-		else {
-			board.checkRules(from, event.content);
-			this.guests.set(from, event.pubkey);
-		}
-		return letterAnswer(board.take(from, event, to).seq);
+		else board.checkRules(from, event.content);
+		const met = introduces && this.met(introduces, from, of);
+		if (!own) this.guests.set(from, event.pubkey);
+		const entry = board.take(from, event, to, met?.name);
+		met?.then?.(entry);
+		return letterAnswer(entry.seq);
+	}
+
+	/** Who a post from outside introduces, by the name that the key has here (`of`: in the run). */
+	private met(who: SignedCard, by: string, of: (key: string) => string | undefined): Met {
+		const guest = () => [...this.guests].find(([, key]) => key === who.pubkey)?.[0];
+		const name = of(who.pubkey) ?? this.list().find((a) => a.pubkey === who.pubkey)?.id ?? guest();
+		if (name) return { name };
+		if (!this.o.introduced) throw new Error(`that run does not know the ${who.agent} that the post introduces`);
+		return this.o.introduced(who, by);
 	}
 
 	/** A post was made: hand it to those outside that it is for, where each answers. What does not arrive is said to its author. */

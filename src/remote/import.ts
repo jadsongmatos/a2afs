@@ -18,6 +18,7 @@ import { type Letter, letterAnswer, parseLetter, plainReason } from "../board/ou
 import { LocalBoard } from "../board/store.ts";
 import { NINEP_BINDING } from "../card.ts";
 import { authMessage, checkAuthAnswer, eventOf, type Signer } from "../identity.ts";
+import { withCard } from "../introduction.ts";
 import { Client } from "../ninep/client.ts";
 import { Gate } from "../ninep/gate.ts";
 import { mirror } from "../ninep/mirror.ts";
@@ -110,11 +111,11 @@ export class Import {
 			resolve: (query) => registry.resolve(query),
 			status: (id) => o.status(id),
 			signed: (id) => o.signed(id),
-			handle: (who, req) => {
+			handle: async (who, req) => {
 				mayPost(who);
 				if (req.op !== "post")
 					throw new Error("permission denied: the user has no ctl; read the board's files instead.");
-				return { entry: this.board.postSync(who, req.draft) };
+				return { entry: this.board.postSync(who, await withCard(req.draft, (id) => o.signed(id))) };
 			},
 			check: (who, draft) => {
 				mayPost(who);

@@ -304,7 +304,13 @@ describe("an agent that joins a run", () => {
 			]),
 		);
 		expect(t.c.board.roster).toEqual(["coordinator", "worker-1", "verifier", "docs", "monitor"]);
-		expect((await early.readdir("agents/docs")).map((d) => d.name)).toEqual(["card", "signed", "status", "post", "ctl"]);
+		expect((await early.readdir("agents/docs")).map((d) => d.name)).toEqual([
+			"card",
+			"signed",
+			"status",
+			"post",
+			"ctl",
+		]);
 		expect(await early.readText("agents/docs/card")).toMatch(/^agent=docs /);
 		expect(await early.readText("contacts/docs")).toContain(publicKeyOf("docs", t.env));
 		expect(await early.ask("cs", "a2a!docs")).toBe(`${t.c.addr} docs\n`);

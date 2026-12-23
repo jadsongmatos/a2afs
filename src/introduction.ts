@@ -110,6 +110,41 @@ export function checkCard(text: string, now = Date.now()): SignedCard {
 	return { agent, pubkey: v.pubkey, card, computer: { pubkey: computer, ...(addr ? { addr: addr.val } : {}) } };
 }
 
+/** A post that introduces someone, on its way to a board: the name it gives, and that agent's signed card. */
+interface Introducing {
+	introduces?: string;
+	card?: string;
+}
+
+/**
+ * A draft with the signed card of the agent it introduces, if any, which `signed` gives: "" when there is
+ * none, and then the board says why. The author's process adds it, since the author signs it with the post.
+ */
+export async function withCard<T extends Introducing>(draft: T, signed: (id: string) => Promise<string>): Promise<T> {
+	const name = draft.introduces?.trim().replace(/^@/, "");
+	if (!name) return draft;
+	const card = await signed(name).catch((err) => {
+		throw new Error(`Post not sent: @${name} cannot be introduced now, since ${(err as Error).message}`);
+	});
+	return { ...draft, introduces: name, ...(card.trim() ? { card: card.trim() } : {}) };
+}
+
+/** Throws unless the card in a draft shows who the agent it introduces is: one that this board knows by the key `pubkey`. */
+export function checkIntroduction({ introduces, card }: Introducing, pubkey: string | undefined): void {
+	const no = (why: string) => new Error(`Post not sent: ${why}`);
+	if (!card)
+		throw no(
+			`@${introduces} has no signed card that shows who it is. It may have just started, or not be up any more.`,
+		);
+	let of: SignedCard;
+	try {
+		of = checkCard(card);
+	} catch (err) {
+		throw no(`it does not show who @${introduces} is: ${(err as Error).message}`);
+	}
+	if (of.pubkey !== pubkey) throw no(`it introduces @${introduces} with the card of another agent.`);
+}
+
 /** An entry as swarmfs writes it, or undefined when it cannot be written. */
 function written(entry: Entry): string | undefined {
 	try {

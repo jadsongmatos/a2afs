@@ -11,7 +11,7 @@ import { LocalBoard } from "../../src/board/store.ts";
 import { cardText, memberCard } from "../../src/card.ts";
 import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
-import { cardContent, signCard, thisComputer } from "../../src/introduction.ts";
+import { cardContent, signCard, thisComputer, withCard } from "../../src/introduction.ts";
 import { Client } from "../../src/ninep/client.ts";
 import { NONE, Server } from "../../src/ninep/server.ts";
 import type { BoardRules } from "../../src/policy.ts";
@@ -89,14 +89,15 @@ export async function startRun(
 		if (!v || !pubkey) return undefined;
 		return { ...memberCard({ id, role: v.role, brief: v.brief }, { version: "0.1.0", addr }), pubkey };
 	};
-	const handle: BoardHandler = (who, req) => {
+	const handle: BoardHandler = async (who, req) => {
 		mayPost(who);
 		if (req.op === "read") return { page: board.readSync(req.since ?? 0, who, req.limit) };
 		if (req.op !== "post") throw new Error("only posts and reads here");
 		if (who !== "user") board.checkRules(who, req.draft.text ?? "");
-		return { entry: board.postSync(who, req.draft) };
+		const draft = signers.has(who) ? await withCard(req.draft, (id) => files.signed(id)) : req.draft;
+		return { entry: board.postSync(who, draft) };
 	};
-	const files = swarmFiles({
+	const files: ReturnType<typeof swarmFiles> = swarmFiles({
 		board,
 		handle,
 		goal: "Test the posts between boards",

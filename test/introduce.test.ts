@@ -4,9 +4,24 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { signDraft } from "../src/board/files.ts";
+import { handOver, letterText, parseLetter } from "../src/board/outside.ts";
 import { cardText, memberCard } from "../src/card.ts";
-import { CARD_KIND, makeKey, type NostrEvent, POST_KINDS, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
+import {
+	CARD_KIND,
+	eventOf,
+	makeKey,
+	type NostrEvent,
+	POST_KINDS,
+	postTemplate,
+	publicKeyOf,
+	Signer,
+	signerOf,
+	verifyEvent,
+} from "../src/identity.ts";
 import { type Computer, cardContent, checkCard, SIGNED_MAX, signCard, thisComputer } from "../src/introduction.ts";
+import { formatEntry } from "../src/member.ts";
+import { type Draft, draftText, parseEntry } from "../src/message.ts";
 import { type Host, newHost, type Run, startRun } from "./helpers/run.ts";
 
 const cleanups: (() => unknown)[] = [];
@@ -174,5 +189,157 @@ describe("the signed card in a run's files", () => {
 		expect(second).not.toBe(first);
 		await me.signCard(thisComputer(h.env)!);
 		expect(await now()).toBe(second);
+	});
+});
+
+describe("a post that introduces an agent", () => {
+	const text = "@worker-2, @tester knows macOS";
+
+	it("goes to those it is for, with the card that the agent signed, and not to that agent", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2"]);
+		const b = await run(h, ["tester"]);
+		const { entry } = await a.member("worker-1").post({ text, introduces: "tester" });
+		expect(entry).toMatchObject({ from: "worker-1", to: ["worker-2"], text, introduces: "tester" });
+		expect(a.board.unreadFor("worker-2")).toEqual([entry.seq]);
+		// Its author signed the card with the post, so the post says it wherever it goes.
+		const event = eventOf(entry)!;
+		expect(verifyEvent(event)).toBeUndefined();
+		const [, card] = event.tags.find((t) => t[0] === "card")!;
+		expect(checkCard(card!)).toMatchObject({ agent: "tester", pubkey: publicKeyOf("tester", h.env) });
+		// Agents see a name. The post's file has the header, and its event beside it, as for any post.
+		expect(formatEntry(entry)).toBe(`#1 @worker-1 → @worker-2 [message] (introduces @tester)\n${text}`);
+		const file = await (await a.dial()).readText("board/1");
+		expect(file).toMatch(/^Introduces: tester$/m);
+		expect(parseEntry(file)).toEqual(a.board.entries[0]);
+		expect(await (await a.dial("worker-2")).readText("inbox")).not.toMatch(/card|sig/i);
+		expect(b.board.entries).toEqual([]);
+	});
+
+	it("introduces a member as well, and wakes the one it introduces only when To names it", async () => {
+		const h = host();
+		const r = await run(h, ["coordinator", "worker-1", "worker-2", "verifier"]);
+		const me = r.member("worker-1");
+		const first = await me.post({ text: "@worker-2, @verifier runs the checks", introduces: "@verifier" });
+		expect(first.entry).toMatchObject({ to: ["worker-2"], introduces: "verifier" });
+		const both = await me.post({ to: ["worker-2", "verifier"], text: "you two should talk", introduces: "verifier" });
+		expect(both.entry.to).toEqual(["worker-2", "verifier"]);
+		expect(r.board.unreadFor("verifier")).toEqual([both.entry.seq]);
+		// The coordinator's card is signed by the process that has its key.
+		const { entry } = await me.post({ to: ["worker-2"], text: "@coordinator plans", introduces: "coordinator" });
+		expect(entry).toMatchObject({ to: ["worker-2"], introduces: "coordinator" });
+	});
+
+	it("may be the user's, who writes a header and no signature", async () => {
+		const h = host();
+		const r = await run(h, ["worker-1"]);
+		await run(h, ["tester"]);
+		const user = await r.dial("user");
+		await user.writeFile("agents/worker-1/post", "Introduces: tester\n\nask @tester about macOS\n");
+		expect(await user.readText("agents/worker-1/post")).toMatch(/^Seq: 1\n/);
+		expect(r.board.entries[0]).toMatchObject({ from: "user", to: ["worker-1"], introduces: "tester" });
+	});
+
+	it("reaches an agent of another run with the name that the introduced one has there", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2"]);
+		const b = await run(h, ["tester"]);
+		await a.member("worker-1").post({ to: ["tester"], text: "@worker-2 wrote it", introduces: "worker-2" });
+		const got = await b.postBy("worker-1");
+		expect(got).toMatchObject({ to: ["tester"], introduces: "worker-2", text: "@worker-2 wrote it" });
+		expect(eventOf(got)).toEqual(eventOf(a.board.entries[0]!));
+	});
+
+	it("is refused unless the card is by that agent's key, and checks", async () => {
+		const h = host();
+		const r = await run(h, ["worker-1", "worker-2"]);
+		await run(h, ["tester"]);
+		const files = await r.dial("worker-1");
+		const good = await files.readText("agents/tester/signed");
+		const forged = Signer.generate();
+		const at = thisComputer(h.env)!;
+		/** What worker-1's own process would sign, with this card, whatever the card is. */
+		const say = async (d: Partial<Draft>) => {
+			const signed = await signDraft(
+				files,
+				signerOf("worker-1", h.env),
+				{ text, introduces: "tester", ...d },
+				async () => undefined,
+			);
+			await files.writeFile("board/post", draftText(signed));
+		};
+		await expect(say({})).rejects.toThrow("@tester has no signed card that shows who it is");
+		const changed = good.replace("brief of tester", "brief of someone");
+		expect(changed).not.toBe(good);
+		await expect(say({ card: changed })).rejects.toThrow(/does not show who @tester is: .*its id is not the hash/);
+		// A card that someone else signed in its name, and a good card that is another agent's.
+		const theirs = signCard(forged, cardContent(served("tester", forged), at));
+		for (const card of [theirs, await r.files.signed("worker-2")])
+			await expect(say({ card })).rejects.toThrow("it introduces @tester with the card of another agent");
+		// The post is signed with the card in it: the same post with another card is not what its author signed.
+		const signed = await signDraft(files, signerOf("worker-1", h.env), { text, introduces: "tester", card: good }, () =>
+			Promise.resolve(undefined),
+		);
+		const again = await r.files.signed("worker-2");
+		await expect(
+			files.writeFile("board/post", draftText({ ...signed, introduces: "worker-2", card: again })),
+		).rejects.toThrow("its signature does not check");
+		expect(r.board.entries).toEqual([]);
+		await say({ card: good });
+		expect(r.board.entries).toMatchObject([{ introduces: "tester" }]);
+	});
+
+	it("introduces one agent that is here, and not its author", async () => {
+		const h = host();
+		const r = await run(h, ["worker-1", "worker-2"]);
+		const me = r.member("worker-1");
+		const no = (introduces: string, why: string | RegExp) =>
+			expect(me.post({ to: ["worker-2"], text: "hi", introduces }), introduces).rejects.toThrow(why);
+		await no("tester", "Post not sent: Unknown member @tester");
+		await no("../user", "Post not sent: Unknown member @../user");
+		await no("worker-1", "a post introduces someone else, not its author");
+		await no("user", "Unknown member @user");
+		await no("worker-2 tester", "Introduces takes one agent's name");
+		const files = await r.dial("worker-1");
+		await expect(files.writeFile("board/post", "Card: {}\n\nhi")).rejects.toThrow("Card goes with Introduces");
+		// A post that is refused for its name is refused as soon as its headers are written.
+		await expect(files.writeFile("board/post", "Introduces: tester\n\nhi")).rejects.toThrow(
+			"invalid post: Unknown member @tester",
+		);
+		expect(r.board.entries).toEqual([]);
+	});
+
+	it("is checked by each board that it comes to, whoever hands it over", async () => {
+		const h = host();
+		const a = await run(h, ["worker-1", "worker-2"]);
+		const b = await run(h, ["tester"]);
+		const card = await a.files.signed("worker-2");
+		const user = signerOf("user", h.env);
+		const to = [publicKeyOf("tester", h.env)!];
+		/** worker-1's post as a letter, with these cards in it: it can sign what it likes. */
+		const letter = (...cards: string[]) => {
+			const now = Math.floor(Date.now() / 1000);
+			const t = postTemplate(
+				{ kind: "message", text: "hi", to: [], created_at: now },
+				() => "",
+				() => undefined,
+			);
+			const tags = cards.map((c) => ["card", c]);
+			return { event: signerOf("worker-1", h.env).sign({ ...t, tags }), to, replyTo: a.addr };
+		};
+		expect(parseLetter(letterText(letter(card))).introduces).toMatchObject({ agent: "worker-2" });
+		const no = (l: ReturnType<typeof letter>, why: string) =>
+			expect(handOver(b.addr, l, user), why).rejects.toThrow(why);
+		await no(letter(card.replace("brief of", "life of")), "the signed card does not check: its id is not the hash");
+		await no(letter(""), "the signed card does not check");
+		await no(letter(card, card), "a post introduces one agent");
+		// One that checks, of an agent that no one here knows.
+		const stranger = Signer.generate();
+		const unknown = signCard(stranger, cardContent(served("ghost", stranger), thisComputer(h.env)!));
+		await no(letter(unknown), "that run does not know the ghost that the post introduces");
+		expect(b.board.entries).toEqual([]);
+		expect([...b.outside.guests]).toEqual([]);
+		await handOver(b.addr, letter(card), user);
+		expect(b.board.entries).toMatchObject([{ from: "worker-1", introduces: "worker-2" }]);
 	});
 });

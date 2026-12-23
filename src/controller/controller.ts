@@ -21,7 +21,7 @@ import { cardText, memberCard, writesSpecs } from "../card.ts";
 import { type Contact, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
-import { cardContent, signCard, thisComputer } from "../introduction.ts";
+import { cardContent, signCard, thisComputer, withCard } from "../introduction.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
@@ -1669,10 +1669,15 @@ export class SwarmController implements SwarmSource {
 	};
 
 	/** The user's request through the files: a post signed with the user's key, if the run takes the user's posts. */
-	private userRequest(req: BoardRequest): BoardReply {
+	private async userRequest(req: BoardRequest): Promise<BoardReply> {
 		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
 		this.mayPost("user");
-		return { entry: this.board.postSync("user", req.draft) };
+		return { entry: this.board.postSync("user", await this.withCard(req.draft)) };
+	}
+
+	/** A post that is made in this process, the coordinator's or the user's, with the signed card of the agent it introduces. */
+	withCard<T extends Pick<BoardDraft, "introduces">>(draft: T): Promise<T> {
+		return withCard(draft, (id) => this.files.signed(id));
 	}
 
 	private onPost(e: BoardEntry): void {

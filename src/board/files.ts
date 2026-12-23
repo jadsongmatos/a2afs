@@ -48,7 +48,7 @@ import { dirname, join } from "node:path";
 import { type AgentCard, isAgentId } from "../a2a.ts";
 import { cardText, cardToNdb, ndbText } from "../card.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
-import { type Computer, cardContent, checkCard, signCard } from "../introduction.ts";
+import { type Computer, cardContent, checkCard, signCard, withCard } from "../introduction.ts";
 import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
 import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
@@ -216,6 +216,8 @@ function postRequest(text: string, agent?: MemberId): Extract<BoardRequest, { op
 	const to = agent && !d.to?.includes(agent) ? [agent, ...(d.to ?? [])] : d.to;
 	const draft: BoardDraft = { text: d.text, ...(to ? { to } : {}), ...(d.kind ? { kind: d.kind } : {}) };
 	if (d.ref) draft.ref = d.ref;
+	if (d.introduces) draft.introduces = d.introduces;
+	if (d.card) draft.card = d.card;
 	if (d.signed) draft.signed = d.signed;
 	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
 }
@@ -785,9 +787,9 @@ export async function readKeys(c: Client): Promise<Map<string, string>> {
 }
 
 /**
- * A draft signed as `signer` (identity.ts): the recipients it names by key, from `keyOf`, and the
- * post it refs by its event id, from board/<ref>. Its text is cleaned and trimmed first, since the
- * signature covers it as it is.
+ * A draft signed as `signer` (identity.ts): the recipients it names by key, from `keyOf`, the post it
+ * refs by its event id, from board/<ref>, and the card of the agent it introduces. Its text is cleaned
+ * and trimmed first, since the signature covers it as it is.
  */
 export async function signDraft(
 	c: Client,
@@ -812,7 +814,14 @@ export async function signDraft(
 		: undefined;
 	const e = signer.sign(
 		postTemplate(
-			{ kind: d.kind ?? "message", text, to, ...(d.ref ? { ref: d.ref } : {}), created_at: Math.floor(now / 1000) },
+			{
+				kind: d.kind ?? "message",
+				text,
+				to,
+				...(d.ref ? { ref: d.ref } : {}),
+				...(d.card ? { card: d.card } : {}),
+				created_at: Math.floor(now / 1000),
+			},
 			(id) => keys.get(id),
 			() => refId,
 		),
@@ -883,8 +892,9 @@ export class BoardFiles {
 	 * which waits for the member's turn under minPostGapS rather than refusing. The member's process
 	 * signs the draft with its key: the member's model never sees a signature.
 	 */
-	async post(draft: Draft): Promise<{ entry: BoardEntry; note?: string }> {
+	async post(post: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
+		const draft = await withCard(post, (id) => this.signedCard(c, id));
 		const signed = this.signer ? await signDraft(c, this.signer, draft, (id) => this.keyOf(c, id)) : draft;
 		const n = (await c.readText("new")).trim();
 		await c.writeFile(`draft/${n}/text`, draftText(signed));
@@ -894,6 +904,15 @@ export class BoardFiles {
 		const [entry] = await this.posts(c, headers.get("seq"));
 		if (!entry) throw new Error("the board did not say which post it made");
 		return body ? { entry, note: body } : { entry };
+	}
+
+	/** The signed card of an agent that a post introduces; "" when there is no such agent here, which the board then says. */
+	private async signedCard(c: Client, id: string): Promise<string> {
+		if (!isAgentId(id)) return "";
+		return c.readText(`agents/${id}/signed`).catch((err: Error) => {
+			if (/file does not exist$/.test(err.message)) return "";
+			throw err;
+		});
 	}
 
 	/** Who `name` is in the run: its contacts/<name> file, or undefined when the run has no one by that name. */

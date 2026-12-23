@@ -165,9 +165,16 @@ export function verifyEvent(e: NostrEvent): string | undefined {
 	return "its signature is not its pubkey's";
 }
 
-/** A post's tags: a p tag for each recipient named in To, member or user, by key, and an e tag for the post it refs. */
-export function postTags(recipients: readonly string[], ref?: string): string[][] {
-	return [...recipients.map((p) => ["p", p]), ...(ref ? [["e", ref, "", "reply"]] : [])];
+/**
+ * A post's tags: a p tag for each recipient named in To, member or user, by key, an e tag for the post it
+ * refs, and a card tag with the signed card (introduction.ts) of the agent it introduces.
+ */
+export function postTags(recipients: readonly string[], ref?: string, card?: string): string[][] {
+	return [
+		...recipients.map((p) => ["p", p]),
+		...(ref ? [["e", ref, "", "reply"]] : []),
+		...(card ? [["card", card]] : []),
+	];
 }
 
 /**
@@ -176,7 +183,7 @@ export function postTags(recipients: readonly string[], ref?: string): string[][
  * the event id of the post it refs, if that post is signed.
  */
 export function postTemplate(
-	post: { kind: PostKind; text: string; to: readonly string[]; ref?: number; created_at: number },
+	post: { kind: PostKind; text: string; to: readonly string[]; ref?: number; card?: string; created_at: number },
 	keyOf: (id: string) => string | undefined,
 	idOf: (seq: number) => string | undefined,
 ): EventTemplate {
@@ -189,7 +196,7 @@ export function postTemplate(
 	return {
 		kind: POST_KINDS[post.kind],
 		created_at: post.created_at,
-		tags: postTags(keys, post.ref ? idOf(post.ref) : undefined),
+		tags: postTags(keys, post.ref ? idOf(post.ref) : undefined, post.card),
 		content: post.text,
 	};
 }

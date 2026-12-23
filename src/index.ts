@@ -37,7 +37,7 @@ import {
 	soulSection,
 	usersFiles,
 } from "./home.ts";
-import { formatEntry, formatPage, postedText, REMEMBER, WHOIS } from "./member.ts";
+import { formatEntry, formatPage, INTRODUCES, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { foldersOf } from "./mount.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
 import { inside, shellPath, toolPath } from "./paths.ts";
@@ -176,7 +176,10 @@ export interface LiveSwarm extends SwarmSource {
 		text: string;
 		kind?: "message" | "result" | "reject" | "brief";
 		ref?: number;
+		introduces?: string;
 	}): BoardEntry;
+	/** A post with the signed card of the agent that it introduces, if it does, which that agent's own run gives. */
+	withCard?<T extends { introduces?: string }>(draft: T): Promise<T>;
 	/**
 	 * After a coordinator post, or an attempt the board refused (`failed`): a note for the coordinator
 	 * and whether its turn ends (it has posted many times this turn with no reply, has no posts left,
@@ -1014,6 +1017,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					}),
 				),
 				ref: Type.Optional(Type.Number({ description: "Post number this replies to, or refuses" })),
+				introduces: Type.Optional(Type.String({ description: INTRODUCES })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, params) {
@@ -1021,7 +1025,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				let said: string;
 				let failed: string | undefined;
 				try {
-					said = postedText(swarm.post(params));
+					const draft = params.introduces && swarm.withCard ? await swarm.withCard(params) : params;
+					said = postedText(swarm.post(draft));
 				} catch (err) {
 					failed = (err as Error).message;
 					said = failed;
