@@ -20,13 +20,18 @@
 // are the whole signed event, so anyone can check a post from its file alone. A member signs what it
 // writes with Pubkey, Created and Sig; the board rebuilds the tags from To and Ref.
 import type { Message } from "./a2a.ts";
+import { parseDue, type Work } from "./board/work.ts";
 import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
 
-/** What a member posts: the post's own fields, and what its last command ran on (a verifier's sign-off). */
-export interface Draft {
+/**
+ * What a member posts: the post's own fields, and what its last command ran on (a verifier's sign-off).
+ * Who `had` the work of a brief before is for its signature alone, and is not written: the board works
+ * it out again from the brief's Ref.
+ */
+export interface Draft extends Work {
 	text: string;
 	to?: MemberId[];
-	kind?: "message" | "result" | "reject";
+	kind?: "message" | "result" | "reject" | "brief";
 	ref?: number;
 	/** The commit the member's checkout was at when its last bash command ended. */
 	tested?: string;
@@ -50,6 +55,8 @@ const ENTRY_HEADERS = [
 	"to",
 	"kind",
 	"ref",
+	"whole",
+	"due",
 	"wake",
 	"id",
 	"pubkey",
@@ -57,7 +64,7 @@ const ENTRY_HEADERS = [
 	"tags",
 	"sig",
 ] as const;
-const DRAFT_HEADERS = ["to", "kind", "ref", "tested", "ran", "pubkey", "created", "sig"] as const;
+const DRAFT_HEADERS = ["to", "kind", "ref", "whole", "due", "tested", "ran", "pubkey", "created", "sig"] as const;
 const KINDS: PostKind[] = ["brief", "result", "message", "reject", "system", "alert"];
 
 /** `line` as one of the headers `known` (any case), or undefined when it is not one. */
@@ -99,6 +106,19 @@ function positive(name: string, v: string): number {
 	return n;
 }
 
+/** What a brief says of its work, as headers. */
+const workHeaders = (w: Work): string[] => [
+	...(w.whole ? ["Whole: yes"] : []),
+	...(w.due === undefined ? [] : [`Due: ${new Date(w.due).toISOString()}`]),
+];
+
+/** The same, from its headers. */
+function parseWork(h: Map<string, string>): { whole?: true; due?: number } {
+	const [whole, due] = [h.get("whole")?.trim(), h.get("due")];
+	if (whole && whole !== "yes") throw new Error(`Whole must be yes, or left out, not ${JSON.stringify(whole)}`);
+	return { ...(whole ? { whole: true } : {}), ...(due?.trim() ? { due: parseDue(due) } : {}) };
+}
+
 /**
  * A post as it is served: its headers, a blank line and its text. `event: false` leaves out its
  * Nostr event's headers: the board checked the event before it took the post, so a reader who only
@@ -112,6 +132,7 @@ export function entryText(e: BoardEntry, opts: { event?: boolean } = {}): string
 		...(e.to.length ? [`To: ${e.to.join(" ")}`] : []),
 		`Kind: ${e.kind}`,
 		...(e.ref ? [`Ref: ${e.ref}`] : []),
+		...workHeaders(e),
 		...(e.wake ? [`Wake: ${e.wake.join(" ")}`] : []),
 		...(e.nostr && opts.event !== false
 			? [
@@ -175,6 +196,7 @@ export function parseEntry(text: string): BoardEntry {
 		kind,
 		text: body,
 		...(ref ? { ref: positive("Ref", ref) } : {}),
+		...parseWork(h),
 		...(wake !== undefined ? { wake: ids(wake) } : {}),
 		...(nostr ? { nostr } : {}),
 	};
@@ -186,6 +208,7 @@ export function draftText(d: Draft): string {
 		...(d.to?.length ? [`To: ${d.to.join(" ")}`] : []),
 		...(d.kind ? [`Kind: ${d.kind}`] : []),
 		...(d.ref ? [`Ref: ${d.ref}`] : []),
+		...workHeaders(d),
 		...(d.tested ? [`Tested: ${d.tested}`] : []),
 		...(d.ran ? [`Ran: ${JSON.stringify(d.ran)}`] : []),
 		...(d.signed ? [`Pubkey: ${d.signed.pubkey}`, `Created: ${d.signed.created_at}`, `Sig: ${d.signed.sig}`] : []),
@@ -212,12 +235,13 @@ export function parseDraft(text: string): Draft {
 	if (to.length) d.to = to;
 	const kind = h.get("kind");
 	if (kind !== undefined) {
-		if (kind !== "message" && kind !== "result" && kind !== "reject")
-			throw new Error(`Kind must be message, result or reject, not ${kind}`);
+		if (kind !== "message" && kind !== "result" && kind !== "reject" && kind !== "brief")
+			throw new Error(`Kind must be message, result, reject or brief, not ${kind}`);
 		d.kind = kind;
 	}
 	const ref = h.get("ref");
 	if (ref) d.ref = positive("Ref", ref);
+	Object.assign(d, parseWork(h));
 	const tested = h.get("tested");
 	if (tested) d.tested = tested;
 	const ran = h.get("ran");

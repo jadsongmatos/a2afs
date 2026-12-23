@@ -116,6 +116,10 @@ export interface BoardEntry {
 	text: string;
 	/** Post this one answers or refers to. */
 	ref?: number;
+	/** Of a brief: it hands the whole of its author's task on, the one its `ref` leads to (board/work.ts). */
+	whole?: true;
+	/** Of a brief: by when it is needed, in ms. */
+	due?: number;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**
