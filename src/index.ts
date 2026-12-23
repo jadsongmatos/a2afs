@@ -52,6 +52,7 @@ import {
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { otherComputers } from "./remote/session.ts";
+import { allRuns } from "./runs/session.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
 import { type AgentAsk, type Decision, SUGGEST, SUGGEST_PARAMETERS, suggestedText } from "./suggestion.ts";
 import {
@@ -86,6 +87,7 @@ const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep"
 export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
 	{ name: "status", description: "Show members, tokens and cost" },
+	{ name: "runs", description: "Read every run on this host, the agents of other computers and the finished runs" },
 	{ name: "agents", description: "List the agents this host knows: /swarm agents [<attr>=<value>]" },
 	{ name: "hosts", description: "Show this computer's key, and the other computers whose agents it may use" },
 	{ name: "mount", description: "Mount the swarm's files, to read and post from a shell: /swarm mount [~/swarm]" },
@@ -586,6 +588,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			trayTui = undefined;
 			uiCtx = undefined;
 			silence.settled(false);
+			await runs.close();
 			if (running()) await live?.stop();
 			await computers.stop();
 		});
@@ -805,6 +808,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			});
 		// The agents of the other computers that the user accepts (remote/).
 		const computers = otherComputers(pi, onUserPost);
+		// Every run that the user can read, this Pi's own among them (runs/).
+		const runs = allRuns(pi, kitFor);
 		const onAlert = (stall: StallReport, entry: BoardEntry) => {
 			onUserPost(entry);
 			if (policy.stallTriage === "auto-open" && uiCtx?.hasUI) void openTriage(uiCtx);
@@ -813,8 +818,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		/** Ask the user about a new agent for the run. An agent's suggestion opens this by itself. */
 		const onSuggestion = async (ask: AgentAsk, signal: AbortSignal): Promise<Decision | undefined> => {
-			// The board covers the screen: a question behind it would take its keys unseen.
-			while (board) await board;
+			// The board and the runs cover the screen: a question behind them would take its keys unseen.
+			while (board || runs.open) await (board ?? runs.open);
 			const ui = uiCtx?.ui;
 			if (!ui || signal.aborted) return undefined;
 			// Nor does it take the keys of what the user is typing.
@@ -1591,7 +1596,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · agents · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · runs · agents · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1615,7 +1620,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					case "":
 						if (active()) return showStatus(ctx);
 						ctx.ui.notify(
-							"Usage: /swarm <goal> · board · status · agents · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
+							"Usage: /swarm <goal> · board · status · runs · agents · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
 							"info",
 						);
 						return;
@@ -1627,6 +1632,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return listAgents(rest, ctx);
 					case "hosts":
 						return rest ? plan(args.trim(), ctx) : computers.show(ctx);
+					case "runs":
+						return rest ? plan(args.trim(), ctx) : runs.show(ctx);
 					case "mount": {
 						// The folder as typed: its spaces are its own. Several words that are no path are a goal.
 						const where = args.trim().slice(sub.length).trim();
