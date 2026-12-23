@@ -61,10 +61,28 @@ SWARM.md is the run's script. Who each agent is lives apart from it, in a folder
 
 - Each agent's own process loads both when it starts and adds them to its system prompt, each as a section of its own, next to the project's instructions. A SOUL.md of your own replaces the role's default whole, so it should say the duty too. memory.md goes in whole up to 16 KiB, and past that its newest notes; a note is at most 1000 characters. A note kept during a run is in the prompt from the next run on.
 - The project's instructions are its AGENTS.md files, the same for every agent. Members read only AGENTS.md, never a CLAUDE.md.
-- The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt, and its `remember` tool is active, while a swarm runs.
-- Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. While a swarm runs, the coordinator is held to the same for the members' folders and sessions. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script that bash runs is not checked.
+- The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt while a swarm runs, after those of the folder's [default agent](#the-default-agent-of-a-folder), which your session's agent is at any time.
+- Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. Your session's own agent is held to the same, with a swarm or without one. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script that bash runs is not checked.
 - An id with no folder yet is a new agent. The plan's Start choice names the new agents it makes, and their folders, each with an empty memory.md and a new key, are made only when you choose Start. An agent that joins a run later is made only when you [say yes to it](#new-agents-while-a-run-goes). You and the system have a folder with a key too, `agents/user/` and `agents/system/`, and so does the monitor, `agents/monitor/`, which has no SOUL.md or memory.md: it is not an agent.
 - What is written to an agent while it is in no run waits in its [mailbox](files.md#mailboxes), `~/.pi/agent/mail/<id>/`. That is not in the agent's own folder, since others put messages in it, and only the agent reads it.
+
+### The default agent of a folder
+
+What you type in Pi without naming an agent goes to your session's own agent. That is the default agent of the folder Pi is open in, and its files are in that folder. When you open Pi in a folder, swarmfs copies the default agent's template there, and says which files those were:
+
+| File                           | Holds                                                                                                               |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `AGENTS.md`                    | What every agent that works in the folder should know. It has headings only: fill them in                           |
+| `.pi/agents/default/SOUL.md`   | Who the default agent is, and what its duty is                                                                      |
+| `.pi/agents/default/memory.md` | Its notes, empty at first. Its `remember` tool adds to them, and every later session in the folder starts with them |
+
+- This happens each time you open Pi, and copies only what is missing. A file that is there is never changed.
+- A folder that has instructions already gets no `AGENTS.md`: one of its own, a `CLAUDE.md`, or in a repository, those of a folder above. Pi reads one such file of each folder, so a new one could hide yours.
+- Your home folder and those above it get nothing, since an `AGENTS.md` there would hold for every project below. Neither does a folder of Pi's own, nor one that you told Pi not to trust. `pi -p` copies nothing either, but uses what is there.
+- **A template of your own:** put any of `AGENTS.md`, `SOUL.md` and `memory.md` in `~/.pi/agent/template/`. That folder is then copied in place of swarmfs's: what it lacks is not copied, so an empty one turns this off.
+- The agent's own files are not in git: `.pi/agents/default/.gitignore` keeps them out. Delete that file if you want to commit them. `AGENTS.md` is yours to commit, and members read it either way.
+- Only the default agent reads its SOUL.md and memory.md. It may change its SOUL.md when you tell it how you want it to be. Without a memory.md it has no `remember` tool outside a run.
+- While a swarm runs, the same agent coordinates it: the coordinator's duty comes first then, and what it notes still goes in the folder's memory.md.
 
 ## Settings
 

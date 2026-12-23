@@ -25,20 +25,10 @@ import type { Acceptance, ComputerAsk } from "./controller/introductions.ts";
 import { shortError } from "./controller/resume.ts";
 import { SilenceWatch } from "./controller/silence.ts";
 import type { Suggestions } from "./controller/suggestions.ts";
+import { folderAgent } from "./default-agent.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { othersRefusal, parseBash } from "./guard.ts";
-import {
-	hasHome,
-	loadMemory,
-	loadSoul,
-	type Memory,
-	memorySection,
-	othersFiles,
-	remember,
-	type Soul,
-	soulSection,
-	usersFiles,
-} from "./home.ts";
+import { hasHome, loadMemory, loadSoul, type Memory, othersFiles, type Soul } from "./home.ts";
 import { waiting } from "./mail/maildir.ts";
 import { userMail } from "./mail/session.ts";
 import { addressees, reachable, type Sent, sendTyped } from "./mail/typed.ts";
@@ -399,6 +389,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		 * a swarm starts: in the system prompt of this session while the swarm runs, and no longer after.
 		 */
 		let coordinatorSelf: { soul?: Soul; memory?: Memory } | undefined;
+		/** The agent of this session at any time: the default agent of the folder that Pi is open in. */
+		const folder = folderAgent(pi);
 		const startedCards = new Set<string>();
 		let trayHidden = false;
 		let trayTui: TUI | undefined;
@@ -523,15 +515,15 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 			if (turnEnd) return { block: true, reason: `${TURN_OVER} ${turnEnd}`, terminate: true };
 			const command = event.toolName === "bash" ? (event.input as { command?: unknown }).command : undefined;
-			// While a swarm runs, the coordinator does not read the members' own files (home.ts). At any
-			// time, which other computers are accepted is the user's to say, and no agent's.
+			// This session's agent reads no other agent's own files (home.ts), with a swarm or without one.
+			// And which other computers are accepted is the user's to say, and no agent's.
 			const swarm = running();
-			const others = swarm
-				? othersFiles("coordinator", {
-						sessions: { root: join(ctx.cwd, swarm.snapshot().plan.boardPath, "sessions") },
-						...(swarm.userSocket ? { userSocket: swarm.userSocket } : {}),
-					})
-				: usersFiles();
+			const ownFolder = folder.home();
+			const others = othersFiles("coordinator", {
+				...(ownFolder ? { defaultHome: ownFolder } : {}),
+				...(swarm ? { sessions: { root: join(ctx.cwd, swarm.snapshot().plan.boardPath, "sessions") } } : {}),
+				...(swarm?.userSocket ? { userSocket: swarm.userSocket } : {}),
+			});
 			const path = (event.input as { path?: unknown }).path;
 			const why =
 				typeof command === "string"
@@ -601,6 +593,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		pi.on("session_start", (_event, ctx) => {
 			uiCtx = ctx;
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
+			folder.start(ctx);
 			void computers.start(ctx);
 			mail.start(ctx);
 			if (ctx.hasUI) completeNames(ctx);
@@ -1150,14 +1143,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 
 		pi.on("before_agent_start", (event) => {
-			if (!running() || !coordinatorSelf) return;
-			const { soul, memory } = coordinatorSelf;
 			const options = event.systemPromptOptions;
-			options.sections = {
-				...options.sections,
-				...(soul ? { soul: soulSection(soul) } : {}),
-				...(memory ? { memory: memorySection(memory) } : {}),
-			};
+			options.sections = { ...options.sections, ...folder.sections(running() ? coordinatorSelf : undefined) };
 		});
 
 		pi.registerTool({
@@ -1168,8 +1155,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			defaultActive: false,
 			parameters: Type.Object({ note: Type.String({ description: REMEMBER.note }) }),
 			async execute(_id, params) {
-				const line = remember("coordinator", params.note);
-				return { content: [{ type: "text", text: `Kept in your memory.md: ${line}` }], details: {} };
+				return {
+					content: [{ type: "text", text: `Kept in your memory.md: ${folder.remember(params.note)}` }],
+					details: {},
+				};
 			},
 		});
 

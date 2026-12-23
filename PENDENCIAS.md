@@ -312,7 +312,7 @@ Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/a
 - **Só o próprio agente** lê e muda a sua pasta.
   - As ferramentas de arquivo e os comandos de bash que citam a pasta de outro agente são recusados.
   - Também são recusadas as sessões dos colegas, porque o Pi guarda nelas o prompt de sistema, com o SOUL.md e o memory.md. Para os membros, também as sessões do Pi, onde está a do coordenador.
-  - O coordenador segue a mesma regra enquanto uma execução roda.
+  - O agente da sua sessão segue a mesma regra, com ou sem uma execução rodando.
 - **Agente novo só com a sua confirmação**: um id sem pasta é um agente novo. O coordenador pode sugerir agentes novos no plano, e a opção Start diz quais o plano cria. As pastas só são feitas depois que você escolhe Start.
 - **Agente novo no meio de uma execução**, feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal: qualquer agente, também o coordenador, pode sugerir um com a ferramenta `suggest_agent`. O Pi pergunta a você na hora, com o motivo e o pedido inteiro, e nada dele existe antes do seu sim. Se você diz não, quem sugeriu fica sabendo. Você também pode criar um com `/swarm add-agent`. Ver [docs/swarm-md.md](docs/swarm-md.md#new-agents-while-a-run-goes).
 
@@ -322,7 +322,7 @@ Escolhas pequenas de implementação, que dá para mudar:
 - O memory.md entra inteiro no prompt até 16 KiB; passando disso, entram as notas mais novas. Cada nota tem no máximo 1000 caracteres.
 - O memory.md é lido uma vez, quando o processo do agente começa. Uma nota guardada durante a execução aparece a partir da execução seguinte.
 - O agente pode escrever na própria pasta, também pelo bash, então pode mudar o próprio SOUL.md.
-- O SOUL.md e o memory.md do coordenador entram no prompt da sua sessão só enquanto uma execução roda, e o `remember` dele só fica ativo nesse tempo.
+- O SOUL.md e o memory.md do coordenador entram no prompt da sua sessão só enquanto uma execução roda, depois dos do [agente padrão](#o-agente-padrão-e-o-template).
 - O monitor não é um agente e não tem pasta.
 - Os agentes de uma execução podem sugerir 3 agentes novos, um de cada vez (`suggestAgents`; com 0, nenhum). `/swarm suggestions off` para isso na hora.
 - A pergunta começa em "Decide later", para uma tecla solta não criar um agente. Ela não abre por cima do quadro nem enquanto você digita.
@@ -569,7 +569,7 @@ O usuário decidiu, em 23 de dezembro de 2026:
 - **A 11, no lugar da 3:** permitir uma execução sem o coordenador. Passa a valer no lugar do "centralizado em coordenador" de 18 de dezembro.
 - **Quando o Pi fecha, nada mais continua rodando.** Então a 11 não tem um processo separado: o quadro e os agentes continuam dentro do Pi do usuário, e não é preciso guardar em disco o estado dos membros, que era a parte da 3. Ver [Fechar o Pi](#fechar-o-pi).
 - **O que se digita no Pi sem `@` de um agente vai para o geral, e o geral vai só para o agente padrão**, não para todos.
-- **O template de agente padrão vai para a pasta em que o Pi abre.** Toda vez que o Pi abre numa pasta, o swarmfs copia o template para lá.
+- **O template de agente padrão vai para a pasta em que o Pi abre.** Toda vez que o Pi abre numa pasta, o swarmfs copia o template para lá. Ver [o agente padrão](#o-agente-padrão-e-o-template).
 - **A 8: fazer a caixa postal.** Ela continua existindo depois que a execução acaba, e é um Maildir, um arquivo por mensagem, em vez de um mbox.
 - **Sem PR da `pi-swarm` para a `main`.** O trabalho fica na `pi-swarm`.
 
@@ -598,6 +598,28 @@ Escolhas que fiz (dá para mudar):
 - Vale para os agentes deste computador. A entrega a outro que está fora do ar é o item 9.
 
 Testes: `test/mail.test.ts`, com 12 testes, e um com o Pi de verdade no `test/controller.test.ts`. O `mailbox.Maildir` do Python abriu uma caixa escrita pelo swarmfs.
+
+### O agente padrão e o template
+
+Feito em 23 de dezembro de 2026 (`src/default-agent.ts`, `src/template/`). Pedido: "Toda vez que aberto em diretório, ele deve copiar o template de agente padrão para lá." Referência: [docs/swarm-md.md](docs/swarm-md.md#the-default-agent-of-a-folder).
+
+- **O agente padrão é o da sessão do Pi:** quem responde ao que o usuário digita sem `@`. Os outros agentes são do host, e ele é da pasta. O que ele anota num projeto fica naquele projeto.
+- **O template são três arquivos:** `AGENTS.md`, com títulos para preencher, e o `SOUL.md` e o `memory.md` do agente padrão, em `.pi/agents/default/`.
+- **Toda vez que o Pi abre numa pasta,** o swarmfs copia o que falta, e diz o que copiou. Um arquivo que já existe nunca muda.
+
+Escolhas que dá para mudar:
+
+- O usuário não disse quais arquivos o template tem. Escolhi esses três porque são os que ele definiu para um agente que trabalha num projeto.
+- Uma pasta que já tem instruções não ganha um `AGENTS.md`. O Pi lê um arquivo só de cada pasta, e um novo esconderia um `CLAUDE.md`. Num repositório, valem também as instruções das pastas de cima.
+- Nada é copiado para a pasta pessoal nem para as acima dela, porque um `AGENTS.md` ali valeria para todos os projetos. Também não numa pasta em que o usuário disse ao Pi para não confiar, nem por `pi -p`.
+- O SOUL.md e o memory.md ficam fora do git, por um `.gitignore` que o usuário pode apagar.
+- Uma pasta `~/.pi/agent/template/` do usuário é usada no lugar do template do swarmfs. Vazia, ela desliga a cópia.
+- Durante uma execução, o agente padrão também coordena, e as notas dele continuam indo para o memory.md da pasta. As notas antigas do coordenador, no host, ainda são lidas.
+- `default` passou a ser um nome reservado: nenhum membro pode se chamar assim.
+
+Limite: um repositório clonado pode trazer o seu próprio `.pi/agents/default/SOUL.md`, que entra no prompt como um `AGENTS.md` entraria. Um link para fora da pasta não é seguido.
+
+Testes: `test/default-agent.test.ts` e `test/extension.test.ts`, além de um Pi de verdade com o modelo falso.
 
 ### O que se digita no Pi
 

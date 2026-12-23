@@ -179,8 +179,8 @@ export const hostCards = (name: string): string[] => registryCards(Registry.forA
 /** The remember tool's description, for members and the coordinator. */
 export const REMEMBER = {
 	description:
-		"Keep a note in your memory.md, for your later runs: each run starts with your notes. Keep only what will help you later, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. Not this run's progress: post that on the board.",
-	snippet: "Keep a note in your memory.md for your later runs",
+		"Keep a note in your memory.md, for later: each run or session of yours starts with your notes. Keep only what will help you then, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. Not how far the work is now: in a run, that goes on the board.",
+	snippet: "Keep a note in your memory.md for later",
 	note: "One note, in a sentence or two",
 } as const;
 

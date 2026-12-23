@@ -1,5 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -9,7 +18,7 @@ import {
 	type SlashCommand,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
 import type { ComputerAsk } from "../src/controller/introductions.ts";
 import { Suggestions } from "../src/controller/suggestions.ts";
@@ -31,8 +40,11 @@ import { newHost, startRun, until } from "./helpers/run.ts";
 // Pi's agent folder is one of the tests' own: a session here follows the hosts file in it (remote/).
 const agentFolder = mkdtempSync(join(tmpdir(), "swarm-agent-"));
 const savedFolder = process.env.PI_CODING_AGENT_DIR;
+// An empty template of the user's own: a session copies nothing to its folder, but in the tests about that.
+const template = join(agentFolder, "template");
 beforeAll(() => {
 	process.env.PI_CODING_AGENT_DIR = agentFolder;
+	mkdirSync(template);
 });
 afterAll(() => {
 	if (savedFolder === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -310,6 +322,7 @@ function fakePi(policy?: Partial<SwarmPolicy>) {
 		mode: "tui",
 		cwd,
 		sessionManager: { getEntries: () => session, getSessionId: () => "a-session" },
+		isProjectTrusted: () => true,
 		model: {
 			id: "Qwen/Qwen3.8-27B:wafer",
 			provider: "huggingface",
@@ -1902,6 +1915,89 @@ describe("what the user types, and the user's mail", () => {
 		expect(f.notes).toEqual(["No messages. What agents write to @user is kept here."]);
 		await f.commands.get("swarm")!.handler("mail merge for the newsletter", f.ctx);
 		expect(f.userMessages.at(-1)).toContain("mail merge for the newsletter");
+	});
+});
+
+describe("the default agent of the folder that Pi is open in", () => {
+	// These sessions have the template that comes with swarmfs: the user has none of their own.
+	beforeEach(() => rmSync(template, { recursive: true, force: true }));
+	afterEach(() => {
+		mkdirSync(template, { recursive: true });
+		rmSync(join(agentFolder, "agents"), { recursive: true, force: true });
+	});
+	const OWN = [".pi/agents/default/SOUL.md", ".pi/agents/default/memory.md"];
+	const prompt = (f: ReturnType<typeof fakePi>) => {
+		const event = { systemPromptOptions: { sections: { another: "extension's" } as Record<string, string> } };
+		f.handlers.get("before_agent_start")!(event, f.ctx);
+		const { another, ...own } = event.systemPromptOptions.sections;
+		expect(another).toBe("extension's");
+		return own;
+	};
+	const call = (f: ReturnType<typeof fakePi>, toolName: string, input: unknown) =>
+		(f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as { reason: string } | undefined)?.reason;
+
+	it("gets its files there, once, and has them in every session's prompt", async () => {
+		const f = fakePi();
+		expect(f.notes).toEqual([`Copied the default agent's template to this folder: AGENTS.md, ${OWN.join(", ")}`]);
+		expect(f.active()).toContain("remember");
+		expect(prompt(f).soul).toContain(join(f.ctx.cwd, OWN[0]!));
+		expect(prompt(f).memory).toMatch(/No notes yet\.$/);
+		const { content } = await f.tool("remember", { note: "The tests need Docker" });
+		expect(content[0]!.text).toMatch(/^Kept in your memory\.md: - \d{4}-\d\d-\d\d: The tests need Docker$/);
+		// The prompt stays as it was, and the next session in the folder starts with the note.
+		expect(prompt(f).memory).toMatch(/No notes yet\.$/);
+		f.handlers.get("session_start")!({ reason: "new" }, f.ctx);
+		expect(prompt(f).memory).toMatch(/: The tests need Docker$/);
+		expect(f.notes).toHaveLength(1);
+	});
+
+	it("coordinates a swarm as well, and keeps its notes in the folder then, too", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		const { soul, memory } = prompt(f);
+		expect(soul).toMatch(/You are the default agent .*its @coordinator as well\..*You coordinate the team/s);
+		expect(memory).not.toContain(join(agentFolder, "agents"));
+		await f.tool("remember", { note: "Ask before a merge" });
+		expect(readFileSync(join(f.ctx.cwd, OWN[1]!), "utf8")).toContain("Ask before a merge");
+		await f.tool("swarm_finish", { summary: "Done" });
+		expect(prompt(f).soul).not.toContain("@coordinator");
+	});
+
+	it("is not made by `pi -p`, which finds one that is there, nor in a folder the user does not trust", () => {
+		const f = fakePi();
+		const open = (cwd: string, ctx: object) => f.handlers.get("session_start")!({}, { ...f.ctx, cwd, ...ctx });
+		const print = { hasUI: false, mode: "print" };
+		const fresh = mkdtempSync(join(tmpdir(), "swarm-project-"));
+		for (const ctx of [print, { isProjectTrusted: () => false }]) {
+			open(fresh, ctx);
+			expect(readdirSync(fresh)).toEqual([]);
+			expect(prompt(f)).toEqual({});
+		}
+		open(f.ctx.cwd, print);
+		expect(prompt(f).soul).toContain("You are the default agent of this folder");
+		open(f.ctx.cwd, { isProjectTrusted: () => false });
+		expect(prompt(f)).toEqual({});
+	});
+
+	it("reads its own files, and no other agent's, also when no swarm runs", () => {
+		const f = fakePi();
+		makeHome("ana", { PI_CODING_AGENT_DIR: agentFolder });
+		const ana = join(agentFolder, "agents", "ana", "memory.md");
+		expect(call(f, "read", { path: ana })).toContain("@ana's own: only @ana reads or changes");
+		expect(call(f, "bash", { command: `cat ${ana}` })).toContain("@ana's own");
+		expect(call(f, "read", { path: OWN[1]! })).toBeUndefined();
+		expect(call(f, "edit", { path: OWN[0]! })).toBeUndefined();
+	});
+
+	it("says why when it cannot have its files", () => {
+		const f = fakePi();
+		const cwd = mkdtempSync(join(tmpdir(), "swarm-project-"));
+		mkdirSync(join(cwd, ".pi", "agents", "default", "memory.md"), { recursive: true });
+		f.handlers.get("session_start")!({}, { ...f.ctx, cwd });
+		expect(f.notes.at(-1)).toMatch(
+			/^This folder's default agent has no SOUL\.md and memory\.md in this session: EISDIR/,
+		);
+		expect(prompt(f)).toEqual({});
 	});
 });
 

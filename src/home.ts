@@ -5,6 +5,9 @@
 //	memory.md  notes the agent kept in earlier runs, one per line, added with the remember tool.
 //	key        its secret key, and pubkey its public key (identity.ts): every post it makes is signed.
 //
+// The default agent, which answers the user in their own Pi session, has its files in the folder where
+// Pi was opened instead (default-agent.ts).
+//
 // Only the agent reads and changes them, and no tool reads its key, the agent's own included. Its
 // own process loads them when it starts; the controller only makes the folder and the key, once the
 // user has started a plan that names the agent, or said yes to it for a run that is going; and the
@@ -23,6 +26,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isAgentId } from "./a2a.ts";
 import { foldersOf } from "./mount.ts";
 import { inside, landsAt } from "./paths.ts";
 import { agentDir } from "./registry.ts";
@@ -51,6 +55,11 @@ export function homeOf(id: MemberId, env: NodeJS.ProcessEnv = process.env): stri
 		throw new Error(`Not an agent id: ${JSON.stringify(id)}`);
 	return join(agentsDir(env), id);
 }
+
+/** The own folder of the default agent of the folder `dir` (default-agent.ts). */
+export const defaultHome = (dir: string): string => join(dir, ".pi", "agents", "default");
+/** That folder, of whichever folder's default agent, or a path in it. */
+const DEFAULT_HOME = /\/\.pi\/agents\/default(\/|$)/;
 
 /** The folder that holds every mailbox: the agents', and the user's (mail/maildir.ts). */
 export const mailDir = (env: NodeJS.ProcessEnv = process.env): string => join(agentDir(env), "mail");
@@ -121,8 +130,11 @@ export interface Memory {
 }
 
 /** The agent's memory.md, its newest notes first cut to MEMORY_MAX; undefined without a folder. */
-export function loadMemory(id: MemberId, env: NodeJS.ProcessEnv = process.env): Memory | undefined {
-	const home = homeOf(id, env);
+export const loadMemory = (id: MemberId, env: NodeJS.ProcessEnv = process.env): Memory | undefined =>
+	memoryIn(homeOf(id, env));
+
+/** The memory.md in an agent's own folder `home`, as loadMemory gives it. */
+export function memoryIn(home: string): Memory | undefined {
 	if (!existsSync(home)) return undefined;
 	const path = join(home, MEMORY_FILE);
 	const all = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
@@ -142,14 +154,17 @@ export function loadMemory(id: MemberId, env: NodeJS.ProcessEnv = process.env): 
  * Add a note to the agent's memory.md, as `- <date>: <note>` on one line. Throws when the agent has
  * no folder, which is made only once the user starts a plan that names it.
  */
-export function remember(id: MemberId, note: string, env: NodeJS.ProcessEnv = process.env, now = new Date()): string {
+export const remember = (id: MemberId, note: string, env: NodeJS.ProcessEnv = process.env, now = new Date()): string =>
+	rememberIn(homeOf(id, env), note, now);
+
+/** Add a note to the memory.md in an agent's own folder `home`, as remember does. */
+export function rememberIn(home: string, note: string, now = new Date()): string {
 	const one = note.replace(/\s+/g, " ").trim();
 	if (!one) throw new Error("remember needs a note");
 	if (one.length > NOTE_MAX)
 		throw new Error(
 			`The note is ${one.length} characters; keep it to ${NOTE_MAX} at most, and say only what will help later.`,
 		);
-	const home = homeOf(id, env);
 	if (!existsSync(home)) throw new Error(`You have no folder at ${home} yet, so there is nowhere to keep the note.`);
 	const line = `- ${now.toISOString().slice(0, 10)}: ${one}`;
 	appendFileSync(join(home, MEMORY_FILE), `${line}\n`, { mode: 0o600 });
@@ -164,9 +179,9 @@ export function soulSection(soul: Soul): string {
 	return `${whose}. It says who you are and what your duty is, in any team and any project, and it is yours alone: no other agent reads it.\n\n${soul.text}`;
 }
 
-/** The memory as the system prompt's `memory` section. */
-export function memorySection(memory: Memory): string {
-	const head = `This is your memory.md, at ${memory.path}: notes you kept in earlier runs, oldest first. It is yours alone: no other agent reads it. To keep a note for later runs, use the remember tool.`;
+/** The memory as the system prompt's `memory` section. `from`: what the notes in it were kept in. */
+export function memorySection(memory: Memory, from = "runs"): string {
+	const head = `This is your memory.md, at ${memory.path}: notes you kept in earlier ${from}, oldest first. It is yours alone: no other agent reads it. To keep a note for later, use the remember tool.`;
 	if (!memory.text) return `${head}\n\nNo notes yet.`;
 	return `${head}${memory.cut ? " Older notes are left out here; read the file for them." : ""}\n\n${memory.text}`;
 }
@@ -185,6 +200,8 @@ export interface OthersOpts {
 	 * the folder it is mounted in (mount.ts), is the user's.
 	 */
 	userSocket?: string;
+	/** For the session's agent: its own folder as the default agent of the folder that Pi is open in (defaultHome). */
+	defaultHome?: string;
 }
 
 const real = (p: string) => landsAt(p) ?? p;
@@ -235,6 +252,7 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 	};
 	const pi = opts.piSessions ? real(join(agentDir(env), "sessions")) : undefined;
 	const userSocket = opts.userSocket && real(opts.userSocket);
+	const ownDefault = opts.defaultHome && real(opts.defaultHome);
 	const key = join(own, KEY_FILE);
 	const mail = real(mailDir(env));
 	// The coordinator is the agent of the user's own session, which is shown what is written to the user.
@@ -249,10 +267,18 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 		const p = real(abs);
 		if (mounted(p)) return usersFolder(abs);
 		if (inside(agents, p) && !inside(own, p)) {
-			const who = relative(agents, p).split(sep)[0];
-			return who
-				? `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md, and only its process uses its key.`
-				: `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${own}.`;
+			const who = relative(agents, p).split(sep)[0]!;
+			if (!who) return `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${own}.`;
+			// What no agent can be called is no agent's: other extensions keep files of theirs there.
+			if (isAgentId(who))
+				return `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md, and only its process uses its key.`;
+		}
+		if (!(ownDefault && inside(ownDefault, p))) {
+			if (DEFAULT_HOME.test(p))
+				return `${abs} is a default agent's own, the one that answers the user in Pi: only that agent reads or changes its SOUL.md and memory.md.`;
+			// Its folder would be read with the one it is in.
+			if (p.endsWith("/.pi/agents") && existsSync(join(p, "default")) && !(ownDefault && inside(p, ownDefault)))
+				return `${abs} holds a default agent's own folder, which only that agent reads. Name the file you need in it.`;
 		}
 		if (inside(mail, p) && !inside(box, p))
 			return `${abs} is not your mailbox, which is ${box}: only its owner reads it. To write to an agent, post to it.`;

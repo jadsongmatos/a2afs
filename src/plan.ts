@@ -62,10 +62,19 @@ export interface GitState {
 }
 
 /**
- * Names no member may have: the board's other authors, each with a key of its own (identity.ts); none,
- * who reads the run's files without one; and main, the last part of the team branch's name.
+ * Names no member may have: the board's other authors, each with a key of its own (identity.ts); default,
+ * the agent of the folder that Pi is open in (default-agent.ts); none, who reads the run's files without
+ * a key; and main, the last part of the team branch's name.
  */
-export const RESERVED: ReadonlySet<string> = new Set(["coordinator", "monitor", "user", "system", "none", "main"]);
+export const RESERVED: ReadonlySet<string> = new Set([
+	"coordinator",
+	"default",
+	"monitor",
+	"user",
+	"system",
+	"none",
+	"main",
+]);
 
 /**
  * A member's entry in a plan, from what is asked of it, for the members a run starts with and for one

@@ -28,7 +28,8 @@ import {
 	SwarmController,
 } from "../src/controller/controller.ts";
 import type { Acceptance, ComputerAsk } from "../src/controller/introductions.ts";
-import { mailboxOf, makeHome } from "../src/home.ts";
+import { copyTemplate } from "../src/default-agent.ts";
+import { defaultHome, mailboxOf, makeHome } from "../src/home.ts";
 import {
 	cleanText,
 	eventOf,
@@ -1590,6 +1591,10 @@ describe("SwarmController with real Pi children", () => {
 		writeFileSync(join(own, "SOUL.md"), "SOUL-MARK: you write parsers, and you test them first.\n");
 		writeFileSync(join(own, "memory.md"), "- 2026-12-01: MEMORY-MARK the tests run with make test\n");
 		const theirs = join(agents, "verifier", "memory.md");
+		// The folder has a default agent, whose template Pi copied when the user opened it there.
+		writeFileSync(join(cwd, "AGENTS.md"), "AGENTS-MARK: run the tests with make test\n");
+		copyTemplate(cwd, { HOME: home });
+		const itsSoul = join(defaultHome(cwd), "SOUL.md");
 		const from = stub.requests.length;
 		const mine = () => stub.requests.slice(from);
 		hook = (r) => {
@@ -1598,7 +1603,8 @@ describe("SwarmController with real Pi children", () => {
 			if (r.turn === 0 && r.step === 0)
 				return { tool: "remember", args: { note: "REMEMBER-MARK the parser is reader.py" } };
 			if (r.turn === 0 && r.step === 1) return { tool: "read", args: { path: theirs } };
-			return r.step === 2 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.turn === 0 && r.step === 2) return { tool: "bash", args: { command: `cat ${itsSoul}` } };
+			return r.step === 3 ? { tool: "read_board" } : { tool: "swarm_wait" };
 		};
 		const c = controller(cwd);
 		try {
@@ -1608,8 +1614,8 @@ describe("SwarmController with real Pi children", () => {
 				expect(existsSync(join(agents, id, "memory.md"))).toBe(true);
 			// The monitor posts too, so it has a key, and nothing else: no soul, no memory.
 			expect(readdirSync(join(agents, "monitor")).sort()).toEqual(["key", "pubkey"]);
-			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 2);
-			await until(() => read() !== undefined, 30_000, "worker-1 read the verifier's memory");
+			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 3);
+			await until(() => read() !== undefined, 30_000, "worker-1 read the others' files");
 			await until(() => mine().some((r) => r.member === "verifier"), 30_000, "the verifier's first request");
 			// An agent's own soul and memory are in its system prompt, and no other agent's are.
 			const worker = mine().find((r) => r.member === "worker-1")!.system;
@@ -1629,6 +1635,9 @@ describe("SwarmController with real Pi children", () => {
 			expect(JSON.stringify(read()!.messages)).toContain(
 				`${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md, and only its process uses its key.`,
 			);
+			// Nor does it read the default agent's, but the folder's AGENTS.md is for all, before any commit too.
+			expect(JSON.stringify(read()!.messages)).toContain(`${itsSoul} is a default agent's own`);
+			expect(worker).toContain("AGENTS-MARK");
 		} finally {
 			hook = undefined;
 			rmSync(own, { recursive: true, force: true });
