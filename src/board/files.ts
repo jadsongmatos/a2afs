@@ -70,7 +70,7 @@ import {
 } from "../ninep/tree.ts";
 import { type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
 import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
-import { type TaskSource, taskFiles } from "./tasks.ts";
+import { type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
 import { dueBy, withTask } from "./work.ts";
 
 export type BoardRequest =
@@ -168,7 +168,7 @@ export const MAILBOX_MARK = { attr: "mailbox", val: "yes" };
 const ABOUT: Record<string, string> = {
 	user: "The person who started this run, in their Pi session. Their posts come from /swarm board or from their shell, signed with their key. To answer one, post to @user.",
 	system: "swarmfs itself: the run's notices, such as a member that exited or the end of the run.",
-	monitor: "The run's monitor: it watches for members that stall and tells the coordinator.",
+	monitor: "The run's monitor: it watches for members that stall, and says so.",
 };
 
 const logLine = (e: BoardEntry) => `${[e.seq, e.from, e.kind, ...e.to].join(" ")}\n`;
@@ -534,6 +534,9 @@ export function swarmFiles(src: SwarmFilesSource): {
 	agents(): { id: string; card: AgentCard }[];
 	/** Who waits for work that `id` was asked for, in words, for a notice that it does not go on; "" when no member does. */
 	waitingFor(id: MemberId): string;
+	/** What of the work that the run gave out has no result yet, and what came of the rest (tasks.ts). */
+	unfinished(): Unfinished[];
+	results(): { n: number; id: string; text: string }[];
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
 	contact(id: string): string | undefined;
 	/** The signed card of an agent of the run, or of one outside it that is up; empty when it has none. */
@@ -815,6 +818,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 			...outside(),
 		],
 		waitingFor: (id) => tasks?.waitingFor(id) ?? "",
+		unfinished: () => tasks?.unfinished() ?? [],
+		results: () => tasks?.results() ?? [],
 		contact(id) {
 			const far = outside().find((a) => a.id === id);
 			if (far) return outsideText(far);

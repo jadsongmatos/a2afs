@@ -69,6 +69,8 @@ export interface OutsideAgents {
 export interface TaskSource {
 	/** The run's id, A2A's context. */
 	run: string;
+	/** Who gives out the run's work: the coordinator or, in a run without one, the user. */
+	lead: MemberId;
 	/** The clock the board's posts are dated with. */
 	now(): number;
 	/** How a member stands; undefined for one that is not in the run. */
@@ -76,6 +78,20 @@ export interface TaskSource {
 	outside?: OutsideAgents | undefined;
 	/** What members delivered in their shares of a task (../controller/deliveries.ts). */
 	delivered(shares: Share[]): Promise<Delivery>;
+}
+
+/** Work of the run's own that has no result yet, and who has it (`unfinished`). */
+export interface Unfinished {
+	/** The task's number. */
+	n: number;
+	id: MemberId;
+	/** Who asked for it. */
+	from: string;
+	state: TaskState;
+	/** It is with an agent outside the run. */
+	outside: boolean;
+	/** The post in which it was refused, while that has no answer. */
+	refusal?: number;
 }
 
 interface State {
@@ -98,6 +114,19 @@ interface Part {
 	word?: BoardEntry;
 	now: State;
 }
+
+/**
+ * The answers to `r`, which refused a request of `asker`'s: a post of `asker`'s with its Ref, a later
+ * brief of `asker`'s for the one that refused, or a corrected brief from anyone, with its Ref. The user
+ * sets no Ref: whatever they write to the one that refused is an answer.
+ */
+export const answersTo = (r: BoardEntry, asker: string, posts: readonly BoardEntry[]): BoardEntry[] =>
+	posts.filter(
+		(e) =>
+			e.seq > r.seq &&
+			(e.kind === "brief" || e.from === asker) &&
+			(e.ref === r.seq || (e.from === asker && e.to.includes(r.from) && (e.kind === "brief" || asker === USER))),
+	);
 
 interface TaskRecord extends State {
 	/** The brief's post number. */
@@ -182,14 +211,14 @@ const isElsewhere = (t: TaskRecord, p: Part): boolean => {
 	return other !== undefined && isOpen(other);
 };
 
-/** The last result or refusal of any of its members, or the result of those it was handed on to. */
-const lastWord = (t: TaskRecord): BoardEntry | undefined =>
+/** The last result or refusal of each of its members, and the results of those it was handed on to, oldest first. */
+const words = (t: TaskRecord): BoardEntry[] =>
 	[
 		...t.parts.flatMap((p) => p.word ?? []),
-		...t.children.filter((c) => c.whole && together(c.parts).state === "completed").flatMap((c) => lastWord(c) ?? []),
-	]
-		.sort((a, b) => a.seq - b.seq)
-		.at(-1);
+		...t.children.filter((c) => c.whole && together(c.parts).state === "completed").flatMap(words),
+	].sort((a, b) => a.seq - b.seq);
+
+const lastWord = (t: TaskRecord): BoardEntry | undefined => words(t).at(-1);
 
 /** A task, and those it was handed on from: what is about it is about them too. */
 const lineage = (t: TaskRecord): TaskRecord[] => [t, ...(t.whole && t.parent ? lineage(t.parent) : [])];
@@ -316,6 +345,12 @@ export function taskFiles(
 		return undefined;
 	}
 
+	/** The task that a result is given for by another than its agents: its Ref is the number of a brief that asks nothing of its author. */
+	const inStead = (e: BoardEntry): TaskRecord | undefined =>
+		e.kind === "result" && !holding.get(e.ref ?? 0)?.some((t) => partOf(t, e.from))
+			? tasks.find((t) => t.n === e.ref)
+			: undefined;
+
 	/**
 	 * Who asked for the work of a task, and waits for its result: its brief's author, or, once it is
 	 * handed on, whoever asked for it first; and those who handed it on, who have nothing left to do.
@@ -339,10 +374,10 @@ export function taskFiles(
 	/**
 	 * What a member's result answers: the task its Ref leads to. Members often leave the Ref out. A
 	 * result then stands for all that its author still has to answer: to those it names, if they asked it
-	 * for something; else to the coordinator; else to anyone. With nothing left to answer, it is a
+	 * for something; else to the run's lead; else to anyone. With nothing left to answer, it is a
 	 * further result of the last one. A member's does not answer a task that another has now: that one
 	 * will. The coordinator ends the run with a result, which is its summary: one of its own answers a
-	 * task only by its Ref.
+	 * task only by its Ref. One that is given for the task of another (inStead) answers none of its author's.
 	 */
 	function answered(e: BoardEntry): TaskRecord[] {
 		const had = answers.get(e);
@@ -353,9 +388,9 @@ export function taskFiles(
 		const one = referred(e, e.from);
 		const some = one
 			? [one]
-			: e.from === "coordinator"
+			: e.from === "coordinator" || inStead(e)
 				? []
-				: ([askedBy((id) => e.to.includes(id)), askedBy((id) => id === "coordinator"), mine].find((x) => x.length) ??
+				: ([askedBy((id) => e.to.includes(id)), askedBy((id) => id === src.lead), mine].find((x) => x.length) ??
 					known(e.from).slice(-1));
 		const got = some.filter((t) => {
 			const p = partOf(t, e.from)!;
@@ -370,7 +405,7 @@ export function taskFiles(
 		const waiting = new Set<string>();
 		const told = new Set<string>();
 		if (e.kind === "result")
-			for (const t of answered(e)) {
+			for (const t of [...answered(e), ...[inStead(e) ?? []].flat()]) {
 				const { first, between } = askers(t);
 				for (const id of between) told.add(id);
 				// The coordinator reads the answers to its own briefs when they name it, or it is woken: a
@@ -431,11 +466,11 @@ export function taskFiles(
 		say(t, `post ${e.seq} ${e.from} ${e.kind}`);
 	}
 
-	/** File a post that is not a brief: with its author's task, and with those of the members it is for. */
+	/** File a post that is not a brief: with its author's task, or the one its result is given for, and with those of the members it is for. */
 	function file(e: BoardEntry): void {
 		const about = (id: string) => referred(e, id) ?? known(id).at(-1) ?? [];
 		const answer = e.kind === "result" ? answered(e) : [];
-		const mine = answer.length ? answer : [about(e.from)].flat();
+		const mine = answer.length ? answer : [inStead(e) ?? about(e.from)].flat();
 		for (const t of new Set([...mine, ...mine.flatMap(lineage), ...e.to.flatMap(about)])) keep(t, e);
 		for (const t of e.kind === "result" ? answer : mine) {
 			const p = partOf(t, e.from)!;
@@ -603,6 +638,46 @@ export function taskFiles(
 		return said.length ? ` ${said.join(", ")}: go on without it, or ask another agent.` : "";
 	}
 
+	/** The results that others than its agents gave for a task. */
+	const byOthers = (t: TaskRecord): BoardEntry[] => t.posts.filter((e) => inStead(e) === t);
+
+	/**
+	 * The tasks that the run's lead and its members gave out, but not those made as a part of another:
+	 * whoever asked for the part answers for the whole.
+	 */
+	const given = () =>
+		tasks.filter((t) => !t.parent && (t.brief.from === src.lead || board.roster.includes(t.brief.from)));
+
+	/**
+	 * What of that has no result yet: for each such task who has it or, while that one waits for others,
+	 * who has what it waits for. One that was canceled was given up, and one whose refusal was answered was
+	 * too, or is another task now; but its agent goes on with it when all that the user did was write to it.
+	 * One that its agent refused, or cannot do any more, is done once another has given its result.
+	 */
+	function unfinished(): Unfinished[] {
+		const lacking = (t: TaskRecord): Unfinished[] =>
+			t.parts.flatMap((p) => {
+				const { state } = p.now;
+				if (state === "completed" || state === "canceled") return [];
+				if (isTerminal(state) && byOthers(t).length) return [];
+				const answers = state === "rejected" ? answersTo(p.word!, t.brief.from, board.entries) : [];
+				if (answers.some((e) => e.from !== USER || e.kind === "brief")) return [];
+				const others = t.children.filter((c) => c.brief.from === p.id && isOpen(c));
+				if (others.length) return others.flatMap(lacking);
+				const refusal = state === "rejected" && !answers.length ? { refusal: p.word!.seq } : {};
+				return [{ n: t.n, id: p.id, from: t.brief.from, state, outside: p.outside, ...refusal }];
+			});
+		return given().flatMap(lacking);
+	}
+
+	/** What came of the work that was given out: the results of each task, and whose they are. */
+	const results = (): { n: number; id: string; text: string }[] =>
+		given().flatMap((t) =>
+			[...words(t), ...byOthers(t)]
+				.filter((e) => e.kind === "result")
+				.map((e) => ({ n: t.n, id: e.from, text: e.text })),
+		);
+
 	/** The agents of a task and, once it was handed on, those who had it then. */
 	const doers = (t: TaskRecord): { t: TaskRecord; p: Part }[] => [
 		...t.parts.map((p) => ({ t, p })),
@@ -748,6 +823,8 @@ export function taskFiles(
 		check,
 		held,
 		waitingFor,
+		unfinished,
+		results,
 		/** What the board asks of the tasks. */
 		work: { held, concerns } satisfies BoardWork,
 		/** The run is being shut down: from here on only a result or a refusal changes a task, until end(). */

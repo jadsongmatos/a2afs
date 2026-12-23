@@ -57,7 +57,7 @@ const commit = (by: string, id: string, name: string, files: Record<string, stri
 };
 
 /** A board served with its tasks, as the controller serves them. The clock moves one second per post. */
-async function servedTasks(opts: { keys?: boolean } = {}) {
+async function servedTasks(opts: { keys?: boolean; lead?: string } = {}) {
 	let now = START;
 	const signers = new Map([...ROSTER, "user", "system"].map((id) => [id, Signer.generate()]));
 	const board = new LocalBoard(mkdtempSync(join(tmpdir(), "swarm-tasks-")), ROSTER, () => now);
@@ -90,6 +90,7 @@ async function servedTasks(opts: { keys?: boolean } = {}) {
 		...(opts.keys === false ? {} : { keys: () => [...signers].map(([id, s]) => [id, s.pubkey]) }),
 		tasks: {
 			run: "csv-1a2b",
+			lead: opts.lead ?? "coordinator",
 			now: () => now,
 			standing: (id) => stand.get(id),
 			outside: { keyOf, missedBy: (seq) => missed.get(seq) },
@@ -938,6 +939,103 @@ describe("work that goes from agent to agent", () => {
 			);
 			s.post("worker-2", { kind: "result", text: "Done", ref: 2 });
 			expect(s.files.waitingFor("worker-2")).toBe("");
+		} finally {
+			await s.close();
+		}
+	});
+});
+
+describe("what of a run's work has no result yet", () => {
+	const lacks = (s: Awaited<ReturnType<typeof servedTasks>>) =>
+		s.files
+			.unfinished()
+			.map(({ n, id, from, state, outside, refusal }) =>
+				[`#${n} ${id} for ${from}: ${state}`, outside ? "outside" : "", refusal ? `refused in #${refusal}` : ""]
+					.filter(Boolean)
+					.join(", "),
+			);
+
+	it("names who has each task or, where its agent waits for others, who has what it waits for", async () => {
+		const s = await servedTasks({ lead: "user" });
+		try {
+			const ask = (from: string, to: string[], ref?: number, whole?: boolean) =>
+				s.post(from, {
+					to,
+					kind: "brief",
+					text: `Work for ${to}`,
+					...(ref ? { ref } : {}),
+					...(whole ? { whole } : {}),
+				}).seq;
+			const one = ask("user", ["worker-1"]);
+			const two = ask("user", ["worker-2", "verifier"]);
+			for (const id of ["worker-1", "worker-2", "verifier"]) s.be(id, { told: two });
+			const asked = (n: number, id: string, state = "input-required") => `#${n} ${id} for user: ${state}`;
+			expect(lacks(s)).toEqual([asked(one, "worker-1"), asked(two, "worker-2"), asked(two, "verifier")]);
+			// What an agent elsewhere asks for is that one's to follow, and no work of the run's own.
+			s.fromTester("brief", "Look at this", undefined, { to: ["verifier"], on: ["verifier"] });
+			expect(lacks(s)).toHaveLength(3);
+			// worker-1 asks worker-2 for a part, and waits for it.
+			const part = ask("worker-1", ["worker-2"], one);
+			s.be("worker-2", { told: part });
+			expect(lacks(s)).toEqual([
+				`#${part} worker-2 for worker-1: input-required`,
+				asked(two, "worker-2"),
+				asked(two, "verifier"),
+			]);
+			// worker-2 hands that on to an agent outside the run, which has all of it now.
+			const whole = ask("worker-2", ["tester"], part, true);
+			expect(lacks(s)[0]).toBe(`#${whole} tester for worker-2: submitted, outside`);
+			s.fromTester("result", "Done", whole);
+			expect(lacks(s)).toEqual([asked(one, "worker-1"), asked(two, "worker-2"), asked(two, "verifier")]);
+			expect(s.files.results()).toEqual([]);
+			s.post("worker-1", { kind: "result", ref: one, text: "The first is done" });
+			s.post("worker-2", { kind: "result", ref: two, text: "My half" });
+			s.be("verifier", { over: "exited" });
+			expect(lacks(s)).toEqual([asked(two, "verifier", "failed")]);
+			// Another did what it left: its result has the task's number, and is no further result of its own task.
+			const rest = s.post("worker-1", { kind: "result", ref: two, text: "The rest is done" }).seq;
+			expect(lacks(s)).toEqual([]);
+			const history = async (n: number) => (await s.c.readdir(`tasks/${n}/history`)).map((d) => Number(d.name));
+			expect(await history(two)).toContain(rest);
+			expect(await history(one)).not.toContain(rest);
+			expect(s.files.results()).toEqual([
+				{ n: one, id: "worker-1", text: "The first is done" },
+				{ n: two, id: "worker-2", text: "My half" },
+				{ n: two, id: "worker-1", text: "The rest is done" },
+			]);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("holds a refused task until its refusal is answered, and then as the answer says", async () => {
+		const s = await servedTasks({ lead: "user" });
+		try {
+			const refuse = (from: string, ref: number) => s.post(from, { kind: "reject", ref, text: "What is it?" }).seq;
+			const ask = (from: string, to: string, ref?: number) =>
+				s.post(from, { to: [to], kind: "brief", text: "Do it", ...(ref ? { ref } : {}) }).seq;
+			const first = ask("user", "worker-1");
+			const no = refuse("worker-1", first);
+			expect(lacks(s)).toEqual([`#${first} worker-1 for user: rejected, refused in #${no}`]);
+			// Whatever the user writes to the one that refused goes on with the task: it has its result to give.
+			s.post("user", { to: ["worker-2"], text: "Hello" });
+			expect(lacks(s)).toHaveLength(1);
+			s.post("user", { to: ["worker-1"], text: "The parser, for CSV" });
+			expect(lacks(s)).toEqual([`#${first} worker-1 for user: rejected`]);
+			s.post("worker-1", { kind: "result", text: "The parser is done" });
+			expect(lacks(s)).toEqual([]);
+			// A corrected brief, by anyone who names the refusal, is a task of its own in the place of the first.
+			const second = ask("user", "worker-1");
+			const again = ask("worker-2", "worker-1", refuse("worker-1", second));
+			expect(lacks(s)).toEqual([`#${again} worker-1 for worker-2: submitted`]);
+			// A teammate that asked says that it is dropped.
+			s.post("worker-2", { ref: refuse("worker-1", again), text: "Then leave it" });
+			expect(lacks(s)).toEqual([]);
+			// One that was canceled was given up.
+			const third = ask("user", "verifier");
+			expect(lacks(s)).toEqual([`#${third} verifier for user: submitted`]);
+			s.be("verifier", { over: "stopped" });
+			expect(lacks(s)).toEqual([]);
 		} finally {
 			await s.close();
 		}
