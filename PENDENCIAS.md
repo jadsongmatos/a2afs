@@ -1,6 +1,95 @@
 # Pendências do swarmfs
 
-Estado em 22 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 23 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+
+## Para continuar
+
+O ponto de partida para continuar à mão. As seções seguintes explicam cada parte.
+
+### Onde está o código
+
+- **`pi-swarm`:** tudo o que está pronto. O que está pela metade está em `wip/`, como patches.
+- **`main`:** parou no PR #1 (`543f8a0`).
+- **`claude/sharp-ptolemy-a266do`:** a proposta de descoberta inspirada no DNS do Plan 9, `DESCOBERTA.md`, escrita sobre o a2afs antigo.
+
+### Pronto
+
+Na `main` e na `pi-swarm`:
+
+- A execução servida como arquivos por 9P, o ndb, os cartões e o registro do host ([Fase 1](#fase-1)).
+- Uma chave por agente, cada post assinado, e os contatos com o `whois` ([identidade](#identidade-no-estilo-nostr), [contatos](#assinatura-transparente-e-contatos)).
+- Rascunhos e `inbox` no estilo de Hoare ([monitor](#postar-com-um-monitor-de-hoare)).
+- SOUL.md, memory.md, AGENTS.md e a recusa de um pedido mal especificado ([agentes](#agentes-soulmd-e-memorymd), [hierarquia](#sem-hierarquia-rígida)).
+- A retomada depois de uma queda da API ([quedas](#quedas-da-api-do-modelo)).
+
+Só na `pi-swarm`:
+
+- O arquivo [`post` de cada agente](#o-arquivo-post-de-cada-agente) e o [`/swarm mount`](#o-comando-swarm-mount).
+- [Tarefas e artefatos como arquivos](#tarefas-e-artefatos-como-arquivos) e [dividir e encaminhar tarefas](#dividir-e-encaminhar-tarefas).
+- Agente novo no meio de uma execução ([agentes](#agentes-soulmd-e-memorymd)) e [um agente apresenta outro](#um-agente-apresenta-outro).
+- O vigia do modelo mudo ([quedas](#quedas-da-api-do-modelo)) e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
+- [Agentes em outro computador](#agentes-em-outro-computador).
+- A [caixa postal](#caixa-postal), o [agente padrão e o template](#o-agente-padrão-e-o-template) e [o que se digita no Pi](#o-que-se-digita-no-pi).
+- O [painel de todas as execuções](#painel-de-todas-as-execuções) e a [execução sem coordenador](#execução-sem-coordenador).
+- [Nada continua rodando quando o Pi fecha](#fechar-o-pi).
+
+### Pela metade
+
+As duas partes pararam no limite de uso, partindo do commit `2d4cffe`.
+
+**1. Revogar e trocar chaves** (`wip/chaves.patch`)
+
+- Feito: chave revogada não posta nem conecta (`ndb/revoked`); chave nova assinada pela velha (`ndb/keys`), que os contatos, a caixa e os outros computadores seguem; o membro revogado é parado durante a execução; `/swarm revoke` e `/swarm new-key`; `test/keys.test.ts`.
+- Estado: compila e passa no lint. Sem o `controller.test.ts`: 745 passam e 1 falha, porque a lista de renderizadores em `test/extension.test.ts`, linha 405, precisa do `swarm-keys`.
+- Falta: essa correção; usar os dois comandos num Pi de verdade; documentar (`docs/files.md`, `docs/computers.md` e a tabela de comandos do README); resolver os conflitos em `src/home.ts` e `src/index.ts`.
+
+**2. Revisão e conclusão como tarefas** (`wip/revisao.patch`)
+
+- Feito: o cabeçalho `Review`; a revisão como tarefa (`src/board/review.ts`); quem pode pedir e responder (`src/controller/reviews.ts`); a decisão de terminar num lugar só, `stillMissing` (`src/controller/ending.ts`); `test/review.test.ts`.
+- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Sem o `controller.test.ts`: 729 passam.
+- Falta: os testes com o Pi de verdade (um worker revisa depois que o verificador sai; a revisão do próprio autor é recusada; uma falha achada segura o fim até uma nova revisão); documentar (`docs/swarm-md.md` e `docs/files.md`); somar ao `stillMissing` as regras de `endGaps()` da execução sem coordenador; resolver os conflitos em `src/board/files.ts`, `src/board/tasks.ts` e `src/controller/controller.ts`.
+
+Para abrir uma delas (troque `chaves` por `revisao` para a outra):
+
+```sh
+git checkout -b chaves 2d4cffe
+git show pi-swarm:wip/chaves.patch | git am
+git merge pi-swarm
+```
+
+Depois de juntar, apague a pasta `wip/`.
+
+### Falta fazer
+
+1. Terminar as chaves (pequeno) e a revisão (médio).
+2. Orçamento por tarefa (Fase 4).
+3. Guardar as tarefas de uma execução terminada e mostrar de que projeto é a execução de outro Pi ([painel](#painel-de-todas-as-execuções)).
+4. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)).
+5. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
+
+### Nunca testado
+
+- Com um modelo de verdade, nada do que veio depois de 22 de dezembro: a lista "Só na `pi-swarm`" acima.
+- Entre duas máquinas de verdade, e no macOS.
+- Que os testes da execução sem coordenador falham quando uma regra do controlador é desfeita. Isso foi conferido só nas regras das tarefas (11 de 11).
+
+### Decisões suas
+
+- **Entrega a uma máquina fora do ar** (item 9). Recomendação: só quando houver duas máquinas em uso.
+- **A2A por HTTP com agentes que não são o Pi** (item 10). Recomendação: esperar haver um.
+- **Renomear o repositório** `a2afs` para `swarmfs`, e depois trocar a linha de instalação.
+
+### Como trabalhar
+
+```sh
+git clone https://github.com/jadsongmatos/a2afs.git swarmfs
+cd swarmfs
+git checkout pi-swarm
+npm ci
+npm run check
+```
+
+O `npm run check` roda o lint, os tipos e os testes com um modelo falso, sem chave. Os testes com plan9port e FUSE só rodam onde os dois estão instalados. Para experimentar a extensão, `pi -e .`.
 
 ## Fase 0
 
@@ -73,7 +162,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- 827 testes passam. Dois são pulados, porque não valem quando a suíte roda como root. Lint e tipos passam sem erros.
+- São 846 testes. Na última suíte completa, em 23 de dezembro, 842 passaram, 2 foram pulados (não valem quando a suíte roda como root) e 2 falharam por acaso; os dois foram consertados e passaram rodados de novo. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -556,8 +645,8 @@ O que falta, em ordem:
 2. ~~Dividir e encaminhar tarefas, com limites de profundidade e de prazo~~: feito em 23 de dezembro de 2026.
 3. Reabrir uma execução depois de fechar o Pi (grande; depende da 1).
 4. ~~Um agente apresenta outro, com o cartão assinado e a confirmação do usuário~~: feito em 23 de dezembro de 2026.
-5. Revogar e trocar chaves (pequena).
-6. Revisão e conclusão como tarefas (grande; depende da 2).
+5. Revogar e trocar chaves (pequena): [pela metade](#pela-metade).
+6. Revisão e conclusão como tarefas (grande; depende da 2): [pela metade](#pela-metade).
 7. ~~Um painel de várias execuções, só para ler~~: feito em 23 de dezembro de 2026.
 8. ~~Caixa postal fora de uma execução, na mesma máquina~~: feita em 23 de dezembro de 2026.
 9. Entrega a uma máquina fora do ar, com fila e devolução, como o correio do Plan 9 (grande; depende da 8).
