@@ -112,17 +112,17 @@ function runDot(t: Th, { endedAt, down, read, agents }: Run): string {
 	);
 }
 
-/** A task's sign, by its state. */
-const TASKS: Record<string, [ThemeColor, string]> = {
-	submitted: ["muted", "○"],
-	working: ["success", "●"],
-	"input-required": ["warning", "◐"],
-	"auth-required": ["warning", "◐"],
-	completed: ["success", "✓"],
-	canceled: ["muted", "■"],
-	failed: ["error", "✕"],
-	rejected: ["error", "✕"],
-};
+/** A task's sign, by its state, which is a word of another run: it may be any. */
+const TASKS = new Map<string, [ThemeColor, string]>([
+	["submitted", ["muted", "○"]],
+	["working", ["success", "●"]],
+	["input-required", ["warning", "◐"]],
+	["auth-required", ["warning", "◐"]],
+	["completed", ["success", "✓"]],
+	["canceled", ["muted", "■"]],
+	["failed", ["error", "✕"]],
+	["rejected", ["error", "✕"]],
+]);
 
 const OUTCOMES: Record<Outcome, [ThemeColor, string]> = {
 	done: ["success", "✓"],
@@ -329,6 +329,8 @@ export class RunsView {
 	follow = true;
 	/** One row in full, alone on the screen. */
 	expanded = false;
+	/** A question waits for the user, and is asked once they leave this screen. */
+	asked = false;
 	pane: PaneName = "posts";
 	private all: RunsNow;
 	/** This process, to know its own run by. */
@@ -461,7 +463,7 @@ export class RunsView {
 			...(ended ? [finishedMembersPane(ended.members, this.all.leftover)] : run ? [membersPane(run)] : []),
 			// No file keeps the tasks of a finished run: they are here if it was open when it ended.
 			...(run ? [tasksPane(run)] : []),
-			postsPane(this.posts(), ended?.posts ?? run?.posts),
+			postsPane(this.posts(), ended?.posts ?? run?.posts, Boolean(ended && this.all.leftover)),
 		];
 	}
 
@@ -478,10 +480,7 @@ export class RunsView {
 			`${finished.length + older || "none"} finished`,
 		];
 		const title = t.fg("accent", t.bold("Swarm runs"));
-		const head = [
-			spread(` ${title}${t.fg("muted", ` · ${facts.join(" · ")}`)}`, t.fg("muted", "read only "), W),
-			rule(l),
-		];
+		const head = [spread(` ${title}${t.fg("muted", ` · ${facts.join(" · ")}`)}`, this.corner(l, true), W), rule(l)];
 		const e = entries[at];
 		const keys: [string, string][] = [
 			["esc", "back"],
@@ -535,7 +534,13 @@ export class RunsView {
 			this.mayGrow() && (this.follow ? t.fg("success", "[follow: on]") : t.fg("muted", "[follow: off]")),
 		].filter(Boolean);
 		const title = t.fg("accent", t.bold("Swarm run ")) + t.bold(nameOf(id));
-		return spread(` ${[title, ...facts].join(t.fg("muted", " · "))}`, narrow ? "" : t.fg("muted", "read only "), W);
+		return spread(` ${[title, ...facts].join(t.fg("muted", " · "))}`, this.corner(l, !narrow), W);
+	}
+
+	/** The end of the title's line. */
+	private corner({ t }: Look, room: boolean): string {
+		if (this.asked) return t.fg("warning", "a question waits for you: esc ");
+		return room ? t.fg("muted", "read only ") : "";
 	}
 
 	private runScreen(l: Look, id: string, rows: number): string[] {
@@ -675,7 +680,7 @@ function tasksPane({ tasks, texts }: Run): Pane {
 		keys: tasks.map((t) => `${t.n}`),
 		row({ t, narrow }, i) {
 			const { n, state, agents, subject, why } = tasks[i]!;
-			const [color, sign] = TASKS[state] ?? ["muted", "○"];
+			const [color, sign] = TASKS.get(state) ?? ["muted", "○"];
 			const head = `${t.fg(color, sign)} ${lpad(`#${n}`, 4)}  ${t.fg(color, cell(state, 14))} `;
 			return `${head}${cell(agents.join(", "), narrow ? 14 : 24)} ${subject}${why ? t.fg("muted", ` · ${why}`) : ""}`;
 		},
@@ -692,9 +697,10 @@ function tasksPane({ tasks, texts }: Run): Pane {
 	};
 }
 
-/** `count` is how many posts there are; only the latest are here. */
-function postsPane(posts: readonly BoardEntry[], count = posts.length): Pane {
-	const here = posts.length ? (count > posts.length ? ` · the last ${posts.length}` : "") : " · reading them";
+/** `count` is how many posts there are; only the latest are here. `read` says that no more will come. */
+function postsPane(posts: readonly BoardEntry[], count = posts.length, read = false): Pane {
+	const some = count > posts.length ? ` · the last ${posts.length}` : "";
+	const here = posts.length ? some : read ? " · not in its folder" : " · reading them";
 	return {
 		name: "posts",
 		title: "Posts",

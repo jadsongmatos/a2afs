@@ -13,10 +13,11 @@ import { memberCard } from "../src/card.ts";
 import { type Fcall, frameSize, OREAD, unpack } from "../src/ninep/fcall.ts";
 import { Server } from "../src/ninep/server.ts";
 import { type FinishedRun, FinishedRuns, leftover, NEWEST } from "../src/runs/finished.ts";
+import { allRuns, RunsFeed } from "../src/runs/session.ts";
 import { type Agent, LATEST, type Run, RunsWatch, startOf, type Timing } from "../src/runs/watch.ts";
 import type { MemberState, MemberView } from "../src/types.ts";
 import type { RenderKit } from "../src/ui/format.ts";
-import { plainKit } from "../src/ui/plain.ts";
+import { plainKit, plainTheme } from "../src/ui/plain.ts";
 import { type RunsNow, RunsView, runsText } from "../src/ui/runs.ts";
 import { type Host, newHost, until } from "./helpers/run.ts";
 
@@ -554,7 +555,7 @@ describe("the finished runs of a project", () => {
 		p.put("notes", "results.json", {});
 		writeFileSync(join(p.dir, ".pi", "swarms", ".gitignore"), "*\n");
 		const f = new FinishedRuns(p.dir);
-		expect(await f.look(none)).toBe(true);
+		await f.look(none);
 		expect(f.list.map((r) => [r.id, r.outcome, r.why])).toEqual([
 			[id(5), "finished early", "no access to the host"],
 			[id(4), "failed", "git worktree add failed"],
@@ -577,10 +578,12 @@ describe("the finished runs of a project", () => {
 				{ id: "worker-1", cost: 0.2, posts: 3 },
 			],
 		});
-		// Nothing new, until a file is.
-		expect(await f.look(none)).toBe(false);
+		// Read once, and again when its file is new.
+		const had = f.list.at(-1);
+		await f.look(none);
+		expect(f.list.at(-1)).toBe(had);
 		p.run(id(1), { totals: { costUsd: 0.35 } });
-		expect(await f.look(none)).toBe(true);
+		await f.look(none);
 		expect(f.list.at(-1)!.cost).toBe(0.35);
 	});
 
@@ -605,30 +608,34 @@ describe("the finished runs of a project", () => {
 		]);
 		expect(f.list[0]!.cost).toBeUndefined();
 		// Results that are being written when they are read: half a file is no news of a run.
+		const outcomes = async () => {
+			await f.look(new Set([id(2)]));
+			return f.list.map((r) => [r.id, r.outcome]);
+		};
 		p.put(id(3), "results.json", '{"goal": "the go');
-		expect(await f.look(new Set([id(2)]))).toBe(false);
+		expect(await outcomes()).toEqual([[id(1), "cut off"]]);
 		p.run(id(3));
-		expect(await f.look(new Set([id(2)]))).toBe(true);
-		expect(f.list.map((r) => [r.id, r.outcome])).toEqual([
+		const both = [
 			[id(3), "done"],
 			[id(1), "cut off"],
-		]);
+		];
+		expect(await outcomes()).toEqual(both);
 		// They are written again with the coordinator's last cost: until then, they are as they were.
 		p.put(id(3), "results.json", "");
-		expect(await f.look(new Set([id(2)]))).toBe(false);
+		expect(await outcomes()).toEqual(both);
 	});
 
 	it("are only counted from the fiftieth on, and none is no trouble", async () => {
 		const p = project();
 		const f = new FinishedRuns(p.dir);
-		expect(await f.look(none)).toBe(false);
+		await f.look(none);
 		expect([f.list, f.older, f.problem]).toEqual([[], 0, undefined]);
 		for (let i = 0; i < NEWEST + 2; i++) p.run(id(1, i.toString(16).padStart(4, "0")));
 		await f.look(none);
 		expect([f.list.length, f.older]).toEqual([NEWEST, 2]);
 		writeFileSync(join(p.dir, "file"), "");
 		const g = new FinishedRuns(join(p.dir, "file"));
-		expect(await g.look(none)).toBe(true);
+		await g.look(none);
 		expect(g.problem).toMatch(/ENOTDIR/);
 	});
 
@@ -675,6 +682,9 @@ describe("the finished runs of a project", () => {
 		appendFileSync(board, '{"seq": 100, "ts"');
 		expect((await leftover(p.folder(id(1)))).posts.at(-1)!.seq).toBe(99);
 		expect(await leftover(join(p.dir, "nowhere"))).toEqual({ roles: new Map(), posts: [] });
+		// Nor is it a trouble that what has their name is no file.
+		mkdirSync(join(p.dir, "odd", "board.jsonl"), { recursive: true });
+		expect((await leftover(join(p.dir, "odd"))).posts).toEqual([]);
 	});
 });
 
@@ -1173,5 +1183,156 @@ Finished in this project · 5 runs
     Rewrite the site
   and 3 older, in .pi/swarms/`,
 		);
+	});
+});
+
+describe("/swarm runs in a Pi session", () => {
+	const STUCK = "stuck-20261223-110000-0000";
+	const OLD = "site-20261222-181000-77ab";
+	const postLine = (seq: number, text: string) =>
+		`${JSON.stringify({ seq, ts: at(10, 30), from: "system", to: [], kind: "system", text })}\n`;
+
+	/** The part of the extension that shows the runs, in a Pi of this mode, in the project `dir` on `h`. */
+	function session(h: Host, dir: string, mode = "tui") {
+		const saved = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = h.dir;
+		undo.push(() => {
+			if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = saved;
+		});
+		interface Screen {
+			render(width: number): string[];
+			handleInput(data: string): void;
+			dispose(): void;
+		}
+		let screen: Screen | undefined;
+		let draw: (entry: { data: unknown }, options: object, theme: unknown) => Pick<Screen, "render">;
+		const entries: unknown[] = [];
+		const pi = {
+			appendEntry: (_type: string, data: unknown) => entries.push(data),
+			registerEntryRenderer: (_type: string, f: typeof draw) => {
+				draw = f;
+			},
+		};
+		const runs = allRuns(pi as never, () => plainKit);
+		undo.push(() => runs.close());
+		const tui = { requestRender: () => {}, terminal: { rows: 24 } };
+		const custom = (factory: (...args: unknown[]) => Screen) =>
+			new Promise((done) => {
+				screen = factory(tui, plainTheme, {}, done);
+			});
+		const ctx = { mode, hasUI: mode === "tui" || mode === "rpc", cwd: dir, ui: { custom } };
+		return {
+			runs,
+			show: () => runs.show(ctx as never),
+			text: () => plain(screen!.render(80)).join("\n"),
+			keys: (...keys: string[]) => {
+				for (const k of keys) screen!.handleInput(k);
+			},
+			dispose: () => screen!.dispose(),
+			/** The entry that says the list, as Pi draws it. */
+			entry: () => plain(draw({ data: entries.at(-1) }, {}, plainTheme).render(60)),
+		};
+	}
+
+	it("follows what happens with no key pressed, and leaves nothing open", async () => {
+		const [h, p] = [host(), project()];
+		p.run(OLD);
+		const site = await upRun(h, SITE, "Rewrite the site");
+		const docs = await upRun(h, DOCS, "Document the registry");
+		const stuck = await hungRun(h, STUCK);
+		const lab = await computer(h, "lab", ["tester"]);
+		site.brief("worker-1", "Write the front page");
+		const s = session(h, p.dir);
+		const shown = s.show();
+		await until(() => /○ docs .* no tasks open/.test(s.text()) && /○ site .* 1 task open/.test(s.text()));
+		await until(() => /● tester .* at lab/.test(s.text()) && /✓ site .* done/.test(s.text()));
+		expect(s.text()).toMatch(/> ◌ stuck .* reading its files/);
+		// One run up close. Its posts come, its tasks change and it ends, all while nobody touches a key.
+		s.keys(DOWN, ENTER);
+		await until(() => /#1 .* worker-1 .* Write the front page/.test(s.text()));
+		site.result("worker-1", 1, "It is in index.html");
+		await until(() => /✓ +#1 +completed/.test(s.text()) && /> +#2 .* It is in index.html/.test(s.text()));
+		await site.end();
+		await until(() => s.text().includes("Swarm run site · ended"));
+		p.put(SITE, "board.jsonl", postLine(3, "stopped by the user"));
+		p.put(SITE, "results.json", { goal: "Rewrite the site", outcome: "stopped", summary: "By the user", posts: 3 });
+		await until(() => /■ stopped: By the user/.test(s.text()) && /#3 .* stopped by the user/.test(s.text()));
+		// Its tasks, which no file keeps, are as they were at its end.
+		expect(s.text()).toMatch(/✓ +#1 +completed/);
+		expect([docs, lab].map((x) => x.wire.open.size)).toEqual([1, 1]);
+		s.keys(ESC, ESC);
+		await shown;
+		expect(s.runs.open).toBe(false);
+		await until(() => docs.wire.open.size + lab.wire.open.size + stuck.open.size === 0);
+	});
+
+	it("looks at nothing any more once it is closed", async () => {
+		const [h, p] = [host(), project()];
+		await upRun(h, SITE, "Rewrite the site");
+		let changes = 0;
+		const feed = new RunsFeed(h.registry, p.dir, () => changes++, { ...QUICK, look: 5 });
+		await feed.ready();
+		// The times on the screen move, whatever happens or not.
+		const before = changes;
+		await until(() => changes > before + 5);
+		await feed.close();
+		const after = changes;
+		p.run(OLD);
+		await new Promise((r) => setTimeout(r, 60));
+		expect(changes).toBe(after);
+		expect(feed.now().finished).toEqual([]);
+	});
+
+	it("says that a question waits, and closes with the session or when Pi takes it away", async () => {
+		const [h, p] = [host(), project()];
+		const site = await upRun(h, SITE, "Rewrite the site");
+		const s = session(h, p.dir);
+		await s.runs.left();
+		const shown = s.show();
+		expect(s.text().split("\n")[0]).toMatch(/ read only$/);
+		let free = false;
+		const left = s.runs.left().then(() => {
+			free = true;
+		});
+		expect(s.text().split("\n")[0]).toMatch(/ a question waits for you: esc$/);
+		s.keys(ENTER);
+		expect(s.text().split("\n")[0]).toMatch(/^ Swarm run site .* a question waits for you: esc$/);
+		s.keys(ESC);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(free).toBe(false);
+		s.keys(ESC);
+		await Promise.all([shown, left]);
+
+		const again = s.show();
+		await until(() => site.wire.open.size === 1);
+		expect(s.text()).not.toContain("a question waits");
+		await s.runs.close();
+		await again;
+		await until(() => site.wire.open.size === 0);
+
+		void s.show();
+		await until(() => site.wire.open.size === 1);
+		s.dispose();
+		await until(() => site.wire.open.size === 0);
+	});
+
+	it("is an entry with the list in it for a program that has a Pi of its own", async () => {
+		const [h, p] = [host(), project()];
+		p.run(OLD);
+		const site = await upRun(h, SITE, "Rewrite the site in plain HTML, with no script and no tracking at all");
+		for (const mode of ["rpc", "json"]) {
+			const s = session(h, p.dir, mode);
+			await s.show();
+			const [title, ...lines] = s.entry();
+			expect(title).toBe("runs");
+			expect(lines[0]).toBe("Up on this host · 1 run");
+			expect(lines.join(" ").replace(/\s+/g, " ")).toContain(
+				"3 waiting · no tasks open · $0 Rewrite the site in plain HTML, with no script and no tracking at all",
+			);
+			expect(lines.every((l) => visibleWidth(l) <= 60)).toBe(true);
+			expect(lines.at(-1)).toBe(`    the goal of ${OLD}`);
+			await until(() => site.wire.open.size === 0);
+		}
 	});
 });

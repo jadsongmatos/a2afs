@@ -18,7 +18,7 @@ export class RunsFeed {
 	private readonly past: FinishedRuns;
 	private readonly changed: () => void;
 	private readonly every: number;
-	/** The first look at the finished runs, and the looks after it. */
+	/** The first look at the finished runs, and all the looks until `close`. */
 	private readonly first: Promise<void>;
 	private readonly looks: Promise<void>;
 	private opened: string | undefined;
@@ -27,14 +27,14 @@ export class RunsFeed {
 	private closed = false;
 	private wake: () => void = () => {};
 
-	/** `changed` is called after each change, and never before the constructor returns. */
+	/** `changed` is called after each change and each second, and never before the constructor returns. */
 	constructor(registry: Registry, project: string, changed: () => void, timing: Partial<Timing> = {}) {
 		this.changed = changed;
 		this.every = timing.look ?? TIMING.look;
 		this.watch = new RunsWatch(registry, changed, timing);
 		this.past = new FinishedRuns(project);
 		this.first = this.look();
-		this.looks = this.first.then(() => this.keepLooking());
+		this.looks = this.keepLooking();
 	}
 
 	now(): RunsNow {
@@ -73,7 +73,10 @@ export class RunsFeed {
 	}
 
 	private async keepLooking(): Promise<void> {
+		await this.first;
 		while (!this.closed) {
+			// With no news too: how long things have taken goes on.
+			this.changed();
 			await new Promise<void>((res) => {
 				const timer = setTimeout(res, this.every);
 				this.wake = () => {
@@ -87,8 +90,8 @@ export class RunsFeed {
 
 	private async look(): Promise<void> {
 		const up = this.watch.runs.filter((r) => r.endedAt === undefined).map((r) => r.id);
-		const news = await this.past.look(new Set(up));
-		if ((await this.readLeft()) || news) this.changed();
+		await this.past.look(new Set(up));
+		await this.readLeft();
 	}
 
 	/** Read what the finished run that is open left, unless that has been read. Whether it has now. */
@@ -102,15 +105,18 @@ export class RunsFeed {
 	}
 }
 
-/** Write to standard output itself: without a screen, Pi sends what an extension prints to standard error. */
+/** Write to standard output itself: Pi sends what an extension prints to standard error. */
 async function print(text: string): Promise<void> {
 	const bytes = Buffer.from(text);
 	for (let at = 0; at < bytes.length; ) {
 		try {
 			at += writeSync(1, bytes, at);
 		} catch (err) {
+			const { code } = err as NodeJS.ErrnoException;
+			// Its reader has what it wants and has left, as `head` does.
+			if (code === "EPIPE") return;
 			// A pipe that is full now.
-			if ((err as NodeJS.ErrnoException).code !== "EAGAIN") throw err;
+			if (code !== "EAGAIN") throw err;
 			await new Promise((r) => setTimeout(r, 10));
 		}
 	}
@@ -121,7 +127,7 @@ export function allRuns(
 	pi: Pick<ExtensionAPI, "appendEntry" | "registerEntryRenderer">,
 	kitFor: (theme: Theme) => RenderKit,
 ) {
-	let screen: { closed: Promise<void>; leave(): Promise<void> } | undefined;
+	let screen: { closed: Promise<void>; leave(): Promise<void>; ask(): void } | undefined;
 
 	pi.registerEntryRenderer<{ text: string }>(ENTRY, (entry, _options, theme) => ({
 		render(width: number) {
@@ -146,6 +152,7 @@ export function allRuns(
 
 	const openScreen = (ctx: ExtensionContext): Promise<void> => {
 		let leave = async () => {};
+		let ask = () => {};
 		const closed = ctx.ui.custom<void>(
 			(tui, theme, _keys, done) => {
 				const draw = () => {
@@ -154,12 +161,13 @@ export function allRuns(
 				};
 				const feed = new RunsFeed(registry(), ctx.cwd, draw);
 				const view = new RunsView(feed.now(), process.pid);
-				// How long things have taken goes on with no news of them.
-				const clock = setInterval(draw, 1000);
-				leave = async () => {
-					clearInterval(clock);
+				leave = () => {
 					done();
-					await feed.close();
+					return feed.close();
+				};
+				ask = () => {
+					view.asked = true;
+					draw();
 				};
 				return {
 					render: (width: number) => view.render(kitFor(theme), width, tui.terminal.rows),
@@ -170,15 +178,18 @@ export function allRuns(
 						draw();
 					},
 					invalidate() {},
+					// Pi calls this however the screen goes away: nothing of it stays open.
+					dispose: () => void feed.close(),
 				};
 			},
 			{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%" } },
 		);
-		const open = { closed, leave: () => leave() };
-		screen = open;
-		return closed.finally(() => {
+		const gone = closed.finally(() => {
 			if (screen === open) screen = undefined;
 		});
+		const open = { closed: gone.catch(() => {}), leave: () => leave(), ask: () => ask() };
+		screen = open;
+		return gone;
 	};
 
 	return {
@@ -188,9 +199,16 @@ export function allRuns(
 			else if (!ctx.hasUI) await print(`${await listOnce(ctx)}\n`);
 			else await openScreen(ctx);
 		},
-		/** The screen while it is open: settles when the user leaves it. */
-		get open(): Promise<void> | undefined {
-			return screen?.closed;
+		/** Settles once the screen is not open. Meanwhile it says that a question waits for the user. */
+		async left(): Promise<void> {
+			while (screen) {
+				screen.ask();
+				await screen.closed;
+			}
+		},
+		/** Whether the screen is open. */
+		get open(): boolean {
+			return screen !== undefined;
 		},
 		/** The session ends: close the screen and its connections. */
 		async close(): Promise<void> {

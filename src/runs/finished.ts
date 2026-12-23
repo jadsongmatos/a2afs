@@ -103,15 +103,15 @@ export class FinishedRuns {
 	/** Why the folder cannot be read. */
 	problem: string | undefined;
 	private readonly dir: string;
-	/** Each run as it was read last, and the state its files were in. */
+	/** Each run as it was read last, and the state its files were in: until that changes, it is the same object. */
 	private readonly read = new Map<string, { stamp: string; run: FinishedRun }>();
 
 	constructor(project: string) {
 		this.dir = join(project, ".pi", "swarms");
 	}
 
-	/** Look at the folder again. `up` has the ids of the runs that are up. Whether there is anything new. */
-	async look(up: ReadonlySet<string>): Promise<boolean> {
+	/** Look at the folder again. `up` has the ids of the runs that are up. */
+	async look(up: ReadonlySet<string>): Promise<void> {
 		let problem: string | undefined;
 		const names = await readdir(this.dir).catch((err: NodeJS.ErrnoException) => {
 			// A project without runs has no such folder.
@@ -122,15 +122,9 @@ export class FinishedRuns {
 			.filter((n) => startOf(n) !== undefined)
 			.sort((a, b) => startOf(b)! - startOf(a)! || a.localeCompare(b));
 		const runs = await Promise.all(ids.slice(0, NEWEST).map((id) => this.one(id, up.has(id))));
-		const list = runs.filter((r) => r !== undefined);
-		const older = Math.max(0, ids.length - NEWEST);
-		const same =
-			problem === this.problem &&
-			older === this.older &&
-			list.length === this.list.length &&
-			list.every((r, i) => r === this.list[i]);
-		Object.assign(this, { list, older, problem });
-		return !same;
+		this.list = runs.filter((r) => r !== undefined);
+		this.older = Math.max(0, ids.length - NEWEST);
+		this.problem = problem;
 	}
 
 	private async one(id: string, up: boolean): Promise<FinishedRun | undefined> {
@@ -219,6 +213,8 @@ export async function leftover(dir: string): Promise<Leftover> {
 				if (post) posts.push(post);
 			}
 		}
+	} catch {
+		// Nothing that can be read is there: how the run ended is shown without its posts.
 	} finally {
 		await file?.close();
 	}

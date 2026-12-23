@@ -724,6 +724,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					plan,
 					plan.members.filter((m) => m.role !== "monitor" && !hasHome(m.id)).map((m) => m.id),
 				);
+				await uncovered();
 				const choice = await ctx.ui.select(`Start swarm ${plan.id}?`, choices, { blockedKind: "permission" });
 				if (choice === choices[0]) return { plan, cardId };
 				if (choice === choices[1]) {
@@ -810,16 +811,20 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const computers = otherComputers(pi, onUserPost);
 		// Every run that the user can read, this Pi's own among them (runs/).
 		const runs = allRuns(pi, kitFor);
+		/** The board and the runs cover the screen: a question behind them would take its keys unseen. */
+		const uncovered = async () => {
+			while (board || runs.open) await (board ?? runs.left());
+		};
 		const onAlert = (stall: StallReport, entry: BoardEntry) => {
 			onUserPost(entry);
-			if (policy.stallTriage === "auto-open" && uiCtx?.hasUI) void openTriage(uiCtx);
+			if (policy.stallTriage === "auto-open")
+				void uncovered().then(() => (uiCtx?.hasUI ? openTriage(uiCtx) : undefined));
 			void stall;
 		};
 
 		/** Ask the user about a new agent for the run. An agent's suggestion opens this by itself. */
 		const onSuggestion = async (ask: AgentAsk, signal: AbortSignal): Promise<Decision | undefined> => {
-			// The board and the runs cover the screen: a question behind them would take its keys unseen.
-			while (board || runs.open) await (board ?? runs.open);
+			await uncovered();
 			const ui = uiCtx?.ui;
 			if (!ui || signal.aborted) return undefined;
 			// Nor does it take the keys of what the user is typing.
