@@ -266,7 +266,7 @@ export function taskFiles(
 		if (named.size && !asked.length)
 			return [...(e.whole && parent ? named : [])].map((key) => ({
 				get id() {
-					return board.nameOf(key) ?? "";
+					return board.outside?.nameOf(key) ?? "";
 				},
 				outside: true,
 				told: false,
@@ -319,13 +319,14 @@ export function taskFiles(
 	/**
 	 * Who asked for the work of a task, and waits for its result: its brief's author, or, once it is
 	 * handed on, whoever asked for it first; and those who handed it on, who have nothing left to do.
+	 * When that began on another board, whoever asked first is not one of the run's own.
 	 */
 	function askers(t: TaskRecord): { first?: string; between: string[] } {
 		if (!t.whole) return { first: t.brief.from, between: [] };
 		const all = lineage(t);
 		const top = all.at(-1)!;
 		const key = workOf(t.brief.nostr?.tags ?? []).asker;
-		const first = top.whole ? key && board.nameOf(key) : top.brief.from;
+		const first = top.whole ? key && board.outside?.nameOf(key) : top.brief.from;
 		return { ...(first ? { first } : {}), between: all.flatMap((x) => (x.whole ? x.brief.from : [])) };
 	}
 
@@ -339,9 +340,9 @@ export function taskFiles(
 	 * What a member's result answers: the task its Ref leads to. Members often leave the Ref out. A
 	 * result then stands for all that its author still has to answer: to those it names, if they asked it
 	 * for something; else to the coordinator; else to anyone. With nothing left to answer, it is a
-	 * further result of the last one. It does not answer a task that another has now: that one will. The
-	 * coordinator ends the run with a result, which is its summary: one of its own answers a task only
-	 * by its Ref.
+	 * further result of the last one. A member's does not answer a task that another has now: that one
+	 * will. The coordinator ends the run with a result, which is its summary: one of its own answers a
+	 * task only by its Ref.
 	 */
 	function answered(e: BoardEntry): TaskRecord[] {
 		const had = answers.get(e);
@@ -356,7 +357,10 @@ export function taskFiles(
 				? []
 				: ([askedBy((id) => e.to.includes(id)), askedBy((id) => id === "coordinator"), mine].find((x) => x.length) ??
 					known(e.from).slice(-1));
-		const got = some.filter((t) => !isElsewhere(t, partOf(t, e.from)!));
+		const got = some.filter((t) => {
+			const p = partOf(t, e.from)!;
+			return p.outside || !isElsewhere(t, p);
+		});
 		answers.set(e, got);
 		return got;
 	}

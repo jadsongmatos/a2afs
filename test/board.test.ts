@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { BoardFiles, type BoardHandler, swarmFiles } from "../src/board/files.ts";
 import { parseMentions } from "../src/board/mentions.ts";
 import { LocalBoard } from "../src/board/store.ts";
+import { type Work, withTask } from "../src/board/work.ts";
 import { memberCard } from "../src/card.ts";
 import { eventOf, POST_KINDS, postTemplate, Signer, verifyEvent } from "../src/identity.ts";
 import { draftText, entryText, parseDraft, parseEntry } from "../src/message.ts";
@@ -37,14 +38,19 @@ describe("parseMentions", () => {
 });
 
 describe("LocalBoard", () => {
-	it("holds an author to its number of posts, without the briefs made in a member's name", async () => {
-		const board = new LocalBoard(tmp(), ROSTER, Date.now, { wake: ["mention"], maxPosts: 1 });
+	it("holds an author to its number of posts, without the briefs made in the coordinator's name", async () => {
+		let now = 0;
+		const board = new LocalBoard(tmp(), ROSTER, () => now, { wake: ["mention"], maxPosts: 1, minPostGapS: 5 });
 		for (const id of ["worker-1", "worker-2"])
 			board.postSync("coordinator", { to: [id], kind: "brief", text: "Build it" });
-		expect(board.postsLeft("coordinator")).toBe(1);
+		expect([board.postsLeft("coordinator"), board.gapLeft("coordinator")]).toEqual([1, 0]);
 		await board.post("coordinator", { text: "Both have work" });
 		expect(board.postsLeft("coordinator")).toBe(0);
 		expect(() => board.checkLimits("coordinator", "More")).toThrow("you have used all 1 of your posts");
+		// The work that a member asks for is a post of its own.
+		board.postSync("worker-1", { to: ["worker-2"], kind: "brief", text: "Take the docs" });
+		now = 1000;
+		expect([board.postsLeft("worker-1"), board.gapLeft("worker-1")]).toEqual([0, 4000]);
 	});
 
 	it("appends numbered posts to board.jsonl and reloads them", () => {
@@ -271,11 +277,11 @@ describe("signed posts", () => {
 		/** What a member's process sends: the draft, signed with its key. */
 		const signed = (
 			id: string,
-			d: { text: string; to?: string[]; ref?: number },
+			d: { text: string; to?: string[]; ref?: number; kind?: "brief" } & Work,
 			at = Math.floor(Date.now() / 1000),
 		) => {
 			const t = postTemplate(
-				{ kind: "message", text: d.text, to: d.to ?? [], ...(d.ref ? { ref: d.ref } : {}), created_at: at },
+				{ kind: "message", to: [], ...d, created_at: at },
 				(x) => signers.get(x)?.pubkey,
 				(seq) => board.readSync(seq - 1, undefined, 1).entries[0]?.nostr?.id,
 			);
@@ -284,6 +290,33 @@ describe("signed posts", () => {
 		};
 		return { board, signers, signed };
 	}
+
+	it("takes a brief about a task only with all that its signature has to say of the work", () => {
+		const { board, signers, signed } = signedBoard();
+		const had = [signers.get("coordinator")!.pubkey];
+		const due = (Math.floor(Date.now() / 1000) + 60) * 1000;
+		const task = "Write the parser, and ask @verifier to test it";
+		board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: task, due });
+		board.work = {
+			held: (id, ref) => (id === "worker-1" && ref === 1 ? { n: 1, text: task, had, asker: had[0]!, due } : undefined),
+			concerns: () => ({ waiting: [], told: [] }),
+		};
+		const part = { kind: "brief" as const, to: ["worker-2"], ref: 1 };
+		const post = (d: Parameters<typeof signed>[1]) => () => board.postSync("worker-1", signed("worker-1", d));
+		// Who had it, or the time that is left, is not left out.
+		expect(post({ ...part, text: "The docs", due })).toThrow("its signature does not check");
+		expect(post({ ...part, text: "The docs", had })).toThrow("its signature does not check");
+		expect(post({ ...part, text: "The docs", had, due })()).toMatchObject({ due, to: ["worker-2"] });
+		expect(post({ ...part, to: ["coordinator"], text: "The docs", had, due })).toThrow("@coordinator had this work");
+
+		// One that hands it on has the task's text too, which is not its author's: neither the length nor
+		// the names in it are.
+		const whole = { ...part, whole: true, had, asker: had[0]!, due };
+		const text = withTask("You do it", task);
+		expect(board.wordsOf("worker-1", { ...whole, text })).toBe("You do it");
+		expect(board.wordsOf("worker-1", { ...part, text })).toBe(text);
+		expect(post({ ...whole, text })()).toMatchObject({ whole: true, text, to: ["worker-2"] });
+	});
 
 	it("signs a post with its author's key when the board holds it, and checks a member's own signature", () => {
 		const { board, signers, signed } = signedBoard();

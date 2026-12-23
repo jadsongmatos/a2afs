@@ -36,6 +36,7 @@ import type { Registry } from "../registry.ts";
 import { type BoardEntry, type PostKind, USER } from "../types.ts";
 import { authFor } from "./files.ts";
 import { type LocalBoard, OUTSIDE_MAX, type OutsideNames } from "./store.ts";
+import { workOf } from "./work.ts";
 
 /** How long the board of an agent outside may take to take a letter, and to give a status line. */
 const LETTER_MS = 20_000;
@@ -126,6 +127,15 @@ export function parseLetter(text: string, now = Date.now()): Letter {
 	if (cleanText(v.content) !== v.content) throw new Error("the post's text has control characters");
 	if (Math.abs(v.created_at - now / 1000) > SKEW_S)
 		throw new Error("the post's date is more than 10 minutes from this clock: set both computers' clocks right");
+	if (kind === "brief") {
+		// Its author's board checked this too. It holds wherever the work came from.
+		const { had = [], due } = workOf(v.tags);
+		const asked = v.tags.flatMap(([name, key]) => (name === "p" && key ? key : []));
+		if (to.some((key) => asked.includes(key) && [...had, v.pubkey].includes(key)))
+			throw new Error("it asks an agent that had this work before, and nobody gets the same work twice");
+		if (due !== undefined && due <= now)
+			throw new Error(`it asks for work by ${new Date(due).toISOString()}, and that time is over`);
+	}
 	const replyTo = headers.get("reply-to");
 	const from = headers.get("from");
 	return { event: v, to, ...(replyTo ? { replyTo } : {}), ...(from ? { from } : {}) };
@@ -277,20 +287,27 @@ export class Outside implements OutsideNames {
 		return this.missed.get(`${seq} ${id}`);
 	}
 
-	/** Tell a post's author that it did not reach someone it is for; if it came from outside, those here that have it. */
+	/**
+	 * Tell a post's author that it did not reach someone it is for. When it is the result of work that
+	 * was handed on, tell those who did that too: who asked for it knows them, and hears it from them.
+	 */
 	private lost(e: BoardEntry, ids: string[], why: string): void {
 		const { board } = this.o;
 		if (this.ended) return;
 		for (const id of ids) this.missed.set(`${e.seq} ${id}`, why);
+		const own = (id: string) => id === USER || board.roster.includes(id);
+		const names = (who: string[]) => who.map((id) => `@${id}`).join(", ");
 		// Not inside the post it is about, whose other listeners have not heard of it yet.
 		queueMicrotask(() => {
 			if (this.ended) return;
+			const between = e.kind === "result" ? (board.work?.concerns(e).told ?? []).filter(own) : [];
+			const pass = between.length ? `. ${names(between)} had that work first: post its result to ${names(ids)}` : "";
 			board.postSync("system", {
 				kind: "system",
-				to: (this.guests.has(e.from) ? e.to : [e.from]).filter((id) => id === USER || board.roster.includes(id)),
+				to: [e.from, ...between].filter(own),
 				ref: e.seq,
 				mentionsOnly: true,
-				text: `#${e.seq} did not reach ${ids.map((id) => `@${id}`).join(", ")}: ${why}`,
+				text: `#${e.seq} did not reach ${names(ids)}: ${why}${pass}`,
 			});
 		});
 	}
