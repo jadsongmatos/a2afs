@@ -91,7 +91,6 @@ export async function startRun(
 		...(opts.ask ? { ask: opts.ask } : {}),
 		post: (author, draft) => board.postSync(author, draft),
 		notice: (text) => notices.push(text),
-		changed: () => {},
 		lookMs: 20,
 	});
 	const outside = new Outside({

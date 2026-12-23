@@ -150,6 +150,9 @@ describe("the names other computers' agents have here", () => {
 		expect(names(own, file).nameOf("lab", "tester", A)).toBe("tester-lab");
 		expect(names([], file).nameOf("lab", "tester", A)).toBe("tester-lab");
 		expect(readFileSync(file, "utf8")).toContain(`name=tester-lab agent=tester sys=lab pubkey=${A}\n`);
+		// Its user calls the computer something else now: the agent keeps its name, and the file says where it is.
+		expect(names([], file).nameOf("attic", "tester", A)).toBe("tester-lab");
+		expect(readFileSync(file, "utf8")).toContain(`name=tester-lab agent=tester sys=attic pubkey=${A}\n`);
 	});
 
 	it("cuts a long name so that the result is still an agent's name", () => {

@@ -53,12 +53,10 @@ export interface IntroductionsHost {
 	readonly env: NodeJS.ProcessEnv;
 	/** Asks the user; undefined when they put it off. Not there without a screen to ask on. */
 	readonly ask?: (ask: ComputerAsk, signal: AbortSignal) => Promise<Acceptance | undefined>;
-	/** A post by the run itself, or by the user, whose answer it is. */
+	/** A post by the run itself, or by the user, whose answer it is. Each change here comes with one, which the screen follows. */
 	post(author: "system" | typeof USER, draft: BoardDraft): BoardEntry;
 	/** Something the user must know. */
 	notice(text: string): void;
-	/** What waits for the user changed. */
-	changed(): void;
 	/** How often to look whether an agent that the user has accepted is up, in milliseconds. */
 	readonly lookMs?: number;
 }
@@ -207,7 +205,6 @@ export class Introductions implements AlsoAsked {
 		if (a?.accept) this.accept(o, a.sys);
 		else if (a?.noMore) this.host.suggestions.set(false);
 		else if (a) this.refuse(a.reason ?? "");
-		this.host.changed();
 	}
 
 	private accept(o: Open, sys: string): void {

@@ -10,6 +10,7 @@ import { authFor } from "../src/board/files.ts";
 import { agentsUp, letterText } from "../src/board/outside.ts";
 import { whoisText } from "../src/contacts.ts";
 import { eventOf, makeKey, postTemplate, publicKeyOf, Signer, signerOf, verifyEvent } from "../src/identity.ts";
+import { cardContent, signCard } from "../src/introduction.ts";
 import { attrValue, attrValues, Ndb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
 import { OREAD, OWRITE } from "../src/ninep/fcall.ts";
@@ -700,8 +701,13 @@ describe("the hosts file", () => {
 });
 
 describe("what comes from another computer", () => {
-	/** A computer that `a` accepts, whose program is not swarmfs: it gives this list, in these pieces, and this status. */
-	const hostile = async (a: Computer, list: () => Uint8Array | Promise<Uint8Array>, status = "") => {
+	/** A computer that `a` accepts, whose program is not swarmfs: it gives this list, in these pieces, and this status and signed card. */
+	const hostile = async (
+		a: Computer,
+		list: () => Uint8Array | Promise<Uint8Array>,
+		status = "",
+		signed: () => string = () => "",
+	) => {
 		const signer = Signer.generate();
 		let gave = 0;
 		let dialed = 0;
@@ -718,7 +724,12 @@ describe("what comes from another computer", () => {
 			attach: () =>
 				dir("/", () => [
 					file("/ndb", list),
-					dir("/agents", () => [dir("/agents/bad", () => [textFile("/agents/bad/status", () => status)])]),
+					dir("/agents", () => [
+						dir("/agents/bad", () => [
+							textFile("/agents/bad/status", () => status),
+							textFile("/agents/bad/signed", signed),
+						]),
+					]),
 				]),
 		});
 		const l = await listenTls("tcp!127.0.0.1!0", {
@@ -735,7 +746,7 @@ describe("what comes from another computer", () => {
 		cleanups.push(() => l.close());
 		a.accept(`sys=lab pubkey=${signer.pubkey} addr=${l.dial}\n`);
 		await a.remote.start();
-		return { gave: () => gave, dialed: () => dialed };
+		return { key: signer.pubkey, gave: () => gave, dialed: () => dialed };
 	};
 	/** A list given once; the reads after it wait for a next one that never comes. */
 	const once = (text: string) => {
@@ -849,6 +860,28 @@ describe("what comes from another computer", () => {
 		// The status says whose it is here, on one line.
 		const c = await a.dialAt("bad");
 		expect(await c.readText("agents/bad/status")).toBe("agent=bad role=user activity=x\n");
+	});
+
+	it("cannot be the signed card of someone else, nor one that names a third computer", async () => {
+		const a = computer();
+		const agent = Signer.generate();
+		let given = "";
+		const lab = await hostile(a, once(`agent=bad pubkey=${agent.pubkey}\n\nend=1\n\n`), "", () => given);
+		await until(() => a.names().length > 0);
+		const c = await a.dialAt("bad");
+		const read = () => c.readText("agents/bad/signed");
+		const card = (by: Signer, computer: string) =>
+			signCard(by, cardContent(`agent=bad pubkey=${by.pubkey}\n`, { pubkey: computer }));
+		expect(await read()).toBe("");
+		const good = card(agent, lab.key);
+		given = good;
+		expect(await read()).toBe(good);
+		for (const other of [card(agent, Signer.generate().pubkey), card(Signer.generate(), lab.key)]) {
+			given = other;
+			await expect(read()).rejects.toThrow("lab gave the signed card of an agent that is not its bad");
+		}
+		given = good.replace(lab.key, Signer.generate().pubkey);
+		await expect(read()).rejects.toThrow("the signed card does not check");
 	});
 
 	it("cannot be the agent of a third one", async () => {

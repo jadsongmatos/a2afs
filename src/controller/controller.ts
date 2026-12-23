@@ -652,7 +652,6 @@ export class SwarmController implements SwarmSource {
 				...(opts.onIntroduction ? { ask: opts.onIntroduction } : {}),
 				post: (author, draft) => this.board.postSync(author, draft),
 				notice: (text) => opts.onNotice?.(text),
-				changed: () => this.emit(),
 			});
 		this.outside =
 			this.registry &&

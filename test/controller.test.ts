@@ -1139,8 +1139,14 @@ describe("SwarmController with real Pi children", () => {
 					.catch(() => undefined);
 			await eventually(introduced, "mac on lab");
 
+			/** What Pi's footer has: it is drawn again each time the run says that something changed. */
+			let footer = c.suggestions?.question;
+			c.subscribe(() => {
+				footer = c.suggestions?.question;
+			});
 			const asked = await eventually(() => asks[0]);
 			expect(asked).toMatchObject({ by: "tester", on: "lab", agent: "mac", ...at });
+			await until(() => footer === "accept the computer of mac?", 10_000, "the reminder");
 			const before = readFileSync(file, "utf8");
 			// worker-1 has the post by now. It cannot write to mac, and nothing was said of whose it is.
 			await until(() => read("The user decides, and until then no one here can write to mac"), 30_000, "the note");
@@ -1150,6 +1156,7 @@ describe("SwarmController with real Pi children", () => {
 
 			const got = await eventually(() => beyond.board.entries[0]);
 			expect(got).toMatchObject({ from: "worker-1", to: ["mac"], text: "@mac which macOS is it?" });
+			expect(footer).toBeUndefined();
 			expect(read("You have not worked with @mac yet. @tester introduced it to you on")).toBe(true);
 			expect(readFileSync(file, "utf8").slice(before.length)).toMatch(
 				new RegExp(`^\\n# tester introduced mac.*\\nsys=far pubkey=${at.pubkey} addr=${at.addr}\\n$`),
