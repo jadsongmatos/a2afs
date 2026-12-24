@@ -2,7 +2,9 @@
 //
 //	ndb                  the cards of the agents it may use, without their addresses here, and then
 //	                     end=<how many>. The whole list comes at once, again whenever it changes, and
-//	                     again after a while when it does not, so that the reader knows this end is there
+//	                     again after a while when it does not, so that the reader knows this end is there.
+//	                     After the card of an agent that changed its key, what its old keys signed of
+//	                     the next ones (../keys/changes.ts), one was= entry for each
 //	agents/<id>/status   what one of them is doing now
 //	agents/<id>/signed   the card of one that the user offers it, signed by the agent (../introduction.ts):
 //	                     who the agent is, to show to others. It names this computer, by its key and listen=
@@ -13,6 +15,7 @@
 
 import type { AgentCard } from "../a2a.ts";
 import { cardText } from "../card.ts";
+import { changeFrom, changeText, type KeyChange } from "../keys/changes.ts";
 import { type Entry, parseNdb } from "../ndb.ts";
 import { QTFILE } from "../ninep/fcall.ts";
 import { type ConnLimits, Server } from "../ninep/server.ts";
@@ -26,12 +29,23 @@ export const WIRE_MSIZE = 128 * 1024;
 /** What one connection of another computer may make this end hold. */
 export const WIRE_LIMITS: ConnLimits = { fids: 128, requests: 64, rate: 200, unsent: 1024 * 1024 };
 
+/** The most changes of key that a list has of one agent: the last ones. */
+export const CHANGES_MAX = 8;
+
+/** An agent on the list: its card, and what its old keys signed, if it had others. */
+export interface Offered {
+	id: string;
+	card: AgentCard;
+	changes?: readonly KeyChange[];
+}
+
 /** The list as the other end reads it. A list that is too long is cut at a whole card. */
-export function listText(agents: { id: string; card: AgentCard }[]): string {
+export function listText(agents: readonly Offered[]): string {
 	const cards: string[] = [];
 	let size = 0;
-	for (const { id, card } of agents.slice(0, AGENTS_MAX)) {
-		const text = cardText(id, { ...card, supportedInterfaces: [] });
+	for (const { id, card, changes = [] } of agents.slice(0, AGENTS_MAX)) {
+		const said = changes.slice(0, CHANGES_MAX).map(({ was, pubkey, at, sig }) => changeText({ was, pubkey, at, sig }));
+		const text = [cardText(id, { ...card, supportedInterfaces: [] }), ...said].join("\n");
 		size += Buffer.byteLength(text) + 1;
 		if (size > LIST_MAX - 1024) break;
 		cards.push(text);
@@ -40,17 +54,24 @@ export function listText(agents: { id: string; card: AgentCard }[]): string {
 }
 
 /** The first whole list in what has been read of the other end's ndb, and the text after it; undefined until it is all there. */
-export function takeList(text: string): { agents: Entry[]; rest: string } | undefined {
+export function takeList(text: string): { agents: Entry[]; changes: KeyChange[]; rest: string } | undefined {
 	const end = /(?:^|\n)end=\d+\n\n/.exec(text);
 	if (!end) return undefined;
 	const at = end.index + end[0].length;
-	const agents = parseNdb(text.slice(0, end.index + 1)).filter((e) => e[0]?.[0]?.attr === "agent");
-	return { agents: agents.slice(0, AGENTS_MAX), rest: text.slice(at) };
+	const all = parseNdb(text.slice(0, end.index + 1));
+	const begins = (attr: string) => all.filter((e) => e[0]?.[0]?.attr === attr);
+	return {
+		agents: begins("agent").slice(0, AGENTS_MAX),
+		changes: begins("was")
+			.slice(0, AGENTS_MAX * CHANGES_MAX)
+			.flatMap((e) => changeFrom(e) ?? []),
+		rest: text.slice(at),
+	};
 }
 
 export interface OfferOpts {
 	/** The agents it may use now, with their cards. */
-	agents(): { id: string; card: AgentCard }[];
+	agents(): Offered[];
 	/** The status line of one of them, and its signed card. */
 	status(id: string): Promise<string>;
 	signed(id: string): Promise<string>;

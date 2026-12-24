@@ -28,7 +28,9 @@ import {
 } from "../board/outside.ts";
 import { cardFromNdb, cardText, travelling } from "../card.ts";
 import { cleanText, type NostrEvent, type Signer } from "../identity.ts";
-import { checkCard } from "../introduction.ts";
+import { checkCard, postRefused } from "../introduction.ts";
+import { changeProblem, type KeyChange, KeyChanges } from "../keys/changes.ts";
+import { USER_THERE } from "../keys/revoked.ts";
 import { attrValue, attrValues, type Entry } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
 import { OREAD } from "../ninep/fcall.ts";
@@ -39,7 +41,7 @@ import { dialTls, type Way } from "./channel.ts";
 import { type Host, offers } from "./hosts.ts";
 import { Import } from "./import.ts";
 import type { Names } from "./names.ts";
-import { LIST_MAX, Offer, takeList, WIRE_MSIZE } from "./offer.ts";
+import { LIST_MAX, Offer, type Offered, takeList, WIRE_MSIZE } from "./offer.ts";
 import { dialsOf, type Lookup } from "./resolve.ts";
 
 export interface Times {
@@ -76,6 +78,8 @@ export const LINKS_MAX = 4;
 /** The authors here that one computer can answer though they are not offered to it, and the posts remembered for that. */
 const WRITERS_MAX = 32;
 const SENT_MAX = 500;
+/** The most changes of key that are kept here of one computer's agents. */
+const CHANGES_PER_HOST = 128;
 /** The most text of one card from another computer, and of an answer to one question. */
 const CARD_MAX = 8 * 1024;
 const ANSWER_MAX = 16 * 1024;
@@ -301,7 +305,7 @@ export class Peer {
 						this.asking = c;
 						old?.close();
 					}
-					await this.listed(l.agents, c);
+					await this.listed(l.agents, l.changes, c);
 					await new Promise((r) => setTimeout(r, this.o.times.listMs));
 				}
 				if (!part.length || parts > 64 || text.length > LIST_MAX) throw new Error("it gives no list of its agents");
@@ -321,7 +325,7 @@ export class Peer {
 	// ── The other's agents, here ─────────────────────────────────────────────
 
 	/** The other computer gave its list on `c`: it is there, and these are its agents. */
-	private async listed(entries: Entry[], c: Client): Promise<void> {
+	private async listed(entries: Entry[], changes: readonly KeyChange[], c: Client): Promise<void> {
 		const list = new Map<string, Listed>();
 		const problems: string[] = [];
 		for (const e of entries) {
@@ -336,6 +340,7 @@ export class Peer {
 			if (this.asking !== c) return;
 			this.list = [...list.values()];
 			this.problems = problems;
+			this.learn(changes);
 			this.wait = this.o.times.dialMs;
 			await this.show();
 			// The connection may have been lost meanwhile.
@@ -347,6 +352,30 @@ export class Peer {
 		});
 	}
 
+	/**
+	 * Keep what the old keys of its agents signed of the next ones, for whoever knew one of them here: only
+	 * what leads to a key that is on its list, and only from a key that is its own to speak of. An old key of
+	 * its user's is not: that computer is the one that this user accepted, by the key that they did.
+	 */
+	private learn(changes: readonly KeyChange[]): void {
+		const { registry } = this.o;
+		const kept = KeyChanges.beside(registry.presence);
+		const said = new Map(changes.map((x) => [x.pubkey, x]));
+		for (const { agent, pubkey } of this.list) {
+			if (agent === USER) continue;
+			const chain = new Set<KeyChange>();
+			for (let x = said.get(pubkey); x && !chain.has(x); x = said.get(x.was)) chain.add(x);
+			for (const x of chain) {
+				if (kept.has(x.was)) continue;
+				if (registry.revoked.why(x.was) || this.o.otherwise(x.was)) break;
+				if (kept.countOf(this.sys) >= CHANGES_PER_HOST) return;
+				// A forged one says enough of the rest of this list: each takes a while to check.
+				if (changeProblem(x)) return;
+				kept.keep({ ...x, name: agent, sys: this.sys });
+			}
+		}
+	}
+
 	/** Give its agents their names here, and put them in this host's registry. */
 	private async show(): Promise<void> {
 		const { names, registry, user, system } = this.o;
@@ -354,9 +383,12 @@ export class Peer {
 		const here = new Map<string, Listed>();
 		for (const l of this.list) {
 			try {
+				const why = registry.revoked.why(l.pubkey);
+				if (why) throw new Error(why);
 				here.set(names.nameOf(this.sys, l.agent, l.pubkey), l);
 			} catch (err) {
-				this.problems.push(`its ${l.agent} is left out: ${(err as Error).message}`);
+				const left = `its ${l.agent} is left out: ${(err as Error).message}`;
+				if (!this.problems.includes(left)) this.problems.push(left);
 			}
 		}
 		this.imp ??= await Import.open({
@@ -436,17 +468,18 @@ export class Peer {
 	// ── This host's agents, there ────────────────────────────────────────────
 
 	/** The agents here that the other computer may write to: those that wrote there, and those the user offers it. */
-	private mine(): { id: string; pubkey: string; card: AgentCard }[] {
+	private mine(): (Offered & { pubkey: string })[] {
 		const { registry, user } = this.o;
 		const up = agentsUp(registry).filter((a) => !a.sys);
 		const offered = up.filter((a) => offers(this.host, a.id));
 		const writers = [...this.writers].filter(
 			([key]) => !offered.some((a) => a.pubkey === key) && (key === user.pubkey || up.some((a) => a.pubkey === key)),
 		);
+		const kept = KeyChanges.beside(registry.presence);
 		return [
 			...writers.map(([pubkey, { name }]) => ({ id: name, pubkey, card: writerCard(name, pubkey) })),
 			...offered.map(({ id, pubkey, card }) => ({ id, pubkey, card })),
-		];
+		].map((a) => (a.id === USER ? a : { ...a, changes: kept.to(a.pubkey) }));
 	}
 
 	/** A file of an agent here that the user offers, for the other computer. One asked for again at once is not read again. */
@@ -489,6 +522,8 @@ export class Peer {
 			throw new Error(`over ${LETTERS_A_MINUTE} posts in a minute from one computer: try again later`);
 		this.taken.push(now);
 		const { event, to } = parseLetter(text);
+		const why = postRefused(event, this.o.registry.revoked.why, USER_THERE);
+		if (why) throw new Error(why);
 		const from = await this.author(event.pubkey);
 		const mine = new Set(this.mine().map((a) => a.pubkey));
 		const at = new Map<string, string[]>();

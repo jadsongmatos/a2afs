@@ -29,6 +29,7 @@ import { folderAgent } from "./default-agent.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { othersRefusal, parseBash } from "./guard.ts";
 import { hasHome, loadMemory, loadSoul, type Memory, othersFiles, type Soul } from "./home.ts";
+import { keyCommands } from "./keys/session.ts";
 import { waiting } from "./mail/maildir.ts";
 import { userMail } from "./mail/session.ts";
 import { addressees, reachable, type Sent, sendTyped } from "./mail/typed.ts";
@@ -96,6 +97,8 @@ export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "agents", description: "List the agents this host knows: /swarm agents [<attr>=<value>]" },
 	{ name: "mail", description: "Show what agents wrote to you, also in runs that are over" },
 	{ name: "hosts", description: "Show this computer's key, and the other computers whose agents it may use" },
+	{ name: "revoke", description: "Believe a key no more: /swarm revoke [<agent, computer or key>]" },
+	{ name: "new-key", description: "Give an agent a new key: /swarm new-key <agent>" },
 	{ name: "mount", description: "Mount the swarm's files, to read and post from a shell: /swarm mount [~/swarm]" },
 	{ name: "unmount", description: "Take the mounted folder away" },
 	{ name: "triage", description: "Open stall triage (alt+t)" },
@@ -167,6 +170,8 @@ export interface LiveSwarm extends SwarmSource {
 	unmount?(): Promise<void>;
 	/** New agents for this run, suggested by its agents or asked for by the user. */
 	readonly suggestions?: Suggestions;
+	/** Looks now at which keys the user has revoked (controller/revoked.ts). */
+	readonly revoked?: { look(): void };
 	/** Whether the user posts in this run without the coordinator; takeUserPosts lets them from now on. */
 	readonly takesUserPosts?: boolean;
 	takeUserPosts?(): void;
@@ -901,6 +906,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const computers = otherComputers(pi, onUserPost);
 		// Every run that the user can read, this Pi's own among them (runs/).
 		const runs = allRuns(pi, kitFor);
+		const keys = keyCommands(pi, () => live);
 		/** The board and the runs cover the screen: a question behind them would take its keys unseen. */
 		const uncovered = async () => {
 			while (board || runs.open) await (board ?? runs.left());
@@ -1793,7 +1799,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · runs · agents · mail · hosts · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · runs · agents · mail · hosts · revoke [<agent>] · new-key <agent> · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -1817,7 +1823,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					case "":
 						if (active()) return showStatus(ctx);
 						ctx.ui.notify(
-							"Usage: /swarm <goal> · board · status · runs · agents · mail · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
+							"Usage: /swarm <goal> · board · status · runs · agents · mail · hosts · revoke [<agent>] · new-key <agent> · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
 							"info",
 						);
 						return;
@@ -1831,6 +1837,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return rest ? plan(args.trim(), ctx) : mail.show(ctx);
 					case "hosts":
 						return rest ? plan(args.trim(), ctx) : computers.show(ctx);
+					case "revoke":
+						return restParts.length > 1 ? plan(args.trim(), ctx) : keys.revoke(rest, ctx);
+					case "new-key":
+						return restParts.length > 1 ? plan(args.trim(), ctx) : keys.newKey(rest, ctx);
 					case "runs":
 						return rest ? plan(args.trim(), ctx) : runs.show(ctx);
 					case "mount": {

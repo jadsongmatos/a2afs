@@ -7,7 +7,8 @@
 //	           serves it (pid=). A run adds its own entries when it starts and takes them out when
 //	           it ends; entries whose process is gone are skipped, and pruned at the next change.
 //	           An agent of another computer (../docs/files.md, remote/) is here too, with an address
-//	           on this one that passes requests on, and the other computer's name (sys=).
+//	           on this one that passes requests on, and the other computer's name (sys=). One whose
+//	           key the user has revoked (keys/revoked.ts) is skipped and pruned in the same way.
 //	local      persistent identities: one AgentCard per agent that keeps its name across runs,
 //	           written by hand. A member whose id is here gets this card in its runs. It can also
 //	           say what a computer or a network has (ndbinfo.ts), such as its entry agent (a2a=).
@@ -20,6 +21,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentCard, type AgentId, checkAgentId } from "./a2a.ts";
 import { cardFromNdb, cardToNdb } from "./card.ts";
+import { RevokedKeys } from "./keys/revoked.ts";
 import { attrValue, type Entry, formatNdb, type Match, Ndb, NdbFile, type Pair, parseNdb } from "./ndb.ts";
 import { inherited, type Machine, thisMachine } from "./ndbinfo.ts";
 
@@ -50,6 +52,8 @@ export class Registry {
 	readonly root: string;
 	readonly presence: string;
 	readonly local: string;
+	/** The keys that the user has revoked on this host: their agents are not listed. */
+	readonly revoked: RevokedKeys;
 
 	constructor(
 		readonly dir: string,
@@ -59,6 +63,7 @@ export class Registry {
 		this.root = join(dir, "agents");
 		this.presence = join(dir, "presence");
 		this.local = join(dir, "local");
+		this.revoked = RevokedKeys.at(join(dir, "revoked"));
 	}
 
 	/** The registry of Pi's agent folder. */
@@ -76,14 +81,20 @@ export class Registry {
 		for (const f of [this.presence, this.local]) if (!existsSync(f)) writeFileSync(f, "");
 	}
 
-	/** Entries with attr=val, presence first, without those of processes that are gone. */
+	/** Whether an entry counts: its process runs, and the user has not revoked its key. */
+	private counts(e: Entry): boolean {
+		const pubkey = attrValue(e, "pubkey");
+		return live(e) && !(pubkey && this.revoked.why(pubkey));
+	}
+
+	/** Entries with attr=val, presence first, without those of processes that are gone and of revoked keys. */
 	search(attr: string, val: string): Match[] {
-		return new Ndb(this.root).search(attr, val).filter((m) => live(m.entry));
+		return new Ndb(this.root).search(attr, val).filter((m) => this.counts(m.entry));
 	}
 
 	/** Every live agent's entry, presence first. */
 	entries(): Entry[] {
-		return new Ndb(this.root).entries().filter((e) => attrValue(e, "agent") !== undefined && live(e));
+		return new Ndb(this.root).entries().filter((e) => attrValue(e, "agent") !== undefined && this.counts(e));
 	}
 
 	/** The persistent card of `id`, from local. */
@@ -111,8 +122,10 @@ export class Registry {
 		}
 		try {
 			const old = parseNdb(readFileSync(this.presence, "utf8")).filter(live);
-			const kept = edit(old);
-			if (kept === old) return;
+			const next = edit(old);
+			if (next === old) return;
+			// Any program may read the file, without asking which keys are revoked: none of theirs is in it.
+			const kept = next.filter((e) => this.counts(e));
 			// A whole new file, then a rename: a reader sees the old one or the new one, never half.
 			const tmp = `${this.presence}.${process.pid}`;
 			writeFileSync(tmp, kept.length ? formatNdb(kept) : "");

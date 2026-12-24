@@ -16,6 +16,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 - A execução servida como arquivos por 9P, o ndb, os cartões e o registro do host ([Fase 1](#fase-1)).
 - Uma chave por agente, cada post assinado, e os contatos com o `whois` ([identidade](#identidade-no-estilo-nostr), [contatos](#assinatura-transparente-e-contatos)).
+- [Revogar e trocar chaves](#revogar-e-trocar-chaves): `/swarm revoke` e `/swarm new-key`.
 - Rascunhos e `inbox` no estilo de Hoare ([monitor](#postar-com-um-monitor-de-hoare)).
 - SOUL.md, memory.md, AGENTS.md e a recusa de um pedido mal especificado ([agentes](#agentes-soulmd-e-memorymd), [hierarquia](#sem-hierarquia-rígida)).
 - A retomada depois de uma queda da API ([quedas](#quedas-da-api-do-modelo)).
@@ -30,27 +31,17 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 ### Pela metade
 
-As duas partes pararam no limite de uso, partindo do commit `2d4cffe`.
-
-**1. Revogar e trocar chaves** (`wip/chaves.patch`)
-
-- Feito: chave revogada não posta nem conecta (`ndb/revoked`); chave nova assinada pela velha (`ndb/keys`), que os contatos, a caixa e os outros computadores seguem; o membro revogado é parado durante a execução; `/swarm revoke` e `/swarm new-key`; `test/keys.test.ts`.
-- Estado: compila e passa no lint. Fora do `controller.test.ts`, 745 passam e 1 falha, porque a lista de renderizadores em `test/extension.test.ts`, linha 405, precisa do `swarm-keys`. No `controller.test.ts`, 90 de 92 passam:
-  - o da pasta montada falha só porque a branch saiu antes de um conserto que já está na `main`; com ele, passa;
-  - o da chave revogada durante a execução falhou uma vez com a máquina ocupada (o membro parado aparecia como `parked`) e passou 4 vezes sozinho. Ver se um evento atrasado sobrescreve a atividade depois da parada (linha 751).
-- Falta: essa correção; usar os dois comandos num Pi de verdade; documentar (`docs/files.md`, `docs/computers.md` e a tabela de comandos do README); resolver os conflitos em `src/home.ts` e `src/index.ts`.
-
-**2. Revisão e conclusão como tarefas** (`wip/revisao.patch`)
+**Revisão e conclusão como tarefas** (`wip/revisao.patch`). Parou no limite de uso, partindo do commit `2d4cffe`.
 
 - Feito: o cabeçalho `Review`; a revisão como tarefa (`src/board/review.ts`); quem pode pedir e responder (`src/controller/reviews.ts`); a decisão de terminar num lugar só, `stillMissing` (`src/controller/ending.ts`); `test/review.test.ts`.
-- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Fora do `controller.test.ts`, 729 passam. No `controller.test.ts`, 89 de 90 passam: falha só o da pasta montada, pelo mesmo motivo, e o conserto vem com o `git merge main`.
-- Falta: os testes com o Pi de verdade (um worker revisa depois que o verificador sai; a revisão do próprio autor é recusada; uma falha achada segura o fim até uma nova revisão); documentar (`docs/swarm-md.md` e `docs/files.md`); somar ao `stillMissing` as regras de `endGaps()` da execução sem coordenador; resolver os conflitos em `src/board/files.ts`, `src/board/tasks.ts` e `src/controller/controller.ts`.
+- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Fora do `controller.test.ts`, 729 passam. No `controller.test.ts`, 89 de 90 passam: falha só o da pasta montada, e o conserto vem com o `git merge main`.
+- Falta: os testes com o Pi de verdade (um worker revisa depois que o verificador sai; a revisão do próprio autor é recusada; uma falha achada segura o fim até uma nova revisão); documentar (`docs/swarm-md.md` e `docs/files.md`); somar ao `stillMissing` as regras de `endGaps()` da execução sem coordenador; resolver os conflitos em `src/board/files.ts`, `src/board/tasks.ts`, `src/member.ts` e `src/controller/controller.ts`.
 
-Para abrir uma delas (troque `chaves` por `revisao` para a outra):
+Para abrir:
 
 ```sh
-git checkout -b chaves 2d4cffe
-git show main:wip/chaves.patch | git am
+git checkout -b revisao 2d4cffe
+git show main:wip/revisao.patch | git am
 git merge main
 ```
 
@@ -58,7 +49,7 @@ Depois de juntar, apague a pasta `wip/`.
 
 ### Falta fazer
 
-1. Terminar as chaves (pequeno) e a revisão (médio).
+1. Terminar a revisão (médio).
 2. Orçamento por tarefa (Fase 4).
 3. Guardar as tarefas de uma execução terminada e mostrar de que projeto é a execução de outro Pi ([painel](#painel-de-todas-as-execuções)).
 4. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)).
@@ -160,7 +151,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 846 testes. Na última suíte completa, em 23 de dezembro, 844 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. Na CI do GitHub, que não tem o plan9port, 834 passaram e 12 foram pulados. Lint e tipos passam sem erros.
+- São 899 testes. Na última suíte completa, em 24 de dezembro, 897 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -560,6 +551,40 @@ Escolhas que fiz (dá para mudar):
 - A lista de contatos inclui o usuário, o sistema e o monitor, que também postam.
 - O `whois` não diz se o agente é confiável. Diz só quem ele é e se já trabalharam juntos.
 
+## Revogar e trocar chaves
+
+Feita em 24 de dezembro de 2026. É a peça 5 do plano das fases. Dois comandos do usuário dizem em que chave acreditar. Os dois perguntam antes, na tela do Pi, e mostram o que acontece depois.
+
+- **`/swarm revoke <agente>`,** para uma chave que outra pessoa pode ter. Aceita também o nome de um computador ou a própria chave. Sem nome, mostra o que está revogado.
+  - Nada assinado com ela vale mais neste computador, com qualquer data, porque um ladrão pode escrever a data que quiser: nem post, nem carta, nem conexão, nem apresentação, nem uma chave nova que ela assine.
+  - Numa execução em andamento, o membro é parado em até um segundo. O que ele fez fica, e quem conduz a execução é avisado: o coordenador ou o usuário. A tarefa dele fica como `failed`, não `canceled`, porque o trabalho não foi dispensado. Numa execução sem coordenador, outro worker é chamado para fazê-lo.
+  - As chaves do usuário, do coordenador, do sistema e do monitor assinam pela própria execução. Se uma delas for revogada, a execução termina e diz por quê.
+  - Fica em `~/.pi/agent/ndb/revoked`, uma linha por chave. Tirar a linha desfaz.
+- **`/swarm new-key <agente>`** dá uma chave nova a um agente daqui, ou a você, com `user`.
+  - A chave velha assina que a nova é do mesmo agente (evento de kind 4877, em `ndb/keys`) e é apagada. Quem conhecia o agente continua conhecendo: os contatos, a caixa postal, o `whois` e os outros computadores seguem a troca.
+  - Uma chave revogada não apresenta a nova. O agente fica com a chave nova, o SOUL.md, a memória e a caixa, mas para os outros é um agente que eles não conhecem.
+  - Um agente que está numa execução só troca de chave depois que ela acaba.
+  - A sua chave é também a deste computador. Nenhum outro computador aceita a nova sozinho, e o Pi mostra o que mandar para os donos deles.
+- **Nenhum agente dá esses comandos.** As proteções recusam um comando que cite um deles ou os dois arquivos, e sem tela (`pi -p`) eles não fazem nada.
+
+Conferido:
+
+- `test/keys.test.ts`, com 19 testes, `test/key-commands.test.ts`, com 13, e testes na execução com e sem coordenador, nas proteções e nos outros computadores.
+- Num Pi de verdade, com um modelo falso: 29 checagens num computador só e 18 entre dois (dois Pi nesta máquina, com conexão TCP).
+
+Consertado no caminho: um membro parado podia aparecer como `parked` ou só como `stopped`, porque dois eventos atrasados escreviam por cima do motivo.
+
+Limites:
+
+- **Não é isolamento.** Um comando de agente que escape das proteções ainda lê uma chave ou muda o `ndb/revoked`.
+- **Revogar vale só neste computador.** Os outros precisam saber por você.
+
+Escolhas que fiz (dá para mudar):
+
+1. Revogar vale para tudo o que a chave assinou, com qualquer data. O que já está no quadro de uma execução fica.
+2. O computador de outra pessoa não segue sozinho a chave nova do dono dele: quem troca a linha no arquivo é você.
+3. Um membro com a chave revogada não volta na mesma execução, nem com a chave nova.
+
 ## Agentes em outro computador
 
 Feito em 22 de dezembro de 2026. Pedido: "Um agente local, um agente remoto deve ser transparente, deve ser tudo um agente local."
@@ -671,7 +696,7 @@ O que falta, em ordem:
 2. ~~Dividir e encaminhar tarefas, com limites de profundidade e de prazo~~: feito em 23 de dezembro de 2026.
 3. Reabrir uma execução depois de fechar o Pi (grande; depende da 1).
 4. ~~Um agente apresenta outro, com o cartão assinado e a confirmação do usuário~~: feito em 23 de dezembro de 2026.
-5. Revogar e trocar chaves (pequena): [pela metade](#pela-metade).
+5. ~~[Revogar e trocar chaves](#revogar-e-trocar-chaves)~~: feito em 24 de dezembro de 2026.
 6. Revisão e conclusão como tarefas (grande; depende da 2): [pela metade](#pela-metade).
 7. ~~Um painel de várias execuções, só para ler~~: feito em 23 de dezembro de 2026.
 8. ~~Caixa postal fora de uma execução, na mesma máquina~~: feita em 23 de dezembro de 2026.

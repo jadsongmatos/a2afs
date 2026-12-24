@@ -9,6 +9,7 @@ import { type AgentUp, agentsUp, handOver, noOneUp, plainReason } from "../board
 import { OUTSIDE_MAX } from "../board/store.ts";
 import { homesHere } from "../home.ts";
 import { cleanText, makeKey, postTemplate, signerOf } from "../identity.ts";
+import { YOU } from "../keys/revoked.ts";
 import { RESERVED } from "../plan.ts";
 import type { Registry } from "../registry.ts";
 import { USER } from "../types.ts";
@@ -53,6 +54,11 @@ export async function sendTyped(
 	}
 	makeKey(USER, env);
 	const user = signerOf(USER, env);
+	const revoked = registry.revoked.why(user.pubkey, YOU);
+	if (revoked) {
+		lost(to, `${revoked}, so nobody takes it as yours. /swarm new-key ${USER} makes a new one`);
+		return sent;
+	}
 	const up = new Map(agentsUp(registry).map((a) => [a.id, a]));
 
 	// To another computer the way a shell sends it: written to the agent's own address on this one.

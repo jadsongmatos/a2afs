@@ -54,6 +54,19 @@ describe("the agents a text names first", () => {
 });
 
 describe("a text typed to agents without a run", () => {
+	it("goes to no one once the user has revoked their own key, and says so", async () => {
+		const h = host("tester");
+		await run(h, ["ana"]);
+		h.registry.revoked.add(publicKeyOf("user", h.env)!, { name: "user" }, Date.parse("2026-12-23T10:15:00Z"));
+		expect(await send(h, "@ana @tester stop", ["ana", "tester"])).toEqual({
+			failed: ["ana", "tester"],
+			notes: [
+				"@ana, @tester did not get it: you revoked your own key on 23 December 2026, so nobody takes it as yours. /swarm new-key user makes a new one",
+			],
+		});
+		expect(waiting("tester", h.env)).toEqual([]);
+	});
+
 	it("is on the board of each one that is up, once per board, and in the mailbox of each that is not", async () => {
 		const h = host("tester");
 		const a = await run(h, ["ana", "bruno"]);

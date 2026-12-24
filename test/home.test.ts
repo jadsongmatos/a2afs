@@ -274,6 +274,23 @@ describe("other agents' files", () => {
 		expect(usersFiles(env)(join(root, "elsewhere", "hosts"))).toContain("which other computers the user accepts");
 	});
 
+	it("are, whoever asks, the files that say which keys the user revoked and which are new", () => {
+		const { root, env } = host();
+		makeHome("ana", env);
+		const dir = env.PI_CODING_AGENT_DIR;
+		for (const others of [othersFiles("ana", { env }), othersFiles("coordinator", { env }), usersFiles(env)])
+			for (const f of ["revoked", "keys"]) {
+				expect(others(join(dir, "ndb", f))).toBe(
+					`${join(dir, "ndb", f)} says which keys the user does not believe any more, and which are new: only the user reads or changes it, with /swarm revoke and /swarm new-key.`,
+				);
+				expect(others(join(root, "ndb", f))).toBeUndefined();
+			}
+		// A new key is written beside the old one, before it takes its place: it is as secret.
+		const key = join(dir, "agents", "ana", "key.new");
+		expect(othersFiles("ana", { env })(key)).toContain("is your secret key");
+		expect(othersFiles("bob", { env })(key)).toContain("is @ana's own");
+	});
+
 	it("are found through a symbolic link too", () => {
 		const { root, env, agents } = host();
 		makeHome("ana", env);

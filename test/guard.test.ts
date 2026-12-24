@@ -472,6 +472,32 @@ describe("other agents' files", () => {
 		expect(bashRefusal(ask, ctx)).toBeUndefined();
 	});
 
+	it("refuse any agent's command that would say whose key is believed, in a file or in a Pi of its own", () => {
+		const ndb = join(host, "agent", "ndb");
+		const files = [
+			`echo 'pubkey=${"a".repeat(64)}' >> ${join(ndb, "revoked")}`,
+			`rm ${join(ndb, "revoked")}`,
+			`sh -c "sed -i 1d ${join(ndb, "keys")}"`,
+		];
+		const pi = [
+			"pi -p '/swarm revoke ada'",
+			`pi -p "/swarm new-key user"`,
+			"tmux send-keys -t pi '/swarm  revoke ada' Enter",
+			"tmux send-keys -t pi /swarm\\ new-key\\ ada Enter",
+			"printf '/swarm revoke\n' | pi",
+		];
+		for (const others of [othersFiles("coordinator", { env }), usersFiles(env)]) {
+			for (const c of files) expect(othersRefusal(c, root, others, env), c).toContain("which keys the user does not");
+			for (const c of pi) expect(othersRefusal(c, root, others, env), c).toContain("are the user's");
+		}
+		for (const c of [...files, ...pi]) expect(bashRefusal(c, ctx), c).toMatch(/^Refused/);
+		// Words that only look alike are nobody's.
+		for (const c of ["grep -rn 'swarm revoke' docs", "ls src/swarm/new-key", "git log --grep='/swarm revoked'"]) {
+			expect(othersRefusal(c, root, usersFiles(env), env), c).toBeUndefined();
+			expect(bashRefusal(c, ctx), c).toBeUndefined();
+		}
+	});
+
 	it("refuse the coordinator's commands that name a member's files, in a shell script too", () => {
 		const sessions = join(runDir, "sessions");
 		const others = othersFiles("coordinator", { env, sessions: { root: sessions } });

@@ -1,15 +1,18 @@
 // Runs without a coordinator (SwarmPlan.noCoordinator), with real Pi members and a scripted model: the
 // members share out the work, and the run ends by itself.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type RunResults, STUCK_WAKES, SwarmController } from "../src/controller/controller.ts";
+import { publicKeyOf } from "../src/identity.ts";
+import { onDay } from "../src/keys/revoked.ts";
 import { buildPlan } from "../src/plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
+import { Registry } from "../src/registry.ts";
 import type { HostedModel } from "../src/types.ts";
-import { type Call, type Script, StubModel, stubAgentEnv } from "./helpers/stub-model.ts";
+import { type Call, type Script, type Step, StubModel, stubAgentEnv } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 const MODEL: HostedModel = {
@@ -28,7 +31,7 @@ const MODEL: HostedModel = {
  */
 interface Todo {
 	when?: () => boolean;
-	call: Call | (() => Call);
+	call: Step | (() => Step);
 }
 let todo: Record<string, Todo[]> = {};
 const script: Script = (r) => {
@@ -195,6 +198,58 @@ describe("a run without a coordinator, with real Pi members", () => {
 		const { system } = stub.requests.slice(from).find((x) => x.member === "worker-1")!;
 		expect(system).toContain("This run has no coordinator. Your brief comes from the user, who may be away.");
 		expect(system).toContain("It ends by itself once every task has its result, the work is signed off");
+	}, 90_000);
+
+	it("stops a member whose key the user revokes, tells the user, and has another one do its work", async () => {
+		const { revoked } = Registry.forAgentDir(env.PI_CODING_AGENT_DIR!);
+		// The model of worker-2 never answers: it is at work until something ends its turn.
+		const stuck: Todo = { call: { stream: ["hang"] } };
+		const lose = (id: string) => {
+			const on = onDay(revoked.add(publicKeyOf(id, env)!, { name: id }).at);
+			return `the key of ${id}${on}: the run takes no post and no connection with it any more, so ${id} is stopped. What it did and posted until now stays.`;
+		};
+		try {
+			const r = run(["worker-1", "worker-2"]);
+			todo = {
+				"worker-1": [
+					r.land(),
+					{ call: result("reader.py reads the rows.") },
+					{ when: () => r.asked().length > 0, ...r.land("writer.py") },
+					{ call: result("writer.py writes them.", { ref: 2 }) },
+				],
+				"worker-2": [stuck],
+			};
+			await r.c.start();
+			await until(() => r.by("worker-1", "result").length > 0);
+			const what = lose("worker-2");
+			await until(() => r.ends.length > 0);
+			expect(r.notices).toEqual([`You revoked ${what}`]);
+			const told = r.posts().filter((e) => e.from === "system" && e.text.startsWith("The user revoked"));
+			expect(told.map((e) => [e.to, e.text])).toEqual([[["user"], `The user revoked ${what}`]]);
+			expect(r.asked().map((e) => [e.to, e.text.split("\n")[1]])).toEqual([
+				[
+					["worker-1"],
+					"- worker-2 is not running any more, and #2 has no result: worker-1 takes it on, and posts what came of it with kind result and ref 2.",
+				],
+			]);
+			expect(r.ends[0]).toMatchObject({ outcome: "done" });
+			expect(r.ends[0]!.summary).toContain("- @worker-1, #2: writer.py writes them.");
+
+			// With nobody left to do it, the run ends and says what it lacks.
+			const alone = run(["worker-1"]);
+			todo = { "worker-1": [stuck] };
+			await alone.c.start();
+			await until(() => alone.c.snapshot().members[0]!.state === "working");
+			lose("worker-1");
+			await until(() => alone.ends.length > 0);
+			expect(alone.ends[0]!.outcome).toBe("stopped");
+			expect(alone.ends[0]!.cannotGoOn).toMatchObject({
+				reason: "no worker or verifier is running any more, so no one can be woken",
+				missing: ["@worker-1 is not running any more, and #1 has no result."],
+			});
+		} finally {
+			rmSync(revoked.path, { force: true });
+		}
 	}, 90_000);
 
 	it("asks again for what is missing only while something comes of it, and then stops, saying what it lacks", async () => {

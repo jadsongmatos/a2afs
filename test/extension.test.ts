@@ -423,6 +423,7 @@ describe("extension wiring", () => {
 				"swarm-agents",
 				"swarm-hosts",
 				"swarm-runs",
+				"swarm-keys",
 				"swarm-mail",
 				"swarm-typed",
 			]),
@@ -1901,6 +1902,63 @@ describe("/swarm hosts", () => {
 		} finally {
 			rmSync(file);
 		}
+	});
+});
+
+describe("/swarm revoke and /swarm new-key", () => {
+	it("are the user's, who answers first, and no tool of the session's does the same", async () => {
+		const f = fakePi();
+		const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
+		const [revoked, keys] = ["revoked", "keys"].map((n) => join(agentFolder, "ndb", n)) as [string, string];
+		const ada = join(agentFolder, "agents", "ada");
+		const call = (toolName: string, input: object) =>
+			f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as { reason?: string } | undefined;
+		makeHome("ada");
+		const first = makeKey("ada");
+		try {
+			// The first answer changes nothing.
+			await swarm("revoke ada");
+			await swarm("new-key @ada");
+			expect(f.titles.map((t) => t.split("\n")[0])).toEqual(["Revoke the key of @ada?", "Give @ada a new key?"]);
+			expect(f.selects.map((s) => s[0])).toEqual(["No, leave it as it is", "No, leave it as it is"]);
+			expect([publicKeyOf("ada"), existsSync(revoked), existsSync(keys)]).toEqual([first, false, false]);
+
+			f.answer((choices) => choices.find((c) => c.startsWith("Yes")));
+			await swarm("new-key ada");
+			const second = publicKeyOf("ada")!;
+			expect(second).not.toBe(first);
+			expect(readFileSync(keys, "utf8")).toMatch(new RegExp(`^was=${first} pubkey=${second} `));
+			await swarm("revoke ada");
+			expect(readFileSync(revoked, "utf8")).toMatch(new RegExp(`^pubkey=${second} revoked=\\S+ name=ada\n$`));
+			await swarm("revoke");
+			expect(f.drawEntry("swarm-keys").join("\n")).toContain("- The key of @ada on ");
+
+			// The session's own agent can neither write the files nor give the commands, with a swarm or without.
+			const refused = () => {
+				for (const [tool, input] of [
+					["bash", { command: `sed -i 1d ${revoked}` }],
+					["bash", { command: "pi -p '/swarm revoke user'" }],
+					["bash", { command: "tmux send-keys -t pi '/swarm new-key ada' Enter" }],
+					["write", { path: keys, content: "" }],
+				] as const)
+					expect(call(tool, input)?.reason, JSON.stringify(input)).toMatch(/^Refused: /);
+				expect(call("bash", { command: "grep -rn 'swarm revoke' docs" })).toBeUndefined();
+			};
+			refused();
+			await f.swarmPlan();
+			refused();
+		} finally {
+			for (const at of [ada, revoked, keys]) rmSync(at, { recursive: true, force: true });
+		}
+	});
+
+	it("take one word: a goal that starts with one of them is a goal", async () => {
+		const f = fakePi();
+		for (const goal of ["revoke old tokens in the API", "new-key rotation for the server"]) {
+			await f.commands.get("swarm")!.handler(goal, f.ctx);
+			expect(f.userMessages.at(-1)).toContain(goal);
+		}
+		expect(f.titles).toEqual([]);
 	});
 });
 

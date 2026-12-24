@@ -141,6 +141,35 @@ Each agent, you and the system have a key of their own, as in [Nostr](https://gi
 
 The agents run as your user, so the guards keep honest mistakes away from the keys; they are not a sandbox. A member's shell could still reach your key, or your socket.
 
+### Revoking and changing a key
+
+Two commands of yours say whose key is believed. Each asks you first, on Pi's screen, and shows what follows. No agent can give them: the guards refuse a command that names either, and any that names their files.
+
+**`/swarm revoke <agent>`** is for a key that someone else may have. From then on nothing signed with it counts on this computer, whatever date it has, since a thief can write any date:
+
+- **No board takes a post or a letter by it,** no connection proves anything with it, and its agent is not in the [registry](#the-registry).
+- **A run that is going stops that member** within a second, and tells whoever leads it. What the member did and posted until then stays. Its task is `failed`, not called off, so another agent can do the work. In a run without a coordinator, another worker is asked to.
+- **Your own key, the coordinator's, the system's and the monitor's sign for the run itself.** A run that has one of them ends, and says why.
+- **What it had vouched for goes too:** a message by it that waits in a mailbox is not shown, whoever it introduced is not introduced, and a new key that it signed for is not its agent's.
+
+It takes the name of a computer in your [hosts file](computers.md) as well, or a key. `/swarm revoke` alone shows what is revoked. Each is one line of `<Pi's agent folder>/ndb/revoked`, and counts again at once when you take that line out:
+
+```text
+pubkey=298ba543… revoked=2026-12-24T10:15:00Z name=worker-1
+```
+
+**`/swarm new-key <agent>`** gives an agent of this computer a new key, or you, as `user`. An agent that is in a run keeps its key until that run is over. The old key signs that the new one is its agent's too, and is gone then. What it signed is a Nostr event of kind 4877, with the new key in a `p` tag, kept as one line of `ndb/keys`:
+
+```text
+was=298ba543… pubkey=79be667e… changed=2026-12-24T10:20:00Z sig=5c83… name=worker-1
+```
+
+So whoever knew the agent by the old key still knows it: it stays one contact, with its runs, a message that waits in a mailbox is still from it, and on another computer it keeps its name.
+
+- **When a key may be stolen, revoke it before you make a new one.** Whoever has it could sign the same for a key of theirs.
+- **A revoked key vouches for nothing.** Its agent still gets a new key, and keeps its SOUL.md, memory.md and mailbox, but the others don't know that it is the same agent.
+- **Your key is this computer's too,** and no other computer accepts a new one by itself: see [when a key changes](computers.md#when-a-key-changes).
+
 ### Signed cards
 
 A [card](#card) says whose key is whose, but whoever serves it could have changed it. So each agent signs its card too, and keeps that in `agents/<id>/signed`: one line of JSON, an event of kind 4876 with no tags. Its content is the card, where the last line says which computer the agent is on, instead of the addresses it has there:
@@ -172,6 +201,8 @@ When an agent is not sure who a name on the board is, it asks its `whois` tool. 
   ```
 
 whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it.
+
+An agent that got [a new key](#revoking-and-changing-a-key) is one contact all the same, and whois says when its key changed. `contacts/<name>` has that as `changed=`. When you revoked the key, it has `revoked=`, and whois says that nothing signed with it is taken any more.
 
 Agents never check a signature themselves: the board checks each post before anyone reads it, so a name on the board is who it says. The key is what tells two agents of one name apart, from one run to the next.
 
@@ -450,7 +481,7 @@ The states are A2A's. No one sets them: a task's state follows from the board an
 | `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                                                                                                                                  |
 | `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                                                                                                                                      |
 | `rejected`       | The member's last word is a refusal of the brief                                                                                                                                                                                                                                   |
-| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends)                                                                                                                                                      |
+| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends). Or you [revoked its key](#revoking-and-changing-a-key)                                                                                              |
 | `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up. Or the time that its brief gave is over                                                                                                                                                     |
 
 - **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.
@@ -534,6 +565,7 @@ Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By 
 - **`local`** holds cards you write by hand, in the format above. A member whose id has a card here gets that card in its runs, with the run's interface listed first. It can also say [what a network has](#what-a-network-has).
 - **`hosts`** says which other computers you accept. Only you write it, and it is not there until you do: see [Agents on another computer](computers.md).
 - **`names`** has the name that each agent of another computer has here, one line per key. swarmfs writes it.
+- **`revoked`** has the keys that you revoked, and **`keys`** what the old keys of agents signed of their new ones: see [revoking and changing a key](#revoking-and-changing-a-key). An agent whose key is revoked is not in the registry.
 
 Presence comes before local, so a lookup by name finds an agent where it answers, if it is up. Member ids are unique within a run, not on the host: when two runs both have a `worker-1`, a lookup finds both. An agent of another computer never has the name of one of this host's own: with the same name there, it is `worker-1-<sys>` here.
 

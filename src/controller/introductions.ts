@@ -15,6 +15,7 @@ import { agentsUp } from "../board/outside.ts";
 import type { BoardDraft } from "../board/store.ts";
 import { publicKeyOf } from "../identity.ts";
 import type { SignedCard } from "../introduction.ts";
+import { latestKey } from "../keys/changes.ts";
 import { agentDir, type Registry } from "../registry.ts";
 import { acceptHost, hostsPath, readHosts, sysProblem } from "../remote/hosts.ts";
 import { Names } from "../remote/names.ts";
@@ -120,7 +121,7 @@ export class Introductions implements AlsoAsked {
 		const { env } = this.host;
 		const { pubkey } = who.computer;
 		if (pubkey === this.self) {
-			if (publicKeyOf(who.agent, env) === who.pubkey) return who.agent;
+			if (publicKeyOf(who.agent, env) === latestKey(who.pubkey, env)) return who.agent;
 			throw new Error(`${who.agent} is no agent of that computer, though its card says so`);
 		}
 		const sys = this.sysOf(pubkey);
@@ -244,7 +245,7 @@ export class Introductions implements AlsoAsked {
 	private look(): void {
 		const up = this.accepted.size ? agentsUp(this.host.registry) : [];
 		for (const [key, o] of this.accepted) {
-			const name = up.find((a) => a.pubkey === key)?.id;
+			const name = up.find((a) => a.pubkey === latestKey(key, this.host.env))?.id;
 			if (!name) continue;
 			this.accepted.delete(key);
 			const wake = o.about.to.filter((id) => id !== USER);

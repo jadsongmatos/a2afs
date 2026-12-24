@@ -52,7 +52,7 @@ import type { Introduced } from "../contacts.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
 import { type Computer, cardContent, checkCard, introducedTo, signCard, withCard } from "../introduction.ts";
 import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
-import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
+import { attrValue, type Entry, formatNdb, type Pair, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
 import { OREAD, OTRUNC, QTFILE } from "../ninep/fcall.ts";
 import { NONE } from "../ninep/server.ts";
@@ -124,6 +124,8 @@ export interface SwarmFilesSource {
 	suggest?: Node;
 	/** A member's status line, when it is not in its view here: another computer has it (remote/import.ts). */
 	status?(id: MemberId): Promise<string>;
+	/** What the user's files say of a key (../keys/changes.ts aboutKey), for contacts/<name>. */
+	aboutKey?(pubkey: string): Pair[];
 	/** The agents outside the run (outside.ts), which its tree has after its own. */
 	outside?: {
 		/** Those that are up. */
@@ -712,14 +714,19 @@ export function swarmFiles(src: SwarmFilesSource): {
 	};
 	const awayText = (id: string): string | undefined => {
 		const card = src.outside?.awayCard(id);
-		return card && formatNdb([[...cardToNdb(id, card), [OUTSIDE_MARK, MAILBOX_MARK]]]) + awayStatus(id);
+		return card && contactOf([...cardToNdb(id, card), [OUTSIDE_MARK, MAILBOX_MARK]], card.pubkey) + awayStatus(id);
 	};
 	const listed = (path: string, children: () => Node[], other: (name: string) => Node | undefined): Node => ({
 		...dir(path, children),
 		lookup: (name) => children().find((n) => n.name === name) ?? other(name),
 	});
 
-	// contacts/<name>: who each author of the board is, for anyone in doubt about a name.
+	// contacts/<name>: who each author of the board is, for anyone in doubt about a name, and what became
+	// of its key, if the user has revoked it or its agent had another before.
+	function contactOf(entry: Entry, pubkey: string | undefined): string {
+		const about = (pubkey && src.aboutKey?.(pubkey)) || [];
+		return formatNdb([about.length ? [...entry, about] : entry]);
+	}
 	const keys = () => new Map([...(src.keys?.() ?? []), ...(src.outside?.guests ?? [])]);
 	const people = () => {
 		const ids = [...agents().map((v) => v.id), ...keys().keys()];
@@ -729,29 +736,28 @@ export function swarmFiles(src: SwarmFilesSource): {
 		const card = src.card(id);
 		const v = src.views().find((x) => x.id === id);
 		const status = v ? statusLine(v) : "";
-		if (card) return cardText(id, card) + status;
+		if (card) return contactOf(cardToNdb(id, card), card.pubkey) + status;
 		const away = awayText(id);
 		if (away) return away;
 		const guest = src.outside?.guests.has(id);
 		const about =
 			ABOUT[id] ??
 			(guest ? "An agent outside this run that has posted here. It is not up now." : "An author on this board.");
-		return (
-			formatNdb([
-				[
-					[
-						{ attr: "agent", val: id },
-						{ attr: "pubkey", val: keys().get(id) ?? "" },
-					],
-					[{ attr: "description", val: about }],
-					...(guest ? [[OUTSIDE_MARK]] : []),
-				],
-			]) + status
-		);
+		const pubkey = keys().get(id) ?? "";
+		const entry = [
+			[
+				{ attr: "agent", val: id },
+				{ attr: "pubkey", val: pubkey },
+			],
+			[{ attr: "description", val: about }],
+			...(guest ? [[OUTSIDE_MARK]] : []),
+		];
+		return contactOf(entry, pubkey) + status;
 	};
 	const contactFile = (id: string) => textFile(`/contacts/${id}`, () => contactText(id));
 	/** One outside the run: its card, with the mark that says so. Its file has its status too, if it answers. */
-	const outsideText = (a: { id: string; card: AgentCard }) => formatNdb([[...cardToNdb(a.id, a.card), [OUTSIDE_MARK]]]);
+	const outsideText = (a: { id: string; card: AgentCard }) =>
+		contactOf([...cardToNdb(a.id, a.card), [OUTSIDE_MARK]], a.card.pubkey);
 	const outsideContact = (a: { id: string; card: AgentCard }) =>
 		askedFile(`/contacts/${a.id}`, async () => outsideText(a) + (await src.outside!.status(a.id).catch(() => "")));
 	const contacts: Node = listed(
@@ -976,6 +982,8 @@ export class BoardFiles {
 	 */
 	async post(post: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
+		// An agent outside the run may have a new key since the last post (../keys/changes.ts).
+		this.keys = undefined;
 		const draft = await withCard(post, (id) => this.signedCard(c, id));
 		const d = draft.kind === "brief" ? await this.aboutTask(c, draft) : draft;
 		const signed = this.signer ? await signDraft(c, this.signer, d, (id) => this.keyOf(c, id)) : d;

@@ -44,8 +44,11 @@ export interface Standing {
 	told: number;
 	/** It goes on by itself: it is in a turn, or one is on its way. */
 	busy: boolean;
-	/** Its session is over: the user stopped it, or its process ended, as `activity` says, and is not started again. */
-	over?: "stopped" | "exited";
+	/**
+	 * Its session is over: the user stopped it, or revoked its key, or its process ended, as `activity`
+	 * says, and is not started again.
+	 */
+	over?: "stopped" | "revoked" | "exited";
 	/** What it does now, in words, as its status file says. */
 	activity: string;
 }
@@ -499,6 +502,8 @@ export function taskFiles(
 			return { state: p.told ? "working" : "submitted" };
 		}
 		if (s?.over === "stopped") return { state: "canceled", why: `the user stopped @${p.id}` };
+		// Its work was not called off: someone else may do it.
+		if (s?.over === "revoked") return { state: "failed", why: `the user revoked the key of @${p.id}` };
 		if (s?.over === "exited")
 			return { state: "failed", why: `@${p.id}'s ${s.activity}: a post that names it gives it one more try` };
 		if (!s || !p.told) return { state: "submitted" };

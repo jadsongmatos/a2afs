@@ -25,7 +25,9 @@
 //
 // Its author's process, or the board that took it, has signed it (../identity.ts), and whoever reads it
 // checks that against the key this host has for the author. A file that does not check, one written by
-// hand for instance, is nobody's word: it is set aside, and not shown as from anyone.
+// hand for instance, is nobody's word: it is set aside, and not shown as from anyone. Nor is one signed
+// with a key that the user has revoked by the time it is read (../keys/revoked.ts), whatever its date: a
+// thief can write any date. One whose author has a new key meanwhile is still its author's.
 //
 // Agents that are up get a post on their board. A brief goes to no mailbox: it asks for work in a run
 // that is going on. A message that introduces an agent (../introduction.ts) has the header Introduces, and
@@ -38,7 +40,9 @@ import { isAgentId } from "../a2a.ts";
 import { type Introduced, keepIntroduced } from "../contacts.ts";
 import { hasHome, mailboxOf } from "../home.ts";
 import { eventOf, makeKey, POST_KINDS, publicKeyOf, verifyEvent } from "../identity.ts";
-import { introducedTo } from "../introduction.ts";
+import { introducedTo, postRefused } from "../introduction.ts";
+import { latestKey } from "../keys/changes.ts";
+import { RevokedKeys } from "../keys/revoked.ts";
 import { namesIn, shownText, signatureIn, signatureLines, splitMessage } from "../message.ts";
 import { RESERVED } from "../plan.ts";
 import { agentDir } from "../registry.ts";
@@ -110,10 +114,16 @@ export function parseMail(text: string): Message {
 	};
 }
 
-/** Whether `pubkey` is the key of `name` here: an author of this host, or another computer's agent that has that name here. */
+/**
+ * Whether `pubkey` is the key of `name` here, or was until it changed it (../keys/changes.ts): an author of
+ * this host, or another computer's agent that has that name here.
+ */
 function isKeyOf(name: string, pubkey: string, env: NodeJS.ProcessEnv): boolean {
+	const keys = [pubkey, latestKey(pubkey, env)];
 	const own = publicKeyOf(name, env);
-	return own ? own === pubkey : new Names(namesPath(agentDir(env)), () => false).of(pubkey)?.name === name;
+	if (own) return keys.includes(own);
+	const names = new Names(namesPath(agentDir(env)), () => false);
+	return keys.some((k) => names.of(k)?.name === name);
 }
 
 /** Whom the message introduces to `id`, for its contacts, if anyone. */
@@ -125,6 +135,8 @@ function check(id: string, m: Message, env: NodeJS.ProcessEnv): void {
 	if (!e) throw new Error("it is not signed");
 	const bad = verifyEvent(e);
 	if (bad) throw new Error(`its signature does not check, since ${bad}`);
+	const why = postRefused(e, RevokedKeys.forAgentDir(agentDir(env)).why);
+	if (why) throw new Error(why);
 	if (!isKeyOf(m.from, e.pubkey, env)) throw new Error(`the key that signed it is not ${m.from}'s`);
 	const who = introducedBy(id, m);
 	if (who && !isKeyOf(who.name, who.pubkey, env)) throw new Error(`the card in it is not ${who.name}'s`);
@@ -206,8 +218,8 @@ function given(m: Message): string {
 function notShown(odd: Mail[], cur: string): string {
 	const files = odd.map((m) => `${basename(m.file)} (${m.bad})`).join(", ");
 	return odd.length === 1
-		? `A file in your mailbox is not shown, since it did not come from who it says: ${files}. The user finds it in ${cur}.`
-		: `${odd.length} files in your mailbox are not shown, since they did not come from who they say: ${files}. The user finds them in ${cur}.`;
+		? `A file in your mailbox is not shown, since nothing shows that it came from who it says: ${files}. The user finds it in ${cur}.`
+		: `${odd.length} files in your mailbox are not shown, since nothing shows that they came from who they say: ${files}. The user finds them in ${cur}.`;
 }
 
 /**

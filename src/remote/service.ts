@@ -6,11 +6,14 @@
 // All of it follows the hosts file (hosts.ts), which has only what the user accepts. Without one nothing here
 // happens at all: no timer, no key, no connection. A change to it is followed within two looks, also
 // on the connections that are open: a computer taken out is cut off, and an agent no longer offered
-// is off the list the other end has.
+// is off the list the other end has. So is a key that the user revokes (../keys/revoked.ts): that of a
+// computer cuts it off, that of an agent takes the agent off, and this computer's own ends them all. With
+// a new key of its own, every connection begins again, and the other computers have to accept that one.
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { agentsDir } from "../home.ts";
 import { makeKey, publicKeyOf, type Signer, signerOf } from "../identity.ts";
+import { YOU } from "../keys/revoked.ts";
 import { attrValue } from "../ndb.ts";
 import { shellPath } from "../paths.ts";
 import { agentDir, Registry } from "../registry.ts";
@@ -55,7 +58,7 @@ export class Remote {
 	private times: Times;
 	private keys: { user: Signer; system: Signer } | undefined;
 	private names: Names | undefined;
-	/** What the hosts file says, its stamp when it was read, and its stamp at the last look. */
+	/** What the hosts file says; and the stamp of all that it depends on, when it was read and at the last look. */
 	private hosts: Hosts | undefined;
 	private read = "";
 	private seen = "";
@@ -83,7 +86,7 @@ export class Remote {
 		this.timer = setInterval(() => void this.look(), this.times.tickMs);
 		this.timer.unref();
 		// The file as it is now: nobody has just begun to change it.
-		this.seen = stampOf(this.path);
+		this.seen = this.stamp();
 		await this.look();
 	}
 
@@ -92,6 +95,10 @@ export class Remote {
 		clearInterval(this.timer);
 		this.timer = undefined;
 		await this.looking;
+		await this.forget();
+	}
+
+	private async forget(): Promise<void> {
 		await this.drop();
 		this.hosts = undefined;
 		this.read = "";
@@ -124,9 +131,21 @@ export class Remote {
 		return this.looking;
 	}
 
+	private stamp(): string {
+		return [this.path, this.registry.revoked.path].map(stampOf).join("\n");
+	}
+
+	/** Whether this computer's user or system has another key by now than the one in use here (/swarm new-key). */
+	private rekeyed(): boolean {
+		const own = Object.entries(this.keys ?? {}) as [string, Signer][];
+		return own.some(([id, { pubkey }]) => (publicKeyOf(id, this.env) ?? pubkey) !== pubkey);
+	}
+
 	private async once(): Promise<void> {
+		// What is open proved a key that this computer has no more: all of it begins again.
+		if (this.hosts && this.rekeyed()) await this.forget();
 		// An editor may be half way through writing the file: it is read once a look finds it unchanged.
-		const stamp = stampOf(this.path);
+		const stamp = this.stamp();
 		const changed = stamp !== this.read && stamp === this.seen;
 		this.seen = stamp;
 		if (changed) {
@@ -145,9 +164,9 @@ export class Remote {
 		if (mine) await this.apply(this.hosts);
 		if (this.hosts.listen && !this.listener) await this.listen(this.hosts.listen);
 		this.warn([...this.hosts.problems.map((p) => `${this.path}: ${p}`), ...(this.trouble ? [this.trouble] : [])]);
-		// An agent of this host's own may have taken the name of another computer's.
+		// An agent of this host's own may have taken the name of another computer's, or its key be revoked.
 		const presence = stampOf(this.registry.presence);
-		if (presence !== this.presence) {
+		if (presence !== this.presence || changed) {
 			this.presence = presence;
 			for (const p of this.peers.values()) await p.renamed();
 		}
@@ -159,11 +178,9 @@ export class Remote {
 			this.hosts = undefined;
 			return;
 		}
-		if (!this.keys) {
-			makeKey(USER, this.env);
-			makeKey("system", this.env);
-			this.keys = { user: signerOf(USER, this.env), system: signerOf("system", this.env) };
-		}
+		makeKey(USER, this.env);
+		makeKey("system", this.env);
+		this.keys = { user: signerOf(USER, this.env), system: signerOf("system", this.env) };
 		this.hosts = readHosts(this.path, this.keys.user.pubkey);
 		this.trouble = linkProblem();
 	}
@@ -237,7 +254,7 @@ export class Remote {
 		try {
 			this.listener = await listenTls(at, {
 				signer: this.keys!.user,
-				accepted: (pubkey) => this.peers.has(pubkey),
+				accepted: (pubkey) => this.accepts(pubkey),
 				connected: (sock, pubkey, way) => {
 					const p = this.peers.get(pubkey);
 					// The end that dialed asks: this one serves; and the other way round.
@@ -252,6 +269,12 @@ export class Remote {
 		} catch (err) {
 			this.trouble = `cannot listen at ${at}: ${(err as Error).message}`;
 		}
+	}
+
+	/** Whether a computer may connect, by its user's key: neither that nor this one's own has just been revoked. */
+	private accepts(pubkey: string): boolean {
+		const { why } = this.registry.revoked;
+		return this.peers.has(pubkey) && !why(pubkey) && !why(this.keys!.user.pubkey);
 	}
 
 	private async drop(): Promise<void> {
@@ -273,7 +296,10 @@ export class Remote {
 		const file = shellPath(this.path, this.env.HOME || homedir());
 		const now = this.hosts ?? readHosts(this.path, key);
 		const listens = this.listening ?? now?.listen;
-		const out = [`This computer's key: ${key}`];
+		const revoked = this.registry.revoked.why(key, YOU);
+		const out = [
+			`This computer's key: ${key}${revoked ? `. It is not believed any more: ${revoked}. /swarm new-key ${USER} makes a new one.` : ""}`,
+		];
 		if (!now) out.push(`No other computer is accepted, and nothing listens: there is no ${file}.`);
 		else {
 			const holder = this.claimed ? undefined : this.registry.holder(CLAIM);
@@ -291,6 +317,8 @@ export class Remote {
 		const wrong = [...(now?.problems ?? []), ...(trouble ? [trouble] : [])];
 		for (const p of this.peers.values()) wrong.push(...p.problems.map((x) => `${p.sys}: ${x}`));
 		if (wrong.length) out.push(["To put right:", ...wrong.map((w) => `- ${w}`)].join("\n"));
+		// Nobody should accept this computer by a key that it is about to lose.
+		if (revoked) return out.join("\n\n");
 		out.push(
 			`To accept a computer, write its entry in ${file}, with the key that its own /swarm hosts shows. Its user accepts this one with this entry, in their file:`,
 			// One attribute per line: a line that the screen breaks in two is another entry when it is pasted.
