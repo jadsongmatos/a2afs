@@ -15,7 +15,10 @@ const members = [
 	{ id: "worker-1", role: "worker", brief: "Write reader.py" },
 	{ id: "verifier", role: "verifier", brief: "Check it" },
 ];
-/** Both members read the board and park. A question typed to worker-1 it answers to the user. */
+/**
+ * Both members read the board and park. A question typed to worker-1 it answers to the user, whether
+ * that wakes it or comes when it is about to park, in the same turn.
+ */
 const script: Script = (r) => {
 	if (r.member === "coordinator") {
 		if (r.lastUser.includes("Plan a swarm") && r.step === 0)
@@ -24,8 +27,7 @@ const script: Script = (r) => {
 	}
 	if (r.step === 0) return { tool: "read_board" };
 	const asked = JSON.stringify(r.messages.slice(-2)).includes("which encoding");
-	if (r.member === "worker-1" && r.step === 1 && asked)
-		return { tool: "post_message", args: { text: "@user utf-8, always" } };
+	if (r.member === "worker-1" && asked) return { tool: "post_message", args: { text: "@user utf-8, always" } };
 	return { tool: "swarm_wait" };
 };
 
