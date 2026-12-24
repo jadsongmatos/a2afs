@@ -112,6 +112,7 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 
 ```json
 {
+	"always": true,
 	"maxActiveTurns": 4,
 	"budgetUsd": 2,
 	"board": { "maxLen": 4000, "minPostGapS": 5, "maxPosts": 40, "wake": ["mention"] },
@@ -127,6 +128,7 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 
 | Setting                                           | Default          | Does                                                                                                                                                                                                             |
 | ------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `always`                                          | true             | `true`: work that you ask for goes to a swarm, and [no command is needed](#no-command-is-needed). `false`: only `/swarm <goal>` plans one                                                                        |
 | `coordinator`                                     | true             | `true`: your session coordinates the run. `false`: [no agent does](#a-run-without-a-coordinator). When you start a run, you can still choose the other                                                           |
 | `maxActiveTurns`                                  | 2                | Member turns in flight at once, the coordinator's included; other wakes queue                                                                                                                                    |
 | `budgetUsd`                                       | none             | No new turn starts once the spend so far, plus a reserve for each turn in flight, would reach it                                                                                                                 |
@@ -141,6 +143,19 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 | `suggestAgents`                                   | 3                | How many times the agents of one run may ask you for a new agent, or for the computer of one that was introduced; nothing happens without your yes, and 0 turns this off ([below](#new-agents-while-a-run-goes)) |
 
 `post_message` refuses a post over `maxLen`, a second post within `minPostGapS` seconds, or a post past `maxPosts`. It returns a tool error that says what to do, for example `Post not sent: wait 3s; the board allows one post every 5s per member.` `wake` sets who a post wakes: `mention` (the default) wakes the members it @mentions, `thread` also wakes everyone in the thread of the post it replies to (`ref`), and `channel` wakes every member.
+
+### No command is needed
+
+While swarmfs is on, you ask for work as in any Pi session, and your session's agent plans a swarm for it.
+
+- **What goes to a swarm:** work that makes or changes files of the project, however small. The agent looks around in a few calls, then proposes the members and their briefs. Nothing runs until you choose **Start**.
+- **What the agent does itself:** it answers questions, reads and reviews, runs commands and uses git. It also writes the files that only say how agents work here: `AGENTS.md`, `SWARM.md` and those in `.pi/`.
+- **You can have the work done in your session.** When Pi shows the plan, choose **Do it in this session, without a swarm**. The agent then does it, and what you ask of it later, until it proposes another plan.
+- **The agent is held to this.** Until you choose that, its `write` and `edit` are refused for the project's files, and it is told to plan. If it plans nothing even so, it is reminded once, and then Pi tells you. A command that writes a file is not stopped.
+- **`/swarm <goal>` plans a swarm for anything,** also for what the agent would do itself, such as a review.
+- **To have a swarm only when you ask for one,** set `always` to `false`. Your session's agent then works as in any Pi session until you type `/swarm <goal>`.
+
+While a run goes, your session's agent plans no other: it gives that run what more you ask for. `pi -p` plans none at all, since nobody can start one there.
 
 ### When a run may end
 

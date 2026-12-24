@@ -59,12 +59,12 @@ pi --provider llamacpp --model qwen3.5-9b
 On its first start Pi shows a one-time Radius intro; press Escape to close it (Enter opens Radius sign-up). Then type:
 
 ```text
-/swarm Build a tiny word-count tool in Python. One worker writes wordcount.py with a function count(text) that returns (lines, words, chars), plus a command-line entry point that prints them for a file. Another worker writes test_wordcount.py with three unittest tests for count(). Use paths relative to the project folder. A verifier then runs python3 -m unittest -v and reports whether the tests pass. Finish only after the verifier reports.
+Build a tiny word-count tool in Python. One worker writes wordcount.py with a function count(text) that returns (lines, words, chars), plus a command-line entry point that prints them for a file. Another worker writes test_wordcount.py with three unittest tests for count(). Use paths relative to the project folder. A verifier then runs python3 -m unittest -v and reports whether the tests pass. Finish only after the verifier reports.
 ```
 
-Press `Enter` to start the team Pi proposes. The tray above the editor shows each member working, and `alt+s` opens the board. When the verifier has reported, the coordinator finishes the run, and the tool and its tests are on the branch `swarm/<run-id>/main`. Your own checkout is left as it was.
+Pi proposes a team for the work. Press `Enter` to start it. The tray above the editor shows each member working, and `alt+s` opens the board. When the verifier has reported, the coordinator finishes the run, and the tool and its tests are on the branch `swarm/<run-id>/main`. Your own checkout is left as it was.
 
-This excerpt is from a run of this prompt on a GPU, which finished in 3.6 minutes. worker-1 has committed `wordcount.py` and worker-2 is writing the tests. The verifier then reports, and the team branch holds both commits:
+This excerpt is from a run of this prompt on a GPU, given with `/swarm` before it, which finished in 3.6 minutes. worker-1 has committed `wordcount.py` and worker-2 is writing the tests. The verifier then reports, and the team branch holds both commits:
 
 ```text
 ⬡ wordcount-tool  1m 30s · 12 posts · #12 verifier → worker-2 @worker-2 I verified wordcount.py (commit 7ae7506)

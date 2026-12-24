@@ -1,0 +1,48 @@
+// The user need not ask for a swarm (SwarmPolicy.always). While none runs, this session's agent plans one
+// for any work on the project's files, and does the rest itself: a question needs no team. The plan's
+// dialog is still the user's: they start the swarm there, or have the work done in this session.
+import { basename, sep } from "node:path";
+import { inProject, toolPath } from "./paths.ts";
+import { howToPlan, type PlanningOptions } from "./plan.ts";
+import { projectRoot } from "./prompts.ts";
+
+/** Files of the project that only say how agents work in it: this session's to write, as those in .pi/ are. */
+const FOR_AGENTS = new Set(["AGENTS.md", "AGENTS.override.md", "SWARM.md"]);
+
+/** Whether a swarm's members would write this file, which a tool of this session names: it is one of the project's. */
+export function isTeamWork(path: string, cwd: string): boolean {
+	const rel = inProject(toolPath(path, cwd), projectRoot(cwd));
+	return rel !== undefined && !FOR_AGENTS.has(basename(rel)) && !rel.split(sep).includes(".pi");
+}
+
+/** Why this session's agent does not write such a file itself. */
+export const TEAM_WORK =
+	"Refused: a swarm does the work on this project's files, and the user starts it from your plan. Call swarm_plan now. They can also choose there that you do this work yourself.";
+
+/** Whether a reply ends with a question: then the turn is the user's, and a reminder to plan would be in its way. */
+export const endsAsking = (reply: string): boolean => /\?[^\p{L}\p{N}]*$/u.test(reply);
+
+/** What it is told of a run that no agent coordinates, on top of the run's own prompt: more work is that run's. */
+export const MORE_WORK =
+	"When the user asks for more work on the project's files while it goes, ask one of them for it: a post of kind brief makes it a task of the run.";
+
+/** What it is told while no swarm runs. `here`: the user chose, in the last plan's dialog, to have the work done in this session. */
+export const alwaysPrompt = (opts: PlanningOptions & { here?: boolean } = {}): string =>
+	[
+		"The user works with swarms: teams of agents that do the work, each in a workspace of its own. They do not have",
+		"to ask for one. When they ask for work that makes or changes files of this project, however small, plan a",
+		"swarm for it. They see the plan, and start it or have you do the work yourself. If you cannot tell what they",
+		"want, ask them before you plan.",
+		"What changes no file of the project is yours to do, with no swarm: answer questions, read, explain and review,",
+		"run a command, use git. So are the files that only say how agents work here: AGENTS.md, SWARM.md and those in .pi/.",
+		...(opts.here
+			? [
+					"",
+					"The user chose to have the last work done here, without a swarm. Go on with it yourself, and with what they",
+					"ask of it later. Plan a swarm for other work.",
+				]
+			: []),
+		"",
+		"How to plan one:",
+		...howToPlan(opts),
+	].join("\n");

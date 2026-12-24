@@ -27,6 +27,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - O vigia do modelo mudo ([quedas](#quedas-da-api-do-modelo)) e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 - [Agentes em outro computador](#agentes-em-outro-computador).
 - A [caixa postal](#caixa-postal), o [agente padrão e o template](#o-agente-padrão-e-o-template) e [o que se digita no Pi](#o-que-se-digita-no-pi).
+- [Sem digitar `/swarm`](#sem-digitar-swarm): o agente da sessão propõe um enxame para o trabalho que você pede.
 - O [agente da sua sessão](#o-agente-da-sua-sessão) com pasta como a dos outros, e `pi --agent <nome>` para abrir o Pi como outro agente.
 - O [painel de todas as execuções](#painel-de-todas-as-execuções) e a [execução sem coordenador](#execução-sem-coordenador).
 - [Nada continua rodando quando o Pi fecha](#fechar-o-pi).
@@ -135,7 +136,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 933 testes. Na última suíte completa, em 24 de dezembro, 931 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 968 testes. Na última suíte completa, em 24 de dezembro, 966 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -818,6 +819,24 @@ Escolhas que dá para mudar:
 O teste com o Pi de verdade achou um defeito, já corrigido: por RPC, o Pi só lê respostas depois de abrir a sessão, e a pergunta "criar este agente?" o fazia fechar calado.
 
 Testes: `test/session-agent.test.ts`, `test/open-as.test.ts` (Pi de verdade com o modelo falso), `test/no-coordinator.test.ts` e `test/extension.test.ts`.
+
+### Sem digitar `/swarm`
+
+Feito em 24 de dezembro de 2026 (`src/always.ts`). Pedido: "Não precisa do comando /swarm quando essa extensão está ativa ela considera que vai usar sempre". Referência: [docs/swarm-md.md](docs/swarm-md.md#no-command-is-needed).
+
+- **Você pede o trabalho como em qualquer sessão do Pi.** Se ele cria ou muda arquivos do projeto, o agente da sessão propõe um enxame. Nada roda antes de você escolher Start.
+- **O resto o agente faz sozinho:** responder, ler, rever, rodar comandos e usar o git. Também escreve o que só diz como os agentes trabalham: `AGENTS.md`, `SWARM.md` e o que está em `.pi/`.
+- **Quando o plano aparece, dá para escolher "Do it in this session, without a swarm".** O agente faz ali aquele trabalho e o que você pedir dele depois, até propor outro plano.
+- **A regra não fica só no prompt.** O `write` e o `edit` nos arquivos do projeto são recusados até você escolher. Se o agente não planejar nem assim, ele recebe um lembrete e, depois, o Pi avisa você.
+
+Escolhas que dá para mudar:
+
+- Vale por padrão. Com `{ "always": false }` no `swarm.json`, só o `/swarm <objetivo>` propõe um enxame, como antes.
+- Um trabalho pequeno também vai para um enxame, porque o pedido foi "sempre". O plano pode ter só um worker e o verifier.
+- Um comando do bash que escreve um arquivo não é barrado: a recusa é do `write` e do `edit`, como já era no turno que planeja.
+- No `pi -p` nada muda, porque ali ninguém pode escolher Start.
+
+Testes: `test/always.test.ts` (Pi de verdade com o modelo falso), `test/extension.test.ts` e `test/policy.test.ts`.
 
 ### O que se digita no Pi
 

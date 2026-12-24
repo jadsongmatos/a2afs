@@ -264,35 +264,40 @@ const planExample = (git: boolean, lead: string, session?: MemberId): string => 
 	});
 };
 
-export const planningPrompt = (
-	goal: string,
-	opts: { git?: boolean; coordinator?: boolean; session?: MemberId } = {},
-): string =>
-	[
-		`Plan a swarm for this goal: ${goal}`,
-		"",
-		"Use at most 3 read or ls calls first, just enough to split the work. Then your reply must be one swarm_plan",
-		"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
-		"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished.",
-		'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
-		`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator", opts.session)}`,
-		...(opts.session ? [`You are @${opts.session} yourself, in this session, so no member may have that id.`] : []),
-		...(opts.coordinator === false
-			? [
-					"The run will have no coordinator: once it starts, nobody hands out more work, and it ends by itself",
-					"when every member is done and the work is checked. So each brief must stand on its own: say whose",
-					"part the member needs, who needs its part, and what to do when a part is late or wrong.",
-				]
-			: []),
-		...(opts.git === false
-			? [
-					"This folder is not a git repository: each member will work in a subfolder of its own, with no",
-					"branches or commits, and may read this folder. Give each worker distinct outputs, named by their",
-					"path in its own subfolder. At the end, the subfolders are copied into swarm-output/ here.",
-				]
-			: [
-					"Name files by their path relative to the repository root (src/app.py), never by absolute path:",
-					"each member works in its own checkout, so an absolute path would point outside it.",
-				]),
-		"Do not start editing yourself.",
-	].join("\n");
+/** What a plan depends on: whether the folder is in git, whether the run has a coordinator, and who this session is in it. */
+export interface PlanningOptions {
+	git?: boolean;
+	coordinator?: boolean;
+	session?: MemberId;
+}
+
+/** How this session's agent plans a swarm: the same whether the user asked for one, or only for the work (always.ts). */
+export const howToPlan = (opts: PlanningOptions = {}): string[] => [
+	"Use at most 3 read or ls calls first, just enough to split the work. Then your reply must be one swarm_plan",
+	"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
+	"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished.",
+	'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
+	`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator", opts.session)}`,
+	...(opts.session ? [`You are @${opts.session} yourself, in this session, so no member may have that id.`] : []),
+	...(opts.coordinator === false
+		? [
+				"The run will have no coordinator: once it starts, nobody hands out more work, and it ends by itself",
+				"when every member is done and the work is checked. So each brief must stand on its own: say whose",
+				"part the member needs, who needs its part, and what to do when a part is late or wrong.",
+			]
+		: []),
+	...(opts.git === false
+		? [
+				"This folder is not a git repository: each member will work in a subfolder of its own, with no",
+				"branches or commits, and may read this folder. Give each worker distinct outputs, named by their",
+				"path in its own subfolder. At the end, the subfolders are copied into swarm-output/ here.",
+			]
+		: [
+				"Name files by their path relative to the repository root (src/app.py), never by absolute path:",
+				"each member works in its own checkout, so an absolute path would point outside it.",
+			]),
+];
+
+/** What /swarm <goal> asks of this session's agent. */
+export const planningPrompt = (goal: string, opts: PlanningOptions = {}): string =>
+	[`Plan a swarm for this goal: ${goal}`, "", ...howToPlan(opts), "Do not start editing yourself."].join("\n");

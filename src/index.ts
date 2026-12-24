@@ -1,6 +1,7 @@
 // Pi /swarm extension: the coordinator side, loaded into the user's own Pi session.
-// `/swarm <goal>` asks the session's model to propose a plan through swarm_plan; on Start the
-// controller spawns the members. `/swarm demo <scene>` drives the same screens from fixtures.
+// The session's model proposes a plan through swarm_plan for the work that the user asks for
+// (always.ts), or for what `/swarm <goal>` says; on Start the controller spawns the members.
+// `/swarm demo <scene>` drives the same screens from fixtures.
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
@@ -18,6 +19,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, TEAM_WORK } from "./always.ts";
 import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
@@ -77,7 +79,7 @@ import { BoardView } from "./ui/board.ts";
 import { clip, defaultClock, type RenderKit } from "./ui/format.ts";
 import { askComputer, computerLater } from "./ui/introduce.ts";
 import { plainKit } from "./ui/plain.ts";
-import { EDIT_BRIEF, planChanges, planLines, startChoices } from "./ui/plan.ts";
+import { DO_HERE, EDIT_BRIEF, planChanges, planLines, startChoices } from "./ui/plan.ts";
 import { print } from "./ui/print.ts";
 import { ADD_USAGE, addArgs, askLater, askUser, suggestionsText } from "./ui/suggest.ts";
 import { statusText, trayLines } from "./ui/tray.ts";
@@ -125,8 +127,8 @@ interface PlanDetails {
 	plan: SwarmPlan;
 	/** Identifies this card. Plan ids repeat across runs, so started state is keyed by card. */
 	cardId: string;
-	/** Set on swarm_plan's final result: the plan was started, or the user cancelled it. */
-	outcome?: "started" | "cancelled";
+	/** Set on swarm_plan's final result: the plan was started, the user cancelled it, or had this session do the work. */
+	outcome?: "started" | "cancelled" | "here";
 }
 
 /** How a run ended. `checkout` says whether the user's checkout changed while it ran. */
@@ -431,12 +433,17 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// The swarm that hears of this session's turns and usage: the running one, or one that ended during the
 		// current turn (swarm_finish), so the finishing turn's cost still lands in its results.json.
 		let usageTarget: LiveSwarm | undefined;
-		// A planning turn started by /swarm <goal>: whether the model called swarm_plan, and whether it
-		// has been reminded once.
-		let planning: { goal: string; called: boolean; nudged: boolean } | undefined;
+		// A turn that is to plan a swarm: the one that /swarm <goal> starts, which does nothing else (`only`),
+		// or one that tried to do a swarm's work itself (always.ts). How the user asks for it again, whether
+		// the model called swarm_plan, and whether it has been reminded once.
+		let planning: { again: string; only: boolean; called: boolean; nudged: boolean } | undefined;
+		// Whether the user chose to have the work done in this session, in the last plan's dialog.
+		let here = false;
 		// The model API error this session's last reply ended with, if any. A reply that ends well
 		// after it (Pi's own retry got through) clears it; once the turn settles, the swarm is told.
 		let replyError: string | undefined;
+		// The text of that reply.
+		let reply = "";
 		// Set when a swarm tool has ended the current turn: why, for the calls refused after
 		// it; and how many of the turn's model replies have ended since.
 		let turnEnd: string | undefined;
@@ -481,6 +488,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const p = live?.snapshot().phase;
 			return p === "running" || p === "stalled" ? live : undefined;
 		};
+		/** Whether work on the project's files is a swarm's now, though the user did not say so (always.ts). */
+		const always = (ctx: ExtensionContext): boolean => policy.always && ctx.hasUI && !running();
+		/** How the user gets a swarm. */
+		const howToStart = (): string =>
+			policy.always ? "Say what you want done, and your session plans one" : "Start one with /swarm <goal>";
+		const planTool = () => pi.setActiveTools([...new Set([...pi.getActiveTools(), "swarm_plan"])]);
 		/** The running swarm, while this session coordinates it. */
 		const coordinating = (): LiveSwarm | undefined => {
 			const swarm = running();
@@ -533,10 +546,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const requireSwarm = (ctx: ExtensionContext): SwarmSnapshot | undefined => {
 			const snap = active();
 			if (!snap)
-				ctx.ui.notify(
-					"No swarm is running. Start one with /swarm <goal>, or load a fixture with /swarm demo running.",
-					"info",
-				);
+				ctx.ui.notify(`No swarm is running. ${howToStart()}, or load a fixture with /swarm demo running.`, "info");
 			return snap;
 		};
 
@@ -568,10 +578,15 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						? others(toolPath(path, ctx.cwd))
 						: undefined;
 			if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
-			// What it wrote here while planning would be in no commit: the members start without it, and the
-			// team's branch could not be merged over it.
-			if (planning && !planning.called && (event.toolName === "write" || event.toolName === "edit"))
-				return { block: true, reason: PLAN_ONLY };
+			if (event.toolName === "write" || event.toolName === "edit") {
+				// What it wrote here while planning would be in no commit: the members start without it, and the
+				// team's branch could not be merged over it.
+				if (planning?.only && !planning.called) return { block: true, reason: PLAN_ONLY };
+				if (always(ctx) && !here && typeof path === "string" && isTeamWork(path, ctx.cwd)) {
+					planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
+					return { block: true, reason: TEAM_WORK };
+				}
+			}
 			if (typeof command !== "string" || !isSleep(command) || !coordinating()) return undefined;
 			const w = waited("Not run: sleeping does not bring members' posts sooner.");
 			return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
@@ -632,10 +647,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.on("session_start", async (event, ctx) => {
 			uiCtx = ctx;
+			planning = undefined;
+			here = false;
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
 			void computers.start(ctx);
 			mail.start(ctx);
 			if (ctx.hasUI) completeNames(ctx);
+			if (always(ctx)) planTool();
 			// Who this session is may be a question for the user, so it comes last.
 			await self.start(ctx, event.reason);
 		});
@@ -715,10 +733,20 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		pi.on("message_end", (event) => {
 			silence.see(event);
 			const msg = (
-				event as { message?: { role?: string; usage?: PiUsage; stopReason?: string; errorMessage?: string } }
+				event as {
+					message?: {
+						role?: string;
+						content?: { type: string; text?: string }[];
+						usage?: PiUsage;
+						stopReason?: string;
+						errorMessage?: string;
+					};
+				}
 			).message;
-			if (msg?.role === "assistant")
+			if (msg?.role === "assistant") {
 				replyError = msg.stopReason === "error" ? (msg.errorMessage ?? "model error") : undefined;
+				reply = (msg.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("");
+			}
 			if (msg?.role !== "assistant" || !msg.usage) return;
 			const delta = fromPiUsage(msg.usage);
 			turnUsage = addUsage(turnUsage, delta);
@@ -736,7 +764,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			repliesSinceTurnEnd = 0;
 			if (planning) {
 				const p = planning;
-				if (p.called || (event as { aborted?: boolean }).aborted) planning = undefined;
+				const itsTurn = !p.only && !replyError && endsAsking(reply);
+				if (p.called || itsTurn || (event as { aborted?: boolean }).aborted) planning = undefined;
 				else if (!p.nudged) {
 					p.nudged = true;
 					pi.sendUserMessage(
@@ -746,8 +775,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					planning = undefined;
 					(ctx as ExtensionContext | undefined)?.ui?.notify(
 						replyError
-							? `The model's API failed (${shortError(replyError)}) before the model proposed a plan, so no swarm was started. Run /swarm ${p.goal} again once it answers.`
-							: `The model did not propose a plan (no swarm_plan call), so no swarm was started. Run /swarm ${p.goal} again, or try a stronger model.`,
+							? `The model's API failed (${shortError(replyError)}) before the model proposed a plan, so no swarm was started. ${p.again} once it answers.`
+							: `The model did not propose a plan (no swarm_plan call), so no swarm was started. ${p.again}, or try a stronger model.`,
 						"warning",
 					);
 				}
@@ -818,6 +847,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			initial: SwarmPlan,
 			ctx: ExtensionContext,
 			show: (plan: SwarmPlan, cardId: string) => void = sendCard,
+			/** The user has this session do the work instead. Left out: that is no choice. */
+			doHere?: () => void,
 		): Promise<{ plan: SwarmPlan; cardId: string } | undefined> => {
 			let plan = initial;
 			for (;;) {
@@ -827,6 +858,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				const choices = startChoices(
 					plan,
 					plan.members.filter((m) => m.role !== "monitor" && m.role !== "session" && !hasHome(m.id)).map((m) => m.id),
+					doHere !== undefined,
 				);
 				await uncovered();
 				const choice = await ctx.ui.select(`Start swarm ${plan.id}?`, choices, { blockedKind: "permission" });
@@ -853,7 +885,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					plan = changed[1];
 					continue;
 				}
-				ctx.ui.notify(`Swarm ${plan.id} cancelled`, "info");
+				if (doHere && choice === DO_HERE) doHere();
+				else ctx.ui.notify(`Swarm ${plan.id} cancelled`, "info");
 				return undefined;
 			}
 		};
@@ -1077,6 +1110,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					"The members share out the work among themselves, and the run ends by itself once it is done and checked.",
 					`You are @${sessionOf(plan)} on their board: read_board shows it, post_message writes there, and what they write to you starts a turn here. What they write to the user and how the run ends show here too.`,
 					`The user writes to an agent by its name, such as @${plan.members.find((m) => !isSession(m))!.id}.`,
+					...(policy.always ? [MORE_WORK] : []),
 					...lacking,
 				].join(" ");
 			// One finish rule, from the controller: the coordinator's prompt ends with it, or it is stated
@@ -1099,9 +1133,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			name: "swarm_plan",
 			label: "Swarm plan",
 			description:
-				"Propose a swarm for the goal the user gave with /swarm. The user reviews the plan and starts it; members then work in parallel and hand off on a shared board.",
+				"Propose a swarm for the work the user asks for. The user reviews the plan and starts it; members then work in parallel and hand off on a shared board.",
 			promptSnippet: "Propose a swarm plan for the user to approve",
-			promptGuidelines: ["Use swarm_plan only after the user runs /swarm <goal>; call it once with every member."],
+			promptGuidelines: ["Use swarm_plan for work that the user wants a swarm for; call it once with every member."],
 			defaultActive: false,
 			parameters: Type.Object({
 				id: Type.String({ description: "Short kebab-case name, e.g. gguf-peek" }),
@@ -1129,6 +1163,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				if (running()) throw new Error("A swarm is already running. Stop it with /swarm stop first.");
 				if (!ctx.hasUI) throw new Error("swarm_plan needs the interactive UI so the user can approve the plan");
 				if (planning) planning.called = true;
+				here = false;
 				if (!ctx.model) throw new Error("No model is selected");
 				const plan = await repoRelative(
 					buildPlan(params as PlanInput, hostedModelFrom(ctx.model as unknown as SessionModel), {
@@ -1141,10 +1176,24 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				// The card goes out as a partial result, which Pi draws in this tool's row right away, while
 				// the Start prompt waits for the user.
 				let shown: PlanDetails | undefined;
-				const approved = await confirmPlan(plan, ctx, (p, cardId) => {
-					shown = { plan: p, cardId };
-					onUpdate?.({ content: text(cardText(p)), details: shown });
-				});
+				const approved = await confirmPlan(
+					plan,
+					ctx,
+					(p, cardId) => {
+						shown = { plan: p, cardId };
+						onUpdate?.({ content: text(cardText(p)), details: shown });
+					},
+					() => {
+						here = true;
+					},
+				);
+				if (!approved && here)
+					return {
+						content: text(
+							"The user wants this work done in this session, without a swarm. Do it yourself now, in this folder.",
+						),
+						details: shown && { ...shown, outcome: "here" },
+					};
 				if (!approved) {
 					return {
 						content: text("The user cancelled the swarm plan. Ask what to change."),
@@ -1185,6 +1234,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					render: (width: number) => [
 						...planLines(kitFor(theme), d.plan, policy, { expanded: options.expanded || !started, started }, width),
 						...(d.outcome === "cancelled" ? ["", theme.fg("muted", "Cancelled")] : []),
+						...(d.outcome === "here" ? ["", theme.fg("muted", "Done in this session, without a swarm")] : []),
 					],
 					invalidate() {},
 				};
@@ -1255,9 +1305,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			},
 		});
 
-		pi.on("before_agent_start", (event) => {
+		pi.on("before_agent_start", async (event, ctx) => {
 			const options = event.systemPromptOptions;
 			options.sections = { ...options.sections, ...self.sections(running() ? coordinatorSelf : undefined) };
+			if (always(ctx)) {
+				const git = (await repoRoot(ctx.cwd)) !== undefined;
+				options.sections.swarm = alwaysPrompt({ git, coordinator: policy.coordinator, ...self.forPlan(), here });
+			}
 			const content = self.mail(running() !== undefined);
 			if (content) return { message: { customType: "swarm-mail", content, display: true } };
 		});
@@ -1607,8 +1661,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		/** The swarm whose files /swarm mount and unmount act on, or undefined once the user is told why there is none. */
 		const mountable = (ctx: ExtensionContext): LiveSwarm | undefined => {
 			const swarm = running();
-			if (!swarm?.mount)
-				ctx.ui.notify("No swarm is running, so there are no files to mount. Start one with /swarm <goal>.", "info");
+			if (!swarm?.mount) ctx.ui.notify(`No swarm is running, so there are no files to mount. ${howToStart()}.`, "info");
 			return swarm?.mount ? swarm : undefined;
 		};
 
@@ -1681,11 +1734,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		/** The running swarm's new agents, or undefined once the user is told that there is none. */
 		const joinable = (ctx: ExtensionContext): Suggestions | undefined => {
 			const s = running()?.suggestions;
-			if (!s)
-				ctx.ui.notify(
-					"No swarm is running, so there is none to add an agent to. Start one with /swarm <goal>.",
-					"info",
-				);
+			if (!s) ctx.ui.notify(`No swarm is running, so there is none to add an agent to. ${howToStart()}.`, "info");
 			return s;
 		};
 
@@ -1775,8 +1824,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				return;
 			}
 			const { git } = await gitState(ctx.cwd);
-			pi.setActiveTools([...new Set([...pi.getActiveTools(), "swarm_plan"])]);
-			planning = { goal, called: false, nudged: false };
+			planTool();
+			here = false;
+			planning = { again: `Run /swarm ${goal} again`, only: true, called: false, nudged: false };
 			pi.sendUserMessage(planningPrompt(goal, { git, coordinator: policy.coordinator, ...self.forPlan() }));
 		};
 

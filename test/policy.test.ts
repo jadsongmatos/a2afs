@@ -7,6 +7,7 @@ import { applyPolicy, DEFAULT_POLICY, loadPolicy } from "../src/policy.ts";
 describe("policy", () => {
 	it("defaults match the decisions for v1", () => {
 		expect(DEFAULT_POLICY).toEqual({
+			always: true,
 			coordinator: true,
 			merge: "user",
 			userPosts: "direct",
@@ -20,6 +21,15 @@ describe("policy", () => {
 			modelSilenceS: 240,
 			suggestAgents: 3,
 		});
+	});
+
+	it("takes whether work is a swarm's without being asked for as true or false", () => {
+		const warnings: string[] = [];
+		const has = (v: unknown) => applyPolicy({ ...DEFAULT_POLICY }, { always: v }, "x", (m) => warnings.push(m)).always;
+		expect([has(false), has(true)]).toEqual([false, true]);
+		expect(warnings).toEqual([]);
+		expect(has("no")).toBe(true);
+		expect(warnings).toEqual(["x: always must be true or false"]);
 	});
 
 	it("takes whether a run has a coordinator as true or false", () => {

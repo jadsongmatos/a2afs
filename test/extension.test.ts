@@ -452,7 +452,8 @@ describe("extension wiring", () => {
 			"swarm_plan",
 			"whois",
 		]);
-		expect(f.active()).toEqual(["read", "bash"]);
+		// The session's agent can plan a swarm from the start (always.ts). The rest is for a run.
+		expect(f.active()).toEqual(["read", "bash", "swarm_plan"]);
 	});
 
 	// Pi's own editor and autocomplete, with the command as the extension registers it.
@@ -838,6 +839,8 @@ describe("extension wiring", () => {
 		await f.commands.get("swarm")?.handler("plan plan.json", f.ctx);
 		expect(cards).toEqual([1, 2]);
 		expect(f.updates).toEqual([]);
+		// No agent waits with the work, so there is none to do it here instead.
+		expect(f.selects.flat().filter((c) => c.startsWith("Do it in this session"))).toEqual([]);
 	});
 
 	it("a second plan opens pending and expanded; the first card stays started", async () => {
@@ -1349,7 +1352,7 @@ describe("finishing and planning", () => {
 	});
 
 	it("the turn that plans a swarm writes no file: the members start from the last commit, without it", async () => {
-		const f = fakePi();
+		const f = fakePi({ always: false });
 		const call = (toolName: string) =>
 			f.handlers.get("tool_call")!({ toolName, input: { path: "answer.txt" } }, f.ctx) as unknown as
 				| { block: boolean; reason: string }
@@ -1874,6 +1877,198 @@ describe("/swarm runs", () => {
 	});
 });
 
+describe("work that the user asks for without /swarm", () => {
+	const WRITES = ["write", "edit"];
+	const call = (f: ReturnType<typeof fakePi>, toolName: string, path: string, cwd = f.ctx.cwd) =>
+		(
+			f.handlers.get("tool_call")!({ toolName, input: { path } }, { ...f.ctx, cwd }) as unknown as
+				| { block: boolean; reason: string }
+				| undefined
+		)?.reason;
+	/** What the session's agent is told of swarms when a turn starts. */
+	const told = async (f: ReturnType<typeof fakePi>, ctx: object = {}): Promise<string | undefined> => {
+		const systemPromptOptions = { sections: {} as Record<string, string> };
+		await f.handlers.get("before_agent_start")!({ systemPromptOptions }, { ...f.ctx, ...ctx });
+		return systemPromptOptions.sections.swarm;
+	};
+	const settle = (f: ReturnType<typeof fakePi>) => f.handlers.get("agent_settled")!({}, f.ctx);
+
+	it("is planned as a swarm's: the session's agent has the tool, and is told so while none runs", async () => {
+		const f = fakePi();
+		expect(f.active()).toContain("swarm_plan");
+		const text = await told(f);
+		expect(text).toContain("They do not have\nto ask for one.");
+		expect(text).toContain("Then your reply must be one swarm_plan\ntool call");
+		expect(text).toContain('Example arguments: {"id":');
+		expect(text).not.toMatch(/no coordinator|You are @|not a git repository|chose to have/);
+		await f.swarmPlan();
+		// The run's own prompt is what says how it goes on.
+		expect(await told(f)).toBeUndefined();
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		expect(await told(f)).toBe(text);
+
+		const alone = fakePi({ coordinator: false });
+		expect(await told(alone)).toContain("The run will have no coordinator");
+		const eva = openedAs("eva");
+		// A turn starts with a text, which waits until the session is that agent's.
+		await eva.handlers.get("input")!({ text: "Build it", source: "interactive" }, eva.ctx);
+		expect(await told(eva)).toContain("You are @eva yourself, in this session");
+		const cwd = mkdtempSync(join(tmpdir(), "swarm-no-git-"));
+		expect(await told(alone, { cwd })).toContain("This folder is not a git repository");
+	});
+
+	it("is the session's own where the user wants it so, and in `pi -p`, where nobody can start a swarm", async () => {
+		const f = fakePi({ always: false });
+		expect(f.active()).not.toContain("swarm_plan");
+		const g = fakePi();
+		for (const [x, ctx] of [
+			[f, {}],
+			[g, { hasUI: false }],
+		] as const) {
+			expect(await told(x, ctx)).toBeUndefined();
+			const write = { toolName: "write", input: { path: "src/a.py" } };
+			expect(x.handlers.get("tool_call")!(write, { ...x.ctx, ...ctx })).toBeUndefined();
+		}
+	});
+
+	it("is not done here: the project's files are the members' to write, and those that are for agents are not", async () => {
+		const f = fakePi();
+		const sub = join(f.ctx.cwd, "docs", "deep");
+		mkdirSync(sub, { recursive: true });
+		for (const tool of WRITES) {
+			expect(call(f, tool, "src/a.py")).toMatch(
+				/^Refused: a swarm does the work on this project's files, .* Call swarm_plan now\./,
+			);
+			expect(call(f, tool, join(f.ctx.cwd, "a.py"))).toBeDefined();
+			// Pi may be open in a folder of the project.
+			expect(call(f, tool, "../../a.py", sub)).toBeDefined();
+			for (const own of ["AGENTS.md", "docs/AGENTS.md", "SWARM.md", ".pi/swarm.json"])
+				expect(call(f, tool, own), own).toBeUndefined();
+			expect(call(f, tool, ".pi/swarm.json", sub)).toBeUndefined();
+			expect(call(f, tool, join(tmpdir(), "notes.txt"))).toBeUndefined();
+		}
+		expect(call(f, "read", "src/a.py")).toBeUndefined();
+		await f.swarmPlan();
+		expect(call(f, "write", "src/a.py")).toBeUndefined();
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		expect(call(f, "write", "src/a.py")).toBeDefined();
+	});
+
+	it("gets one reminder when the session's agent tried to do it and planned nothing, and then the user is told", () => {
+		const f = fakePi();
+		// A turn that needed no swarm.
+		settle(f);
+		expect(f.userMessages).toEqual([]);
+		call(f, "write", "a.py");
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+		expect(f.userMessages[0]).toMatch(/call the swarm_plan tool now/);
+		expect(call(f, "write", "a.py")).toMatch(/^Refused: a swarm does the work/);
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+		expect(f.notes.at(-1)).toBe(
+			"The model did not propose a plan (no swarm_plan call), so no swarm was started. Ask for it again, or try a stronger model.",
+		);
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+	});
+
+	it("waits for the user when the session's agent asks them something first", async () => {
+		const f = fakePi();
+		const replies = (text: string, stopReason = "stop") => {
+			const message = { role: "assistant", stopReason, content: [{ type: "text", text }] };
+			f.handlers.get("message_end")!({ message }, f.ctx);
+		};
+		call(f, "write", "a.py");
+		replies("Which one do you want: tabs, or **spaces?**");
+		settle(f);
+		expect(f.userMessages).toEqual([]);
+		// Not in the turn of /swarm <goal>, which is for the plan alone, nor when there is no question at the end.
+		call(f, "write", "a.py");
+		replies("Tabs? No: I will use spaces.");
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+		await f.swarmPlan();
+		settle(f);
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		// Nor is it one when the model's API failed in the middle.
+		call(f, "write", "a.py");
+		replies("Do you want tabs?", "error");
+		settle(f);
+		expect(f.userMessages).toHaveLength(2);
+		await f.commands.get("swarm")!.handler("Build it", f.ctx);
+		replies("Shall I plan it?");
+		settle(f);
+		expect(f.userMessages).toHaveLength(4);
+		expect(f.userMessages[3]).toMatch(/call the swarm_plan tool now/);
+	});
+
+	it("goes to the run that no agent coordinates, while there is one", async () => {
+		for (const always of [true, false]) {
+			const f = fakePi({ always, coordinator: false });
+			const { content } = await f.swarmPlan();
+			const more = "ask one of them for it: a post of kind brief makes it a task of the run.";
+			expect(content[0]!.text.includes(more)).toBe(always);
+		}
+	});
+
+	it("is done here once the user chooses so in the plan's dialog, until the next plan", async () => {
+		const f = fakePi();
+		choose(f, "Do it in this session", "Cancel", "Do it in this session", "Do it in this session");
+		call(f, "write", "a.py");
+		const r = await f.swarmPlan();
+		expect(f.selects[0]!.slice(-2)).toEqual(["Do it in this session, without a swarm", "Cancel"]);
+		expect(r.content[0]!.text).toBe(
+			"The user wants this work done in this session, without a swarm. Do it yourself now, in this folder.",
+		);
+		// Its turn goes on, with the work.
+		expect(r).not.toHaveProperty("terminate");
+		expect(renderTool(f.tools.get("swarm_plan")!, f.planArgs(), r, false).at(-1)).toBe(
+			"Done in this session, without a swarm",
+		);
+		expect(f.log).not.toContain("start gguf-peek");
+		expect(f.notes.some((n) => n.includes("cancelled"))).toBe(false);
+		for (const tool of WRITES) expect(call(f, tool, "a.py")).toBeUndefined();
+		settle(f);
+		expect(f.userMessages).toEqual([]);
+		// What the user asks of that work next is no new one.
+		expect(call(f, "edit", "a.py")).toBeUndefined();
+		expect(await told(f)).toContain("The user chose to have the last work done here, without a swarm.");
+
+		await f.swarmPlan();
+		expect(f.notes.at(-1)).toBe("Swarm gguf-peek cancelled");
+		expect(call(f, "write", "a.py")).toBeDefined();
+		expect(await told(f)).not.toContain("The user chose to have");
+		await f.swarmPlan();
+		expect(call(f, "write", "a.py")).toBeUndefined();
+		// Another session in the folder starts anew.
+		f.handlers.get("session_start")!({ reason: "new" }, f.ctx);
+		expect(call(f, "write", "a.py")).toBeDefined();
+		await f.swarmPlan();
+		expect(call(f, "write", "a.py")).toBeUndefined();
+		// With /swarm they ask for a swarm again.
+		await f.commands.get("swarm")!.handler("Build it", f.ctx);
+		expect(call(f, "write", "a.py")).toMatch(/^Refused: this turn only plans the swarm/);
+		expect(await told(f)).not.toContain("The user chose to have");
+	});
+
+	it("says how to get a swarm where one is needed: /swarm, only when it is not always used", async () => {
+		for (const [policy, how] of [
+			[undefined, "Say what you want done, and your session plans one"],
+			[{ always: false }, "Start one with /swarm <goal>"],
+		] as const) {
+			const f = fakePi(policy);
+			for (const args of ["status", "mount", "add-agent eva worker Draw the charts"])
+				await f.commands.get("swarm")!.handler(args, f.ctx);
+			expect(f.notes.slice(-3)).toEqual([
+				`No swarm is running. ${how}, or load a fixture with /swarm demo running.`,
+				`No swarm is running, so there are no files to mount. ${how}.`,
+				`No swarm is running, so there is none to add an agent to. ${how}.`,
+			]);
+		}
+	});
+});
+
 describe("/swarm hosts", () => {
 	it("shows this computer's key before any other is accepted, and then how each one stands", async () => {
 		const f = fakePi();
@@ -1942,7 +2137,7 @@ describe("/swarm hosts", () => {
 	});
 
 	it("is not for `pi -p`, and no tool of the session's changes the file, with a swarm or without", async () => {
-		const f = fakePi();
+		const f = fakePi({ always: false });
 		const file = join(agentFolder, "ndb", "hosts");
 		mkdirSync(dirname(file), { recursive: true });
 		const call = (toolName: string, input: object) =>

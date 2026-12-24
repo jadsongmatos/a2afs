@@ -107,13 +107,13 @@ By default two members think at once. To let every slot run a turn at once, crea
 { "maxActiveTurns": 4 }
 ```
 
-In your project folder, start Pi on the local model and plan as usual:
+In your project folder, start Pi on the local model:
 
 ```sh
 pi --provider llamacpp --model qwen3.5-9b
 ```
 
-`/swarm <goal>` asks the model for 2–4 members. With `-np 4`, ask for two workers and a verifier in the goal. With `-np 3`, ask for two workers and no verifier. Requests beyond the slot count wait in `llama-server`'s queue. Without `pi install`, load the extension for one session with `pi -e git:github.com/jadsongmatos/a2afs`.
+Say what you want done, and the model plans 2–4 members for it. With `-np 4`, ask for two workers and a verifier. With `-np 3`, ask for two workers and no verifier. If a small model answers without planning, put `/swarm` before what you want. Requests beyond the slot count wait in `llama-server`'s queue. Without `pi install`, load the extension for one session with `pi -e git:github.com/jadsongmatos/a2afs`.
 
 `/swarm` commands and shortcuts work while the coordinator is busy. With a subcommand typed out in full, the first `Enter` accepts the menu's suggestion and the second runs it.
 

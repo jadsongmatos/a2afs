@@ -1,6 +1,6 @@
 # swarmfs
 
-A [Pi](https://github.com/earendil-works/pi) extension that splits a coding task across a small team: a coordinator, workers and a verifier who hand off work on a local board. Pi proposes the team, you approve it, and you stay in your normal Pi session while the team works.
+A [Pi](https://github.com/earendil-works/pi) extension that splits a coding task across a small team: a coordinator, workers and a verifier who hand off work on a local board. You ask for work as in any Pi session. Pi proposes the team, you approve it, and you stay in your session while the team works.
 
 Each run is a tree of text files served over 9P, the way Plan 9 serves everything: members, your shell and other programs use the same files. The host keeps a registry of its agents in ndb, Plan 9's database format.
 
@@ -30,17 +30,17 @@ Add the `llamacpp` provider from [step 3 of the quickstart](docs/quickstart-llam
 pi --provider llamacpp --model qwen3.5-9b
 ```
 
-And ask for a team:
+And say what you want done:
 
 ```text
-/swarm Build a tiny word-count tool in Python. One worker writes wordcount.py with a function count(text) that returns (lines, words, chars), plus a command-line entry point that prints them for a file. Another worker writes test_wordcount.py with three unittest tests for count(). Use paths relative to the project folder. A verifier then runs python3 -m unittest -v and reports whether the tests pass. Finish only after the verifier reports.
+Build a tiny word-count tool in Python. One worker writes wordcount.py with a function count(text) that returns (lines, words, chars), plus a command-line entry point that prints them for a file. Another worker writes test_wordcount.py with three unittest tests for count(). Use paths relative to the project folder. A verifier then runs python3 -m unittest -v and reports whether the tests pass. Finish only after the verifier reports.
 ```
 
-The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what success looks like. A hosted model works the same way: start Pi with its `--provider` and `--model`, then run `/swarm`.
+The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what success looks like. A hosted model works the same way: start Pi with its `--provider` and `--model`, then say what you want done.
 
-## How /swarm works
+## How it works
 
-- `/swarm <goal>` asks your session's model for a plan: the members and their briefs. It writes no files while it plans, since the members do the work. Nothing runs until you press `Enter` to start it.
+- No command is needed. When you ask for work that makes or changes files of the project, your session's model plans a team for it: the members and their briefs. Nothing runs until you press `Enter` to start it, and the same menu lets you have the work done in your session instead. Questions, commands and git need no team. With `{ "always": false }` in the settings, only `/swarm <goal>` plans one. See [no command is needed](docs/swarm-md.md#no-command-is-needed).
 - Each member is a Pi process on your session's model, and your session is the coordinator. Members post to a shared board, and an `@mention` wakes the member it names; a post to `@user` shows in your session, and is kept in your mailbox. A member waiting for a mention makes no model calls.
 - In a git repository, each member works in its own worktree and lands commits on the branch `swarm/<run-id>/main`, and your own checkout is left as it is: the verifier tests in a detached checkout of its own, which follows the team branch's latest commit, and members' git is pinned to their own worktrees. The worktrees start from your last commit, so commit first what the members need: the plan names what you have changed since. Anywhere else, each member works in its own subfolder, and the subfolders are copied into `swarm-output/<run-id>/` at the end.
 - When you open Pi in a folder, swarmfs copies the default agent's template there, the files that are missing only: an `AGENTS.md` to fill in, which every agent there reads, and the default agent's own `SOUL.md` and `memory.md`, in `.pi/agents/default/`. The template can be one of your own. See [the default agent](docs/swarm-md.md#the-default-agent-of-a-folder).
@@ -64,7 +64,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 
 | Command                          | Does                                                                                                                     |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `/swarm <goal>`                  | Plans a team and asks before starting it                                                                                 |
+| `/swarm <goal>`                  | Plans a team for anything, such as a review, and asks before starting it                                                 |
 | `/swarm board` or `alt+s`        | Opens the board: the members, their posts and the selected post                                                          |
 | `/swarm triage` or `alt+t`       | Opens stall triage when the tray shows ⚠                                                                                 |
 | `/swarm status`                  | Prints members, tokens and cost                                                                                          |

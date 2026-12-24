@@ -203,9 +203,10 @@ describe("quickstart", () => {
 	});
 
 	it("the README asks for the same swarm as the quickstart", () => {
-		const prompts = all(/^(\/swarm \S.*)$/gm, quickstart);
+		// It is asked for in plain words: work on the project's files needs no command.
+		const prompts = all(/^```text\n(Build \S.*)$/gm, quickstart);
 		expect(prompts).toHaveLength(1);
-		expect(page["README.md"]).toContain(prompts[0]);
+		expect(page["README.md"]).toContain(`\`\`\`text\n${prompts[0]}\n\`\`\``);
 	});
 });
 
