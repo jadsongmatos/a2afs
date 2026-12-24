@@ -1,5 +1,5 @@
 // Turning the coordinator's swarm_plan call into a SwarmPlan bound to the session's model.
-import { ALL, type HostedModel, type MemberId, type PlanMember, type SwarmPlan, USER } from "./types.ts";
+import { ALL, DEFAULT_AGENT, type HostedModel, type MemberId, type PlanMember, type SwarmPlan, USER } from "./types.ts";
 
 /** The parts of Pi's model object the swarm needs. */
 export interface SessionModel {
@@ -70,7 +70,7 @@ export interface GitState {
  * agent of the user's own session: the coordinator, and default, the agent of the folder that Pi is open in
  * (default-agent.ts).
  */
-export const AUTHORS: ReadonlySet<string> = new Set(["coordinator", "default", "monitor", USER, "system"]);
+export const AUTHORS: ReadonlySet<string> = new Set(["coordinator", DEFAULT_AGENT, "monitor", USER, "system"]);
 
 /**
  * Names no member may have: those authors'; none, who reads the run's files without a key; main, the last
@@ -83,12 +83,18 @@ export const RESERVED: ReadonlySet<string> = new Set([...AUTHORS, "none", "main"
  * that joins it later. `team` are the members the plan has already. With git false (the folder is not
  * in a git repository) it gets a subfolder of its own, whatever was asked for: worktrees need a
  * repository. With snapshot (a repository with no commits) a shared member gets a worktree: the
- * user's checkout has no history to land work on.
+ * user's checkout has no history to land work on. `session` is the agent of the user's session
+ * (SwarmPlan.session), which has its own part in the run and is no member beside.
  */
-export function planMember(input: MemberInput, team: readonly PlanMember[], opts: GitState = {}): PlanMember {
+export function planMember(
+	input: MemberInput,
+	team: readonly PlanMember[],
+	opts: GitState & { session?: MemberId } = {},
+): PlanMember {
 	if (!/[a-z0-9]/i.test(input.id)) throw new Error("A member's id needs letters or digits, such as docs-writer");
 	const id = slug(input.id);
 	if (RESERVED.has(id)) throw new Error(`@${id} is a name swarmfs uses itself: give the member another id`);
+	if (id === opts.session) throw new Error(`@${id} is the agent of the user's own session: give the member another id`);
 	if (team.some((m) => m.id === id)) throw new Error(`@${id} is taken: give the member an id of its own`);
 	const brief = input.brief.trim();
 	if (!brief) throw new Error(`@${id} needs a brief: what it is to do, and what done looks like`);
@@ -118,14 +124,30 @@ const coordinatorEntry = (git: boolean): PlanMember => ({
 		: "Relays the user's instructions, answers questions and finishes the run when @verifier signs off.",
 });
 
+/** The entry of the session's agent in a plan that has no coordinator. */
+const sessionEntry = (id: MemberId): PlanMember => ({
+	id,
+	role: "session",
+	workspace: { kind: "session" },
+	brief: "Answers the user in their own Pi session, and the team when it is asked. It has no part of the team's work.",
+});
+
+/** Whether an entry of a plan is the user's own session, and no process of its own. */
+export const isSession = (m: Pick<PlanMember, "role">): boolean => m.role === "coordinator" || m.role === "session";
+
+/** The agent that the user's session is in a run of this plan. */
+export const sessionOf = (plan: Pick<SwarmPlan, "noCoordinator" | "session">): MemberId =>
+	plan.noCoordinator ? (plan.session ?? DEFAULT_AGENT) : "coordinator";
+
 /**
  * Bind a swarm_plan call to the session's model (see planMember for where each member works). With
- * `coordinator` false, no agent coordinates the run (withoutCoordinator).
+ * `coordinator` false, no agent coordinates the run (withoutCoordinator). `session` is the agent that Pi
+ * was opened as, if not the folder's own.
  */
 export function buildPlan(
 	input: PlanInput,
 	model: HostedModel,
-	opts: GitState & { coordinator?: boolean } = {},
+	opts: GitState & { coordinator?: boolean; session?: MemberId } = {},
 ): SwarmPlan {
 	const git = opts.git ?? true;
 	const id = slug(input.id || input.goal);
@@ -148,6 +170,7 @@ export function buildPlan(
 		...(git ? {} : { noGit: true }),
 		...(git && opts.snapshot ? { snapshot: true } : {}),
 		...(git && opts.uncommitted ? { uncommitted: opts.uncommitted } : {}),
+		...(opts.session && opts.session !== DEFAULT_AGENT ? { session: opts.session } : {}),
 	};
 	return opts.coordinator === false ? withoutCoordinator(plan) : plan;
 }
@@ -156,8 +179,9 @@ export function buildPlan(
 export const startsWithout = (plan: SwarmPlan): string | undefined =>
 	plan.members.some((m) => m.workspace.kind === "worktree") ? plan.uncommitted : undefined;
 
-/** How many of a plan's members run a model. */
-const withModel = (members: readonly PlanMember[]): number => members.filter((m) => m.role !== "monitor").length;
+/** How many of a plan's members run a model for it. The session's agent does so only when it is asked something. */
+const withModel = (members: readonly PlanMember[]): number =>
+	members.filter((m) => m.role !== "monitor" && m.role !== "session").length;
 
 /** A plan with these members, and what it costs with them. */
 const having = (plan: SwarmPlan, members: PlanMember[]): SwarmPlan => ({
@@ -167,21 +191,23 @@ const having = (plan: SwarmPlan, members: PlanMember[]): SwarmPlan => ({
 });
 
 /**
- * The same plan with no coordinator (SwarmPlan.noCoordinator). Its briefs are the user's then, so one
- * that says to report to @coordinator says @user.
+ * The same plan with no coordinator (SwarmPlan.noCoordinator): the session it is started from takes part
+ * in it as the agent it is. Its briefs are the user's then, so one that says to report to @coordinator
+ * says @user.
  */
 export function withoutCoordinator(plan: SwarmPlan): SwarmPlan {
 	const members = plan.members
-		.filter((m) => m.role !== "coordinator")
+		.filter((m) => !isSession(m))
 		.map((m) => ({ ...m, brief: m.brief.replace(/@coordinator\b/g, `@${USER}`) }));
-	return { ...having(plan, members), noCoordinator: true };
+	const own = sessionEntry(sessionOf({ ...plan, noCoordinator: true }));
+	return { ...having(plan, [own, ...members]), noCoordinator: true };
 }
 
 /** The same plan with the session it is started from as its coordinator. */
 export function withCoordinator(plan: SwarmPlan): SwarmPlan {
 	const { noCoordinator: _, ...rest } = plan;
 	if (plan.members.some((m) => m.role === "coordinator")) return rest;
-	return having(rest, [coordinatorEntry(!plan.noGit), ...plan.members]);
+	return having(rest, [coordinatorEntry(!plan.noGit), ...plan.members.filter((m) => !isSession(m))]);
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -212,20 +238,23 @@ export function relativeBrief(brief: string, root: string): string {
 }
 
 /** A compact swarm_plan call for the planning prompt, so a small model sees the arguments' shape. */
-const planExample = (git: boolean, lead: string): string =>
-	JSON.stringify({
+const planExample = (git: boolean, lead: string, session?: MemberId): string => {
+	// No member has the name of the session's own agent, not even here.
+	const worker = session === "worker-1" ? "worker-2" : "worker-1";
+	const verifier = session === "verifier" ? "checker" : "verifier";
+	return JSON.stringify({
 		id: "fix-parser",
 		goal: "…",
 		members: [
 			{
-				id: "worker-1",
+				id: worker,
 				role: "worker",
 				brief: git
-					? "Owns src/parser.py; done when tests/test_parser.py passes; then @mention @verifier with the SHA."
-					: "Owns parser.py in its folder; done when test_parser.py passes; then @mention @verifier with the files.",
+					? `Owns src/parser.py; done when tests/test_parser.py passes; then @mention @${verifier} with the SHA.`
+					: `Owns parser.py in its folder; done when test_parser.py passes; then @mention @${verifier} with the files.`,
 			},
 			{
-				id: "verifier",
+				id: verifier,
 				role: "verifier",
 				brief: git
 					? `Runs the committed tests as they are on each handed-off commit, then runs the program on a real input for each requirement of the goal; signs off to @${lead} naming the SHA only if all pass.`
@@ -233,8 +262,12 @@ const planExample = (git: boolean, lead: string): string =>
 			},
 		],
 	});
+};
 
-export const planningPrompt = (goal: string, opts: { git?: boolean; coordinator?: boolean } = {}): string =>
+export const planningPrompt = (
+	goal: string,
+	opts: { git?: boolean; coordinator?: boolean; session?: MemberId } = {},
+): string =>
 	[
 		`Plan a swarm for this goal: ${goal}`,
 		"",
@@ -242,7 +275,8 @@ export const planningPrompt = (goal: string, opts: { git?: boolean; coordinator?
 		"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
 		"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished.",
 		'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
-		`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator")}`,
+		`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator", opts.session)}`,
+		...(opts.session ? [`You are @${opts.session} yourself, in this session, so no member may have that id.`] : []),
 		...(opts.coordinator === false
 			? [
 					"The run will have no coordinator: once it starts, nobody hands out more work, and it ends by itself",

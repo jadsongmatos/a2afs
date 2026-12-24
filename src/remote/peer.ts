@@ -471,7 +471,7 @@ export class Peer {
 	private mine(): (Offered & { pubkey: string })[] {
 		const { registry, user } = this.o;
 		const up = agentsUp(registry).filter((a) => !a.sys);
-		const offered = up.filter((a) => offers(this.host, a.id));
+		const offered = up.filter((a) => offers(this.host, a));
 		const writers = [...this.writers].filter(
 			([key]) => !offered.some((a) => a.pubkey === key) && (key === user.pubkey || up.some((a) => a.pubkey === key)),
 		);
@@ -488,7 +488,7 @@ export class Peer {
 		const had = this.given.get(`${id} ${what}`);
 		if (had && now - had.at < 1000) return had.text;
 		const a: AgentUp | undefined = agentsUp(this.o.registry).find((x) => !x.sys && x.id === id);
-		if (!a || !offers(this.host, id)) return Promise.reject(new Error(`permission denied: its ${what} is not offered`));
+		if (!a || !offers(this.host, a)) return Promise.reject(new Error(`permission denied: its ${what} is not offered`));
 		const text = read(a);
 		text.catch(() => {});
 		this.given.set(`${id} ${what}`, { at: now, text });
@@ -500,12 +500,15 @@ export class Peer {
 	/** Pass a post of an author here on to the other computer, which hands it to those it is for. */
 	private async send({ event, to, replyTo }: Letter): Promise<string> {
 		const { registry, user } = this.o;
-		const name =
-			event.pubkey === user.pubkey ? USER : agentsUp(registry).find((a) => !a.sys && a.pubkey === event.pubkey)?.id;
+		const up = agentsUp(registry).filter((a) => !a.sys);
+		const name = event.pubkey === user.pubkey ? USER : up.find((a) => a.pubkey === event.pubkey)?.id;
 		if (!name) throw new Error("the post's author is no agent of this computer");
 		// The user says which agents of this computer the other one gets to know, not an agent that introduces one.
 		const who = introducedIn(event);
-		if (who?.computer.pubkey === user.pubkey && !offers(this.host, who.agent))
+		if (
+			who?.computer.pubkey === user.pubkey &&
+			!offers(this.host, up.find((a) => a.id === who.agent) ?? { id: who.agent })
+		)
 			throw new Error(`it introduces ${who.agent}, whom the user does not offer to ${this.sys}`);
 		remember(this.writers, event.pubkey, { name, addr: replyTo ?? "" }, WRITERS_MAX);
 		if (replyTo) remember(this.sent, event.id, replyTo, SENT_MAX);

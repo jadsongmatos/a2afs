@@ -195,6 +195,10 @@ const specSkill: AgentSkill = {
 export const writesSpecs = (card: AgentCard | undefined): boolean =>
 	Boolean(card?.skills.some((s) => s.id === SPEC_SKILL));
 
+/** What the card says the agent is, by its role. */
+const whatIs = (role: string): string =>
+	role === "session" ? "The agent of the user's own Pi session" : `The ${role} of a swarmfs team`;
+
 /**
  * The card of a swarm member: its role as a skill, described by its brief, and for the coordinator
  * the skill of writing specs too. `addr` is the dial string of the swarm's 9P server; the member's
@@ -207,7 +211,7 @@ export function memberCard(
 	const brief = clip(m.brief, 500);
 	return {
 		name: m.id,
-		description: clip(`The ${m.role} of a swarmfs team: ${m.brief}`, 500),
+		description: clip(`${whatIs(m.role)}: ${m.brief}`, 500),
 		supportedInterfaces: opts.addr
 			? [{ url: dialToUrl(opts.addr), protocolBinding: NINEP_BINDING, protocolVersion: A2A_VERSION, tenant: m.id }]
 			: [],

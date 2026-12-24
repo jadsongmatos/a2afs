@@ -276,6 +276,25 @@ describe("tasks", () => {
 		}
 	});
 
+	it("of the session's agent waits for it to be told, since no prompt of the run's gave it one", async () => {
+		const s = await servedTasks({ lead: "user" });
+		try {
+			// A member's first brief is in its prompt, so a post of its may answer that at once.
+			const first = s.brief(["worker-1"], "Write the parser");
+			s.post("worker-1", { kind: "result", text: "It reads quoted fields" });
+			expect(await s.state(first)).toBe("completed");
+			s.be("worker-2", { session: true });
+			const asked = s.brief(["worker-2"], "Which rows are open?");
+			s.post("worker-2", { kind: "result", text: "The run is on its way" });
+			expect(await s.state(asked)).toBe("submitted");
+			s.be("worker-2", { told: asked });
+			s.post("worker-2", { kind: "result", text: "Rows 4 to 9" });
+			expect(await s.state(asked)).toBe("completed");
+		} finally {
+			await s.close();
+		}
+	});
+
 	it("goes from submitted to working, input-required and completed, as its member does", async () => {
 		const s = await servedTasks();
 		try {

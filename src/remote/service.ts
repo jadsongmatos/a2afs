@@ -325,7 +325,7 @@ export class Remote {
 			["sys=<a name for this computer>", `pubkey=${key}`, ...(listens ? [`addr=${listens}`] : []), "offer=*"].join(
 				"\n\t",
 			),
-			"offer=* lets this computer's agents write to every agent there but the coordinator; offer=worker-1, to that one alone.",
+			"offer=* lets this computer's agents write to every agent there but the one of its user's own Pi session (the coordinator, in most runs); offer=worker-1, to that one alone.",
 		);
 		return out.join("\n\n");
 	}
@@ -346,7 +346,7 @@ export class Remote {
 				: p.down === undefined
 					? `connected, and ${has}`
 					: `does not answer: ${p.down}`;
-		const offer = h.offer.includes("*") ? "every agent but the coordinator" : h.offer.map((o) => `@${o}`).join(", ");
+		const offer = h.offer.includes("*") ? "every agent but your own session's" : h.offer.map((o) => `@${o}`).join(", ");
 		return `${h.sys} (key ${h.pubkey.slice(0, 8)}…): ${state}. It may use ${offer || "no agent of this computer"}.`;
 	}
 }

@@ -140,11 +140,15 @@ export class Registry {
 	 * computer that has the name of one of them loses it now: a name is this host's own first, and
 	 * remote/names.ts gives the other a new one.
 	 */
-	async register(run: string, cards: { id: AgentId; card: AgentCard }[]): Promise<void> {
+	async register(run: string, cards: { id: AgentId; card: AgentCard; session?: boolean }[]): Promise<void> {
 		const ids = new Set(cards.map((c) => c.id));
-		const entries = cards.map(({ id, card }) => {
+		const entries = cards.map(({ id, card, session }) => {
 			const e = cardToNdb(id, card);
-			e[0]!.push({ attr: "run", val: run }, { attr: "pid", val: String(process.pid) });
+			e[0]!.push(
+				{ attr: "run", val: run },
+				{ attr: "pid", val: String(process.pid) },
+				...(session ? [{ attr: "session", val: "yes" }] : []),
+			);
 			return e;
 		});
 		const clashes = (e: Entry) => attrValue(e, "sys") !== undefined && ids.has(attrValue(e, "agent") ?? "");

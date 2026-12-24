@@ -1,4 +1,5 @@
 // 7b: the status tray above the editor, and the footer status.
+import { isSession } from "../plan.ts";
 import type { SwarmPolicy } from "../policy.ts";
 import { type MemberView, promptTokens, type SwarmSnapshot } from "../types.ts";
 import {
@@ -20,8 +21,8 @@ import {
 } from "./format.ts";
 import { modelLine } from "./model.ts";
 
-/** Members shown in the tray: everyone but the coordinator, which is this session. */
-export const trayMembers = (snap: SwarmSnapshot): MemberView[] => snap.members.filter((m) => m.role !== "coordinator");
+/** Members shown in the tray: everyone but the agent of this session. */
+export const trayMembers = (snap: SwarmSnapshot): MemberView[] => snap.members.filter((m) => !isSession(m));
 
 export function trayHeader(t: Th, snap: SwarmSnapshot, width: number): string {
 	const last = snap.posts[snap.posts.length - 1];

@@ -57,6 +57,8 @@ export interface Standing {
 	over?: "stopped" | "revoked" | "exited";
 	/** What it does now, in words, as its status file says. */
 	activity: string;
+	/** It is the agent of the user's session: no prompt of the run's gave it a brief at its start. */
+	session?: true;
 }
 
 /** A member's part in a task, in time: from its brief to the next brief for that member, in ms. */
@@ -362,17 +364,17 @@ export function taskFiles(
 
 	/**
 	 * The tasks `id` knows it has, oldest first. A member's first is in its prompt; it is told of the
-	 * others by a wake or a read, as the coordinator is of all of its own. One outside the run knows of
+	 * others by a wake or a read, as the session's agent is of all of its own. One outside the run knows of
 	 * each brief that reached it.
 	 */
 	function known(id: string): TaskRecord[] {
-		const told = src.standing(id)?.told ?? 0;
+		const { told = 0, session } = src.standing(id) ?? {};
 		return tasks
 			.filter((t) => partOf(t, id))
 			.filter((t, i) => {
 				const p = partOf(t, id)!;
 				if (p.outside) return !src.outside?.missedBy(t.n, id);
-				return (i === 0 && id !== "coordinator") || p.told || t.n <= told;
+				return (i === 0 && !session) || p.told || t.n <= told;
 			});
 	}
 

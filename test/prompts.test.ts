@@ -37,8 +37,8 @@ const dir = () => mkdtempSync(join(tmpdir(), "swarm-md-"));
 describe("SWARM.md", () => {
 	it("bundles every section and tool text, with known placeholders only", () => {
 		const p = loadPrompts(dir(), {});
-		// One section is the same with git and without.
-		const twice = SECTIONS.filter((s) => s !== "no coordinator");
+		// These are the same with git and without.
+		const twice = SECTIONS.filter((s) => !["no coordinator", "session", "wake: session"].includes(s));
 		expect(Object.keys(p.sections).sort()).toEqual([...SECTIONS, ...twice.map((s) => `${s}${NO_GIT}`)].sort());
 		expect(Object.keys(p.tools).sort()).toEqual([...TOOLS].sort());
 		expect(p.sources).toHaveLength(1);
@@ -81,6 +81,9 @@ describe("SWARM.md", () => {
 				const text = memberPrompt(alone, m, "/tmp/wt", p, "swarm/run/main", noGit);
 				expect(text).toContain("in a team of 3 working on this goal");
 				expect(text).toContain("This run has no coordinator. Your brief comes from the user");
+				// The user's own session is on the board, and no part of the team.
+				expect(text).toContain("@default is the agent of the user's own Pi session.");
+				expect(text).not.toContain("@default (session)");
 				expect(text).not.toContain("@coordinator");
 				expect(text).not.toContain("{{");
 				expect(memberPrompt(plan, m, "/tmp/wt", p, "swarm/run/main", noGit)).not.toContain("has no coordinator");

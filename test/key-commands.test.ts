@@ -184,6 +184,12 @@ describe("/swarm revoke", () => {
 			/^Revoke the key of @coordinator\?\n\nEvery run with a coordinator on this computer signs with it, so:\n- those that are going end/,
 		);
 		expect(u.asked[1]!.question).not.toContain("lab");
+		// The agent of the user's own session is in the others.
+		agent(u.h, "default");
+		await u.revoke("default");
+		expect(u.asked[2]!.question).toMatch(
+			/^Revoke the key of @default\?\n\nEvery run without a coordinator on this computer signs with it, so:\n- those that are going end/,
+		);
 	});
 
 	it("shows what is revoked when it is given nobody, and how to take one back", async () => {

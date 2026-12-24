@@ -51,11 +51,15 @@ describe("the hosts file", () => {
 			{ sys: "home", pubkey: B, addrs: [], offer: ["*"] },
 		]);
 		const [lab, home] = h.hosts;
-		expect([offers(lab!, "verifier"), offers(lab!, "worker-2")]).toEqual([true, false]);
+		expect([offers(lab!, { id: "verifier" }), offers(lab!, { id: "worker-2" })]).toEqual([true, false]);
 		// The coordinator is the user's own session: * does not mean it, and naming it does.
-		expect([offers(home!, "worker-2"), offers(home!, "coordinator")]).toEqual([true, false]);
-		expect(offers({ offer: ["*", "coordinator"] }, "coordinator")).toBe(true);
-		expect(offers({ offer: [] }, "worker-1")).toBe(false);
+		expect([offers(home!, { id: "worker-2" }), offers(home!, { id: "coordinator" })]).toEqual([true, false]);
+		expect(offers({ offer: ["*", "coordinator"] }, { id: "coordinator" })).toBe(true);
+		// So is whoever Pi is open as, in a run without a coordinator.
+		expect([offers(home!, { id: "default", session: true }), offers(home!, { id: "default" })]).toEqual([false, false]);
+		expect(offers(home!, { id: "worker-1", session: true })).toBe(false);
+		expect(offers({ offer: ["worker-1"] }, { id: "worker-1", session: true })).toBe(true);
+		expect(offers({ offer: [] }, { id: "worker-1" })).toBe(false);
 	});
 
 	it.each([

@@ -6,8 +6,9 @@
 //	a member     is stopped, since nobody would hear it any more. What it did and posted stays, and whoever
 //	             leads the run is told, the coordinator or the user, who can ask another agent. Its work is
 //	             not called off: in a run without a coordinator another worker is asked for it
-//	any other    ends the run, with the reason. The coordinator, the user, the system and the monitor
-//	             sign in this process, and no run that has one of them goes on without it
+//	any other    ends the run, with the reason. The agent of the user's session, whether it coordinates or
+//	             not, the user, the system and the monitor sign in this process, and no run that has one of
+//	             them goes on without it
 //
 // An agent gets a new key between runs (../keys/changes.ts), so a member does not come back to this one.
 import { publicKeyOf } from "../identity.ts";

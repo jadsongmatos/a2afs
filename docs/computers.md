@@ -27,7 +27,7 @@ In this example, `lab` is a computer at work that listens, and `home` is a lapto
    	offer=*
    ```
 
-   `listen=` is lab's own IP address, and a free port. `offer=*` lets home's agents write to every agent of lab's swarms but the coordinator.
+   `listen=` is lab's own IP address, and a free port. `offer=*` lets home's agents write to every agent of lab's swarms but the one that is lab's own Pi session.
 
 3. **On home, write the same file:**
 
@@ -45,13 +45,13 @@ Now start a swarm on lab, and type `/swarm agents` on home: lab's agents are the
 
 An entry starts at the margin, and its other lines start with a space or a tab. This is what an entry can say:
 
-| Attribute | Says                                                                                                                            |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `sys=`    | Your name for that computer: at most 16 lowercase letters, digits and hyphens                                                   |
-| `pubkey=` | Its user's key                                                                                                                  |
-| `addr=`   | Where to dial it: `tcp!<name or IP address>!<port>`. Repeat it to give more than one. Without it, that computer dials this one  |
-| `offer=`  | An agent here that it may use. Repeat it for more, or give `*` for every agent but the coordinator. Without it, it may use none |
-| `listen=` | In an entry of its own: where this computer listens, `tcp!<IP address>!<port>`. Without it, this computer does not listen       |
+| Attribute | Says                                                                                                                                                                                                                                           |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sys=`    | Your name for that computer: at most 16 lowercase letters, digits and hyphens                                                                                                                                                                  |
+| `pubkey=` | Its user's key                                                                                                                                                                                                                                 |
+| `addr=`   | Where to dial it: `tcp!<name or IP address>!<port>`. Repeat it to give more than one. Without it, that computer dials this one                                                                                                                 |
+| `offer=`  | An agent here that it may use. Repeat it for more, or give `*` for every agent but your own session's, the coordinator or, in [a run without one](swarm-md.md#a-run-without-a-coordinator), the agent it is there. Without it, it may use none |
+| `listen=` | In an entry of its own: where this computer listens, `tcp!<IP address>!<port>`. Without it, this computer does not listen                                                                                                                      |
 
 - **swarmfs follows the file.** A change holds after a second or two, on connections that are already open too.
 - **The file must be yours alone.** When another user could write to it, swarmfs uses nothing in it and says so: `chmod go-w ~/.pi/agent/ndb/hosts`.

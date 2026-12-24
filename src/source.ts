@@ -1,5 +1,6 @@
 // Where the UI gets swarm state: fixtures for `/swarm demo`, or the controller for a real run.
 import { fixtureSnapshot, type Scene } from "./fixtures/gguf-peek.ts";
+import { isSession } from "./plan.ts";
 import type { HostedModel, SwarmPlan, SwarmSnapshot } from "./types.ts";
 
 export interface SwarmSource {
@@ -43,7 +44,7 @@ export class FixtureSource implements SwarmSource {
 		if (!snap) return false;
 		if (member) {
 			const m = snap.members.find((x) => x.id === member);
-			if (!m || m.role === "coordinator" || m.role === "monitor") return false;
+			if (!m || isSession(m) || m.role === "monitor") return false;
 			m.state = "stopped";
 			m.activity = "stopped by you";
 			m.flagged = false;

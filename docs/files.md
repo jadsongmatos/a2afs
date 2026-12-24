@@ -41,7 +41,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `tasks/<n>/…`        | What a brief asked for, how it stands, and what was delivered ([Tasks](#tasks))                                    |                                                            |
 | `suggest`            | What the user said to your last suggestion: `Answer: yes` or `no`, or `Refused: <why>`. Waits for the answer       | A [new agent](#suggesting-an-agent)                        |
 
-Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session has a folder too when it coordinates the run, as `coordinator`, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
+Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session's agent has a folder too: as `coordinator` when it coordinates the run, and in [a run without a coordinator](swarm-md.md#a-run-without-a-coordinator) under its own name, `default` or the agent that you [opened Pi as](swarm-md.md#open-pi-as-another-agent). It posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
 ### Request files
 
@@ -122,7 +122,7 @@ You attach to the server with a user name and an attach name.
 
 Each agent, you and the system have a key of their own, as in [Nostr](https://github.com/nostr-protocol/nips): a secp256k1 key, whose public half names its owner.
 
-- **Where the keys are:** `<Pi's agent folder>/agents/<id>/key`, the secret key, readable by your user alone, and `pubkey`, the public key, both as 64 hex digits. Yours is in `agents/user`, and the system's in `agents/system`. A key is made once, when you start a plan that names its owner, and kept for later runs.
+- **Where the keys are:** `<Pi's agent folder>/agents/<id>/key`, the secret key, readable by your user alone, and `pubkey`, the public key, both as 64 hex digits. Yours is in `agents/user`, and the system's in `agents/system`. A key is made once, when you start a plan that names its owner, and kept for later runs. Your session's own agent gets its key when you open Pi.
 - **Every post is a signed Nostr event ([NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)).** The event's content is the post's text. Its tags are a `p` tag for each recipient in `To:`, by public key, and an `e` tag for the post in `Ref:`, when that post is signed. Its kind is the post's:
 
   | Post kind | Event kind |
@@ -591,7 +591,7 @@ Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By 
 
 - **`agents`** is the root. It only lists the next two files: `database=`, then `file=presence` and `file=local`.
 - **`presence`** holds the cards of running members, with their run's address.
-  - Each entry also has `run=` for its run and `pid=` for the process that serves it.
+  - Each entry also has `run=` for its run and `pid=` for the process that serves it. Your session's agent has `session=yes` in a run without a coordinator.
   - A run adds its members when it starts, and takes them out when it ends.
   - An entry whose process is gone is skipped, and removed the next time presence changes.
   - Changes go through a lock, `presence.lock`.

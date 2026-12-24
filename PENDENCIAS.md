@@ -27,6 +27,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - O vigia do modelo mudo ([quedas](#quedas-da-api-do-modelo)) e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 - [Agentes em outro computador](#agentes-em-outro-computador).
 - A [caixa postal](#caixa-postal), o [agente padrão e o template](#o-agente-padrão-e-o-template) e [o que se digita no Pi](#o-que-se-digita-no-pi).
+- O [agente da sua sessão](#o-agente-da-sua-sessão) com pasta como a dos outros, e `pi --agent <nome>` para abrir o Pi como outro agente.
 - O [painel de todas as execuções](#painel-de-todas-as-execuções) e a [execução sem coordenador](#execução-sem-coordenador).
 - [Nada continua rodando quando o Pi fecha](#fechar-o-pi).
 
@@ -738,7 +739,7 @@ Feita em 23 de dezembro de 2026. Pedido: "permitir execução sem coordenador".
 
 - **Você escolhe ao começar.** Com o plano na tela, a opção "Run it without a coordinator" tira o coordenador, e "Coordinate it from this session" o põe de volta. Com `coordinator: false` na configuração, as execuções já começam sem ele. O `plan.json` guarda a escolha.
 - **Os briefs são seus,** assinados com a sua chave. Os membros sabem pelo prompt (a seção `no coordinator` do SWARM.md) que ninguém distribui trabalho, repassa recados nem diz quando acabou, e combinam entre si quem faz o quê.
-- **A sua sessão fica livre.** O agente padrão não é membro da execução: ele só lê o quadro. Nenhum post o acorda, e os turnos dele não contam no custo nem nos limites da execução. O que os membros escrevem para `@user` aparece na sessão, e você fala com um deles com `@worker-1 …`.
+- **A sua sessão fica livre.** O agente dela está no quadro com o próprio nome, mas não tem parte no trabalho ([o agente da sua sessão](#o-agente-da-sua-sessão)). O que os membros escrevem para `@user` aparece na sessão, e você fala com um deles com `@worker-1 …`.
 - **Termina sozinha.** O monitor olha a cada 30 segundos. Se ninguém está trabalhando, cada tarefa tem resultado e nada falta do que o `swarm_finish` exige, a execução termina como `done`, e a sessão mostra o que saiu de cada tarefa e qual branch juntar.
 - **Quando falta algo,** o swarmfs acorda quem pode fazer e diz o que é, no máximo duas vezes pela mesma coisa enquanto o trabalho não muda. A tarefa de um agente que sumiu de vez vai para outro worker. Se nem assim, termina como `stopped` e diz o que falta.
 - **Quando só você pode seguir,** a execução espera e avisa uma vez. É o caso de uma recusa de um brief seu e de um agente que terminou o turno com uma pergunta a `@user`.
@@ -790,11 +791,33 @@ Escolhas que dá para mudar:
 - O SOUL.md e o memory.md ficam fora do git, por um `.gitignore` que o usuário pode apagar.
 - Uma pasta `~/.pi/agent/template/` do usuário é usada no lugar do template do swarmfs. Vazia, ela desliga a cópia.
 - Durante uma execução, o agente padrão também coordena, e as notas dele continuam indo para o memory.md da pasta. As notas antigas do coordenador, no host, ainda são lidas.
-- `default` passou a ser um nome reservado: nenhum membro pode se chamar assim.
+- `default` é um nome reservado: nenhum membro pode se chamar assim.
 
 Limite: um repositório clonado pode trazer o seu próprio `.pi/agents/default/SOUL.md`, que entra no prompt como um `AGENTS.md` entraria. Um link para fora da pasta não é seguido.
 
 Testes: `test/default-agent.test.ts` e `test/extension.test.ts`, além de um Pi de verdade com o modelo falso.
+
+### O agente da sua sessão
+
+Feito em 24 de dezembro de 2026 (`src/session-agent.ts`). Pedidos: "O agente base que dá minha acessão também deve ter diretório igual outros agentes" e "Adicione uma flag no pi para permitir abrir o pi na perspectiva do outro agente além do base". Referências: [o agente padrão](docs/swarm-md.md#the-default-agent-of-a-folder) e [abrir o Pi como outro agente](docs/swarm-md.md#open-pi-as-another-agent).
+
+- **O agente base tem pasta no host,** `~/.pi/agent/agents/default/`, com chave, `pubkey` e contatos, desde que o Pi abre.
+- **Numa execução sem coordenador ele participa como `@default`.** Tem em `agents/default/` os mesmos arquivos de qualquer membro, assina os posts com a própria chave, e um post para ele começa um turno na sua sessão. Com coordenador, a sessão continua sendo o `@coordinator`.
+- **`pi --agent worker-1` abre a sessão como outro agente,** em qualquer pasta: com o SOUL.md, o memory.md, a chave e a caixa postal dele. O rodapé do Pi mostra o nome.
+- **Um agente que não existe só é criado com o seu sim.** Sem tela, `pi -p --agent fulano` não cria nada, não chama modelo, diz o motivo e termina com 1.
+
+Escolhas que dá para mudar:
+
+- O SOUL.md e o memory.md do agente base continuam no projeto, em `.pi/agents/default/`, porque o template é copiado para lá. A chave fica no host: a pasta de um projeto é copiada e compartilhada, e a chave não pode ir junto. Por isso ele é o mesmo autor em todas as pastas.
+- O agente base não tem caixa postal. O que é para ele se digita na sessão, e o que os agentes escrevem para o usuário continua na caixa do usuário.
+- Na execução sem coordenador, ele não tem parte no trabalho e não termina nada. Os membros sabem que ele atende você, e só devem perguntar o que só ele pode saber.
+- Um turno que um post dos membros começou é da execução: entra no custo, ela espera por ele, e ele é retomado se a API cair. O que você digita é seu: não custa nada à execução, e ela não espera.
+- Se você revogar a chave do agente da sua sessão, a execução termina, como já era com a do coordenador.
+- Para outro computador, `offer=*` não oferece o agente da sua sessão. Só o nome dele o oferece.
+
+O teste com o Pi de verdade achou um defeito, já corrigido: por RPC, o Pi só lê respostas depois de abrir a sessão, e a pergunta "criar este agente?" o fazia fechar calado.
+
+Testes: `test/session-agent.test.ts`, `test/open-as.test.ts` (Pi de verdade com o modelo falso), `test/no-coordinator.test.ts` e `test/extension.test.ts`.
 
 ### O que se digita no Pi
 

@@ -13,7 +13,7 @@ import { AUTHORS } from "../plan.ts";
 import { agentDir, Registry } from "../registry.ts";
 import { hostsPath, readHosts } from "../remote/hosts.ts";
 import { Names } from "../remote/names.ts";
-import { type SwarmSnapshot, USER } from "../types.ts";
+import { DEFAULT_AGENT, type SwarmSnapshot, USER } from "../types.ts";
 import { giveKey, KeyChanges } from "./changes.ts";
 import { onDay, type Revoked, revokedPath } from "./revoked.ts";
 
@@ -93,11 +93,15 @@ class Owners {
 	}
 }
 
-/** Whether every run on this computer signs with the key of `id`: the coordinator's only does in those that have one. */
-const inEvery = (id: string): boolean => AUTHORS.has(id) && id !== "coordinator";
+/** Those of the authors that are agents, each in some of the runs: the coordinator, and default where there is none. */
+const SOME: ReadonlyMap<string, string> = new Map([
+	["coordinator", "Every run with a coordinator"],
+	[DEFAULT_AGENT, "Every run without a coordinator"],
+]);
+/** Whether every run on this computer signs with the key of `id`. */
+const inEvery = (id: string): boolean => AUTHORS.has(id) && !SOME.has(id);
 /** The runs that sign with the key of an author that is no member, such as the user. */
-const signing = (id: string): string =>
-	`${inEvery(id) ? "Every run" : "Every run with a coordinator"} on this computer signs with`;
+const signing = (id: string): string => `${SOME.get(id) ?? "Every run"} on this computer signs with`;
 
 /** Why there is no key by a name: an agent's or the user's is made when it is first needed. */
 const noKey = (id: string): string =>

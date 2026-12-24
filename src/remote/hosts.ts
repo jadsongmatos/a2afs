@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { isAgentId } from "../a2a.ts";
 import { onDay, RevokedKeys } from "../keys/revoked.ts";
 import { attrValue, attrValues, type Entry, formatEntry, parseNdb } from "../ndb.ts";
+import { AUTHORS } from "../plan.ts";
 
 /** The file, in Pi's agent folder. */
 export const hostsPath = (agentDir: string): string => join(agentDir, "ndb", "hosts");
@@ -113,9 +114,12 @@ export function parseHosts(text: string, self?: string): Hosts {
 	return out;
 }
 
-/** Whether `host` may use this host's agent `id`. The coordinator is the user's own session: * does not mean it. */
-export const offers = (host: Pick<Host, "offer">, id: string): boolean =>
-	host.offer.includes(id) || (host.offer.includes("*") && id !== "coordinator");
+/**
+ * Whether `host` may use this host's agent `a`. The agent of the user's own Pi session, whether it
+ * coordinates its run or not, is not what `*` means: only its name offers it.
+ */
+export const offers = (host: Pick<Host, "offer">, a: { id: string; session?: boolean }): boolean =>
+	host.offer.includes(a.id) || (host.offer.includes("*") && !a.session && !AUTHORS.has(a.id));
 
 /** The text of the hosts file at `path`, if there is one, or why the file is not used at all. */
 function textOf(path: string): { text?: string; bad?: string } {

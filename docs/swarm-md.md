@@ -22,9 +22,11 @@ Each `## name` heading starts a section. Text before the first heading is a comm
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `team`                                                                      | Every member's prompt: who it is, its brief, the team, its workspace, the shared branch, and how each role works      |
 | `no coordinator`                                                            | Every member's prompt in [a run without a coordinator](#a-run-without-a-coordinator), after `team`                    |
+| `session`                                                                   | What your session's agent is told when such a run starts: who it is there, and what its part is                       |
 | `board`                                                                     | Every member's prompt: how to use the board tools                                                                     |
 | `wake`                                                                      | Sent with the post numbers each time a post wakes a member                                                            |
 | `wake: coordinator`                                                         | Sent after the board posts that wake the coordinator: the finish rule (`{{finish}}`) and what to do next              |
+| `wake: session`                                                             | The same for your session's agent, in a run without a coordinator                                                     |
 | `keep-going`                                                                | Sent to the coordinator when every member is parked and time is left (policy `keepGoing`)                             |
 | `time-warning`                                                              | Posted to everyone `warnMinutes` before a timed run ends (policy `timeLimitMinutes`)                                  |
 | `final`                                                                     | Posted to everyone when a timed run ends; members then get `finalMinutes` to land work                                |
@@ -44,6 +46,7 @@ Placeholders, written `{{name}}`:
 | `workspace`                          | Where the member works, generated from its workspace kind                                                                     |
 | `branch`, `own_branch`               | The run's shared branch, and the member's own worktree branch                                                                 |
 | `coordinator`, `verifier`, `workers` | Those members' ids (`workers` as `@a, @b`). In a run without a coordinator, `coordinator` is `user`                           |
+| `session`                            | Your session's agent, in a run without a coordinator                                                                          |
 | `minutes`                            | Minutes left, in `time-warning`                                                                                               |
 | `finish`                             | The coordinator's rule for `swarm_finish` (see below)                                                                         |
 | `finish_now`                         | What the coordinator does on a sign-off: finish now, or in a timed run not yet (see below)                                    |
@@ -62,7 +65,7 @@ SWARM.md is the run's script. Who each agent is lives apart from it, in a folder
 
 - Each agent's own process loads both when it starts and adds them to its system prompt, each as a section of its own, next to the project's instructions. A SOUL.md of your own replaces the role's default whole, so it should say the duty too. memory.md goes in whole up to 16 KiB, and past that its newest notes; a note is at most 1000 characters, and the same note is kept once, with its first date. A note kept during a run is in the prompt from the next run on.
 - The project's instructions are its AGENTS.md files, the same for every agent. Members read only AGENTS.md, never a CLAUDE.md, and see each file of the project by its path in it, which is its path in their workspace too.
-- The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt while a swarm runs, after those of the folder's [default agent](#the-default-agent-of-a-folder), which your session's agent is at any time.
+- The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt while it coordinates a swarm, after those of your session's own agent. That is the folder's [default agent](#the-default-agent-of-a-folder), or the one that you [opened Pi as](#open-pi-as-another-agent).
 - Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. Your session's own agent is held to the same, with a swarm or without one. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script that bash runs is not checked.
 - An id with no folder yet is a new agent. The plan's Start choice names the new agents it makes, and their folders, each with an empty memory.md and a new key, are made only when you choose Start. An agent that joins a run later is made only when you [say yes to it](#new-agents-while-a-run-goes). You and the system have a folder with a key too, `agents/user/` and `agents/system/`, and so does the monitor, `agents/monitor/`, which has no SOUL.md or memory.md: it is not an agent.
 - What is written to an agent while it is in no run waits in its [mailbox](files.md#mailboxes), `~/.pi/agent/mail/<id>/`. That is not in the agent's own folder, since others put messages in it, and only the agent reads it.
@@ -83,7 +86,25 @@ What you type in Pi without naming an agent goes to your session's own agent. Th
 - **A template of your own:** put any of `AGENTS.md`, `SOUL.md` and `memory.md` in `~/.pi/agent/template/`. That folder is then copied in place of swarmfs's: what it lacks is not copied, so an empty one turns this off.
 - The agent's own files are not in git: `.pi/agents/default/.gitignore` keeps them out. Delete that file if you want to commit them. `AGENTS.md` is yours to commit, and members read it either way.
 - Only the default agent reads its SOUL.md and memory.md. It may change its SOUL.md when you tell it how you want it to be. Without a memory.md it has no `remember` tool outside a run.
-- While a swarm runs, the same agent coordinates it: the coordinator's duty comes first then, and what it notes still goes in the folder's memory.md.
+- It has a folder on this host as well, like any other agent, with its key, `pubkey` and contacts: `~/.pi/agent/agents/default/`. The key is not in the project, whose folder may be copied or shared, so the default agent is one author in every folder. It has no mailbox: what is for it, you type here.
+- While a swarm runs, the same agent coordinates it, as `@coordinator`: the coordinator's duty comes first then, and what it notes still goes in the folder's memory.md. In [a run without a coordinator](#a-run-without-a-coordinator) it takes part as `@default`.
+
+### Open Pi as another agent
+
+Your session can be any agent of this host instead of the folder's default one:
+
+```sh
+pi --agent worker-1
+```
+
+Your session is then `@worker-1`, in whatever folder you open Pi, and Pi's footer says so. It has that agent's SOUL.md, memory.md, key and mailbox, and what you type without naming an agent is for it.
+
+- **Its mail** comes with the first text you type, and counts as read from then on. The agent does what you typed first.
+- **An agent that is not there yet** is made when you say so: Pi asks as it opens. If you say no, the session is the default agent's.
+- **In a run,** the session coordinates as `@coordinator`, as ever, or takes part as `@worker-1` in one [without a coordinator](#a-run-without-a-coordinator). No member of the run can have that name then.
+- **The folder's default agent** is another agent then, so its SOUL.md and memory.md are closed to the session, as every other agent's are.
+- **From a shell,** `pi -p --agent worker-1 "…"` asks that agent. When there is none, it makes none and asks no model: it says why on standard error, and ends with 1.
+- An agent of another computer runs there, so open Pi on that computer. `user`, `system`, `monitor` and `all` are no agents' names.
 
 ## Settings
 
@@ -136,7 +157,8 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 Your session coordinates a run unless you say otherwise: its model hands out the work, answers the members and ends the run. A run can do without that. When Pi shows the plan, choose **Run it without a coordinator**, then start it. With the setting `coordinator` at `false`, runs begin that way, and the same place has **Coordinate it from this session**.
 
 - **The briefs are yours.** They are posted as `@user`, with your signature. The members know from their prompt that nobody hands out work, passes messages on or says when the run is over, and they share out the work themselves.
-- **Your session stays free.** Its agent is not a member: it can read the board, and has no other tool of a coordinator's. The members' posts do not start its turns, and its turns cost the run nothing. What the members write to `@user` shows there, and you write to one of them by its name, `@worker-1 …`.
+- **Your session takes part, and stays free.** Its agent is there as `@default`, or as the one you [opened Pi as](#open-pi-as-another-agent), with a folder in the [run's files](files.md) like any member's. It can post, read the board and ask who a name is, but has none of the team's work: the members know that it is there for you, and ask it only what it alone can know.
+- **What the members write to it starts a turn in your session,** once the turn that is going ends. Such a turn is the run's: it counts in the cost, and the run waits for it. What you type there is your own: it costs the run nothing, and the run neither waits for it nor starts it again. What the members write to `@user` shows there, and you write to one of them by its name, `@worker-1 …`.
 - **It ends by itself.** The monitor looks every 30 seconds. When nobody is at work, every task has a result, and all that `swarm_finish` asks for is there, the run ends as `done`. Your session then shows what came of each task and which branch to merge. The merge is yours, whatever `merge` says.
 - **A sign-off says that the work is good.** Nobody there judges a report in words, so the verifier posts its result with `review` at `good`, or at `fault` with what is wrong. It is told so when it forgets. When the verifier is gone, a member is asked to get a [review](files.md#reviews) from one that made none of the work.
 - **When something is missing,** swarmfs wakes whoever can do it and says what it is. It asks for the same thing twice at most, and not again when nothing came of the first time, unless the work or your word has changed since. When a member is gone for good, another gets its task. If that does not help either, the run ends as `stopped` and says what it lacks.
@@ -182,7 +204,7 @@ No agent joins once the run is ending: when it is stopped or finished, in the fi
 Pi first tries the failed request again by itself. For a 429, a 5xx, or a connection dropped or refused, it tries 3 times, waiting 2, 4 and 8 seconds, about 14 seconds in all. If that does not help, the turn ends with the error, and swarmfs resumes it later in the same session, so the agent keeps its context.
 
 - **The waits** before each resume are `resumeDelaysS`, in seconds: 30, 60, 120 and 240 by default, 7.5 minutes in all. They start over once a turn ends well, or when a member's turn had at least 5 replies before it failed. With `[]`, nothing is resumed.
-- **Who:** members, and the coordinator, which is your session. The coordinator's resumed turn brings back the posts the failed one had, with any that came since. A turn you aborted is not resumed. Neither is the planning turn, since there is no swarm yet: you are told that the API failed.
+- **Who:** members, and the coordinator, which is your session. The coordinator's resumed turn brings back the posts the failed one had, with any that came since. In a run without a coordinator, so does your session's agent's, but only a turn that the members' posts started: one that you began is yours to begin again. A turn you aborted is not resumed. Neither is the planning turn, since there is no swarm yet: you are told that the API failed.
 - **When waiting cannot help,** the turn is not resumed: the API refused the key (401 or 403), or the account has no quota or credit left (402, or a message such as `insufficient_quota`). A limit by the minute is resumed, even when its message talks of quota and billing.
 - **In a timed run,** a turn is not resumed when its wait would end after the time limit. The final round gives everyone a fresh start: a turn that fails there is resumed within its `finalMinutes`.
 - **The board and your screen** say who failed, with what error, and when the turn resumes or why it does not. These posts wake no one, whatever `wake` says, except when a member is not resumed any more: that wakes the coordinator, which can give the member one more try with a mention, or give its work to someone else. The board says so once.

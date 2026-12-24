@@ -31,7 +31,7 @@ import { Client } from "../ninep/client.ts";
 import { mirror } from "../ninep/mirror.ts";
 import { type AuthConversation, NONE, Server } from "../ninep/server.ts";
 import { shellPath } from "../paths.ts";
-import { leadOf, planMember, relativeBrief } from "../plan.ts";
+import { isSession, leadOf, planMember, relativeBrief, sessionOf } from "../plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
@@ -40,6 +40,7 @@ import type { AgentAsk, Decision, Suggestion } from "../suggestion.ts";
 import {
 	addUsage,
 	type BoardEntry,
+	DEFAULT_AGENT,
 	fullModelId,
 	type MemberId,
 	type MemberState,
@@ -370,7 +371,8 @@ export function promptVars(
 	root = cwd,
 	specWriters?: readonly MemberId[],
 ): Vars {
-	const team = plan.members.filter((x) => x.role !== "monitor");
+	// The session's agent has no part of the work in a run without a coordinator, so it is no teammate.
+	const team = plan.members.filter((x) => x.role !== "monitor" && x.role !== "session");
 	const others = team.filter((x) => x.id !== m.id);
 	const ofRole = (r: PlanMember["role"]) => team.filter((x) => x.role === r).map((x) => x.id);
 	return {
@@ -384,6 +386,7 @@ export function promptVars(
 		branch,
 		own_branch: m.workspace.branch ?? branch,
 		example: others[0]?.id ?? m.id,
+		session: sessionOf(plan),
 		coordinator: ofRole("coordinator")[0] ?? leadOf(plan),
 		verifier: ofRole("verifier")[0] ?? leadOf(plan),
 		workers: ofRole("worker")
@@ -506,13 +509,18 @@ export class SwarmController implements SwarmSource {
 	private userFiles: { server: Server; client: Client } | undefined;
 	/** Who gives out the run's work and gets its sign-off: the coordinator or, in a run without one, the user. */
 	private readonly lead: MemberId;
+	/**
+	 * The agent of the user's session, which is this process: the coordinator or, in a run without one, the
+	 * agent that Pi is open as, which takes part in the run as any other does.
+	 */
+	private readonly self: MemberId;
 	/** The user's folder of the run's files (mount.ts), once /swarm mount has been asked for. */
 	private folder: Promise<Mount> | undefined;
 	/** Where that folder is, while the files are there. */
 	mounted: string | undefined;
 	/** The user chose, for this run, to post without the coordinator (takeUserPosts). */
 	private userPostsTaken = false;
-	/** The coordinator's contacts (contacts.ts) as they were before this run. */
+	/** The contacts (contacts.ts) of the session's agent as they were before this run. */
 	private sessionContacts: Contact[] = [];
 	private registry: Registry | undefined;
 	/** The members of a plan whose card lists the skill of writing specs, once looked up (specWriters). */
@@ -531,7 +539,10 @@ export class SwarmController implements SwarmSource {
 	private stalls: RunResults["stalls"] = [];
 	private monitorTimer: NodeJS.Timeout | undefined;
 	private monitorCheckedAt: number | undefined;
+	/** The session is in a turn, whoever started it. */
 	private sessionBusy = false;
+	/** That turn is one that posts of the board's started (admit). */
+	private sessionWoken = false;
 	private budgetNoticed = false;
 	private maxTurnCost = 0;
 	private commit: string | undefined;
@@ -539,8 +550,8 @@ export class SwarmController implements SwarmSource {
 	private clock: () => number;
 	private mono: () => number;
 	private sessionUsage: Usage = ZERO;
-	// The coordinator's usage once the run is over: set when it ends with the coordinator idle, or when
-	// the coordinator turn in flight at the end settles. Nothing later is the run's.
+	// The session's usage once the run is over: set when it ends with the session idle, or when the
+	// session's turn in flight at the end settles. Nothing later is the run's.
 	private sessionFinal: Usage | undefined;
 	private sessionQueued = false;
 	private sessionPosts = 0;
@@ -555,7 +566,7 @@ export class SwarmController implements SwarmSource {
 	private ended: Promise<RunResults> | undefined;
 	/** A swarm_finish is being checked or has been accepted: a second call is refused. */
 	private finishing = false;
-	/** Counts the coordinator's turns, so a refusal repeated within one turn can end it. */
+	/** Counts the session's turns, so a refusal repeated within one turn can end it. */
 	private sessionTurn = 0;
 	private lastRefusal: { turn: number; unmet: string } | undefined;
 	/** Refused finishes in a row with the same members' progress (their last post and the team head). */
@@ -621,8 +632,9 @@ export class SwarmController implements SwarmSource {
 			members: opts.plan.members.map((m) => this.inRun(m)),
 		};
 		this.lead = leadOf(opts.plan);
+		this.self = sessionOf(opts.plan);
 		const roster = opts.plan.members.filter((m) => m.role !== "monitor").map((m) => m.id);
-		if (this.lead !== USER && !roster.includes(this.lead)) roster.unshift(this.lead);
+		if (!roster.includes(this.self)) roster.unshift(this.self);
 		if (opts.plan.members.some((m) => m.role === "monitor")) roster.push("monitor");
 		this.board = new LocalBoard(this.runDir, roster, this.clock, opts.policy.board ?? { wake: ["mention"] });
 		this.registry =
@@ -736,7 +748,7 @@ export class SwarmController implements SwarmSource {
 				lastPost: m?.lastPost ?? this.lastPostBy(pm.id)?.seq,
 				lastPostAt: m?.lastPostAt ?? this.lastPostBy(pm.id)?.ts,
 			};
-			if (pm.role === "coordinator") {
+			if (isSession(pm)) {
 				return {
 					...base,
 					state: this.sessionBusy ? "working" : "waiting",
@@ -783,10 +795,10 @@ export class SwarmController implements SwarmSource {
 		for (const l of this.listeners) l();
 	}
 
-	/** What the coordinator is doing, for its row: working, waiting to resume a failed turn, or parked. */
+	/** What the session is doing, for its row: working, waiting to resume a failed turn, or parked. */
 	private sessionActivity(): string {
 		if (this.sessionBusy) return "working";
-		const f = this.failures.get("coordinator");
+		const f = this.failures.get(this.self);
 		if (f?.resume) return resumeActivity(f.resume);
 		if (f?.halted) return failureWords(f.error).halted;
 		return "parked until you or an @mention";
@@ -875,15 +887,16 @@ export class SwarmController implements SwarmSource {
 		if (root && this.commit) await git(root, "branch", this.branch, this.commit);
 		if (this.opts.policy.timeLimitMinutes) this.deadline = this.mono() + this.opts.policy.timeLimitMinutes * 60_000;
 		// Each agent of the plan gets its own folder (home.ts) if it has none: the user started the
-		// plan that names it. The controller never reads what is in them.
+		// plan that names it. The controller never reads what is in them. The SOUL.md and memory.md of the
+		// default agent are in the folder that Pi is open in (default-agent.ts): here it has its key alone.
 		const { env } = this;
-		for (const m of plan.members) if (m.role !== "monitor") makeHome(m.id, env);
+		for (const m of plan.members) if (m.role !== "monitor" && m.id !== DEFAULT_AGENT) makeHome(m.id, env);
 		// Every author of the board has a key (identity.ts), made now if need be: each member, the
-		// coordinator, the monitor, the user and the system. The controller keeps the public keys, and
+		// session's agent, the monitor, the user and the system. The controller keeps the public keys, and
 		// signs with the keys of those that post from this process; a member's key is its own process's.
 		for (const id of [...this.board.roster, "user", "system"]) this.pubkeys.set(id, makeKey(id, env));
 		const signers = new Map(
-			["coordinator", "monitor", "user", "system"]
+			[this.self, "monitor", "user", "system"]
 				.filter((id) => this.pubkeys.has(id))
 				.map((id) => [id, signerOf(id, env)]),
 		);
@@ -959,13 +972,12 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * Add the run's agents to the coordinator's contacts, and return those as they were. The coordinator is
+	 * Add the run's agents to the contacts of the session's agent, and return those as they were. It is
 	 * this process, so they are kept here; a member's, by its own process.
 	 */
 	private meetTheTeam(): Contact[] {
-		if (this.lead === USER) return [];
 		try {
-			return meetTeam(this.lead, this.runId, this.pubkeys, this.env);
+			return meetTeam(this.self, this.runId, this.pubkeys, this.env);
 		} catch {
 			// It works without its contacts, as from the start.
 			return [];
@@ -1071,7 +1083,10 @@ export class SwarmController implements SwarmSource {
 	private newMember(s: Suggestion): PlanMember {
 		const workers = this.plan.members.filter((m) => m.role === "worker");
 		const shared = s.role === "worker" && workers.every((m) => m.workspace.kind === "shared");
-		const m = planMember({ ...s, ...(shared ? { workspace: "shared" } : {}) }, this.plan.members, { git: !this.noGit });
+		const m = planMember({ ...s, ...(shared ? { workspace: "shared" } : {}) }, this.plan.members, {
+			git: !this.noGit,
+			...(this.plan.session ? { session: this.plan.session } : {}),
+		});
 		this.mayBeCalled(m.id);
 		return this.inRun({ ...m, brief: relativeBrief(m.brief, this.root) });
 	}
@@ -1216,7 +1231,7 @@ export class SwarmController implements SwarmSource {
 		return pubkey ? { ...card, pubkey } : card;
 	}
 
-	/** The signed card (introduction.ts) of an agent whose key this process has, the coordinator; a member signs its own. */
+	/** The signed card (introduction.ts) of an agent whose key this process has, the session's; a member signs its own. */
 	private signedHere(id: MemberId): string | undefined {
 		const signer = this.board.keys?.signer(id);
 		const card = signer && this.cardOf(id);
@@ -1262,7 +1277,7 @@ export class SwarmController implements SwarmSource {
 		if (!this.registry) return;
 		const cards = this.plan.members.flatMap((m) => {
 			const card = this.cardOf(m.id);
-			return card ? [{ id: m.id, card }] : [];
+			return card ? [{ id: m.id, card, session: isSession(m) }] : [];
 		});
 		try {
 			await this.registry.register(this.runId, cards);
@@ -1374,11 +1389,12 @@ export class SwarmController implements SwarmSource {
 	 */
 	private standing(id: MemberId): Standing | undefined {
 		const m = this.members.get(id);
-		if (id === "coordinator" && id === this.lead)
+		if (id === this.self)
 			return {
 				told: this.board.cursors.get(id) ?? 0,
-				busy: this.sessionBusy || this.sessionQueued || this.failures.get(id)?.resume !== undefined,
+				busy: this.sessionAtWork || this.sessionQueued || this.failures.get(id)?.resume !== undefined,
 				activity: this.sessionActivity(),
+				session: true,
 			};
 		if (!m) return undefined;
 		const f = this.failures.get(id);
@@ -1643,10 +1659,10 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * A post that is made in this process, the coordinator's or the user's, with the signed card of the
+	 * A post that is made in this process, by the session's agent or the user, with the signed card of the
 	 * agent it introduces. A review is asked only of an agent that can give it.
 	 */
-	async withCard<T extends BoardDraft>(draft: T, author = "coordinator"): Promise<T> {
+	async withCard<T extends BoardDraft>(draft: T, author = this.self): Promise<T> {
 		await this.reviews.check(author, draft);
 		return withCard(draft, (id) => this.files.signed(id));
 	}
@@ -1657,7 +1673,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private onPost(e: BoardEntry): void {
-		if (e.introduces && this.lead !== USER) this.introduceToSession(e);
+		if (e.introduces) this.introduceToSession(e);
 		const author = this.members.get(e.from);
 		this.reviews.onPost(e);
 		if (author || this.outside?.guests.has(e.from)) {
@@ -1675,41 +1691,42 @@ export class SwarmController implements SwarmSource {
 		for (const id of e.wake ?? e.to) {
 			// A turn waiting to resume waits no longer for a post of the user's.
 			if (e.from === "user" && this.failures.get(id)?.resume) this.resumeDue(id);
-			else if (id === "coordinator") this.wakeSession();
+			else if (id === this.self) this.wakeSession();
 			else this.wake(id);
 		}
 		this.emit();
 	}
 
 	/**
-	 * A mention of the coordinator: a coordinator wake is queued behind the same turn limit and
+	 * A mention of the session's agent: its wake is queued behind the same turn limit and
 	 * budget as member wakes. Posts that arrive while the user's session is mid-turn stay unread
 	 * until that turn ends and a new one is admitted, so a turn that finishes the run leaves them
 	 * undelivered, and no turn starts outside the limits.
 	 */
 	private wakeSession(): void {
 		if (this.phase === "stopped" || this.phase === "done" || this.stuckEnd) return;
-		if (!this.board.unreadFor("coordinator").length) return;
+		if (!this.board.unreadFor(this.self).length) return;
 		if (this.sessionQueued) return;
 		// A failed turn waits to resume: the resume brings these posts too.
-		if (this.failures.get("coordinator")?.resume) return;
+		if (this.failures.get(this.self)?.resume) return;
 		this.sessionQueued = true;
-		this.queue.push("coordinator");
+		this.queue.push(this.self);
 		this.pump();
 	}
 
-	/** Hand the coordinator its unread posts; with `resumed`, the note of a resume, even with none. */
+	/** Hand the session's agent its unread posts; with `resumed`, the note of a resume, even with none. */
 	private deliverToSession(triggerTurn: boolean, resumed?: string): void {
-		const unread = this.board.unreadFor("coordinator");
+		const unread = this.board.unreadFor(this.self);
 		if (!unread.length && !resumed) return;
 		const entries = this.board.entries.filter((e) => unread.includes(e.seq));
-		if (unread.length) this.board.markRead("coordinator", unread.at(-1)!);
+		if (unread.length) this.board.markRead(this.self, unread.at(-1)!);
 		this.opts.onSessionPosts?.(entries, resumed ? { triggerTurn, resumed } : { triggerTurn });
 	}
 
 	/**
-	 * The user's session started or settled a turn. Its turns count toward maxActiveTurns; call this
-	 * before start() if the session is already mid-turn (it is, when swarm_plan starts the swarm).
+	 * The user's session started or settled a turn. Those of a coordinator count toward maxActiveTurns, and
+	 * so do those that the board's posts start (sessionAtWork); call this before start() if the session is
+	 * already mid-turn (it is, when swarm_plan starts the swarm).
 	 * `failed` is the model API error a settled turn ended with, when Pi's own retries did not get
 	 * past it: the turn is resumed later, with its posts (see sessionEnded).
 	 */
@@ -1722,25 +1739,36 @@ export class SwarmController implements SwarmSource {
 		}
 		const starts = busy && !this.sessionBusy;
 		this.sessionBusy = busy;
-		// A wake queued for the coordinator waits for this turn to end (pump skips it while busy).
+		// A wake queued for the session waits for this turn to end (pump skips it while busy).
 		if (busy) {
 			this.sessionTurn++;
 			if (starts) this.sessionStarts();
 		} else {
-			this.sessionEnded(failed);
+			const ofRun = this.lead !== USER || this.sessionWoken;
+			this.sessionWoken = false;
+			this.sessionEnded(failed, ofRun);
 			this.pump();
-			this.endIfBudgetHeld();
+			if (this.lead !== USER) this.endIfBudgetHeld();
 		}
 		this.emit();
 	}
 
 	/**
-	 * A coordinator turn the session started itself (the user's input, say): it reads the board from
+	 * Whether the session is in a turn of the run's: any turn of the coordinator's or, in a run without one,
+	 * a turn that the board's posts started. What the user asks their own session beside such a run holds
+	 * up nothing in it, takes no turn from its members, and is no part of its cost.
+	 */
+	get sessionAtWork(): boolean {
+		return this.sessionBusy && (this.lead !== USER || this.sessionWoken);
+	}
+
+	/**
+	 * A turn the session started itself (the user's input, say): it reads the board from
 	 * here, and it takes the place of a pending resume, whose posts wait for it to end.
 	 */
 	private sessionStarts(): void {
-		this.sessionCursor = this.board.cursors.get("coordinator") ?? 0;
-		const f = this.failures.get("coordinator");
+		this.sessionCursor = this.board.cursors.get(this.self) ?? 0;
+		const f = this.failures.get(this.self);
 		if (f?.resume) {
 			clearTimeout(f.resume.timer);
 			f.resume = undefined;
@@ -1748,38 +1776,40 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * The coordinator's turn ended. When the model's API cut it short, the posts it was handed or read
+	 * The session's turn ended. When the model's API cut it short, the posts it was handed or read
 	 * are unread again, and no wake goes before its resume, which brings them with any that came since.
-	 * Otherwise posts a failed turn gave back are delivered now (a new post would wake it anyway).
+	 * Otherwise posts a failed turn gave back are delivered now (a new post would wake it anyway). A turn
+	 * that was not the run's (`ofRun`) is the user's to start again, unless it leaves posts to read.
 	 */
-	private sessionEnded(failed: string | undefined): void {
+	private sessionEnded(failed: string | undefined, ofRun: boolean): void {
 		if (!failed) {
-			this.clearFailures("coordinator");
+			this.clearFailures(this.self);
 			this.wakeSession();
 			return;
 		}
-		if (this.sessionCursor < (this.board.cursors.get("coordinator") ?? 0))
-			this.board.cursors.set("coordinator", this.sessionCursor);
+		if (this.sessionCursor < (this.board.cursors.get(this.self) ?? 0))
+			this.board.cursors.set(this.self, this.sessionCursor);
+		if (!ofRun && !this.board.unreadFor(this.self).length) return;
 		this.sessionQueued = false;
-		this.queue = this.queue.filter((q) => q !== "coordinator");
-		this.turnFailed("coordinator", failed);
+		this.queue = this.queue.filter((q) => q !== this.self);
+		this.turnFailed(this.self, failed);
 	}
 
-	/** The coordinator's usage in this run: its session totals when known, else the reported responses. */
+	/** The session's usage in this run: its totals when known, else the reported responses. */
 	private sessionSpent(): Usage {
 		return this.sessionFinal ?? this.opts.sessionUsage?.() ?? this.sessionUsage;
 	}
 
 	/**
-	 * Usage of a completed coordinator response. With `sessionUsage` set, its totals replace the
-	 * running sum; either way results.json is rewritten if the run already ended, as long as the
-	 * coordinator turn in flight at the end has not settled.
+	 * Usage of a completed response of the session's, in a turn of the run's. With `sessionUsage` set, its
+	 * totals replace the running sum; either way results.json is rewritten if the run already ended, as
+	 * long as the session's turn in flight at the end has not settled.
 	 */
 	recordSessionUsage(delta: Usage): void {
-		if (this.sessionFinal) return;
+		if (this.sessionFinal || (this.lead === USER && !this.sessionWoken)) return;
 		this.sessionUsage = addUsage(this.sessionUsage, delta);
 		if (this.results) {
-			this.results.members.coordinator = { ...this.results.members.coordinator!, ...this.sessionSpent() };
+			this.results.members[this.self] = { ...this.results.members[this.self]!, ...this.sessionSpent() };
 			this.results.totals = totals(
 				Object.values(this.results.members).map((u) => ({ usage: u }) as unknown as MemberView),
 			);
@@ -1788,17 +1818,16 @@ export class SwarmController implements SwarmSource {
 		this.emit();
 	}
 
-	/** Post as the coordinator (the user's session). */
-	/** A post by the coordinator (the user's session), under the same board rules as members. */
+	/** A post by the agent of the user's session, under the same board rules as members. */
 	post(draft: Parameters<LocalBoard["postSync"]>[1]): BoardEntry {
-		this.board.checkRules("coordinator", draft.text ?? "");
-		const entry = this.board.postSync("coordinator", draft);
+		this.board.checkRules(this.self, draft.text ?? "");
+		const entry = this.board.postSync(this.self, draft);
 		this.sessionPosts++;
 		return entry;
 	}
 
 	/**
-	 * The coordinator's whois (contacts.ts): who `name` is in the run, what the coordinator's contacts
+	 * The whois of the session's agent (contacts.ts): who `name` is in the run, what its contacts
 	 * say about it, and, for a name not in the run, the cards the host's registry has for it.
 	 */
 	whois(name: string): string {
@@ -1810,34 +1839,34 @@ export class SwarmController implements SwarmSource {
 			here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
 			asNow(this.sessionContacts, this.env),
 			here ? [] : registryCards(this.registry, id),
-			loadContacts("coordinator", this.env),
+			loadContacts(this.self, this.env),
 		);
 	}
 
-	/** Whom a post introduces to the coordinator goes in its contacts, as a member's own process does it. */
+	/** Whom a post introduces to the session's agent goes in its contacts, as a member's own process does it. */
 	private introduceToSession(e: BoardEntry): void {
 		try {
-			const who = introducedTo("coordinator", e, e.ref ? this.board.entries[e.ref - 1] : undefined);
-			if (who) keepIntroduced("coordinator", [who], this.env);
+			const who = introducedTo(this.self, e, e.ref ? this.board.entries[e.ref - 1] : undefined);
+			if (who) keepIntroduced(this.self, [who], this.env);
 		} catch {
-			// The coordinator works without its contacts, as from the start.
+			// It works without its contacts, as from the start.
 		}
 	}
 
-	/** The coordinator's whois for a skill (asking.ts). */
+	/** The whois of the session's agent for a skill (asking.ts). */
 	whoCan(skill: string): string {
-		return skillText(skill, this.files.agents(), "coordinator");
+		return skillText(skill, this.files.agents(), this.self);
 	}
 
 	/**
 	 * The coordinator's placeholder values, with the run's live finish rule. A section for the whole run
 	 * (keep-going, time-warning, final) has them too, with the `minutes` left, and in a run without a
-	 * coordinator the user is in its place.
+	 * coordinator the user is in its place. With `role` session, those of the session's agent in such a run.
 	 */
-	private runVars(minutes?: number): Vars {
-		const pm = this.plan.members.find((m) => m.role === "coordinator") ?? {
-			id: this.lead,
-			role: "coordinator" as const,
+	private runVars(minutes?: number, role: "coordinator" | "session" = "coordinator"): Vars {
+		const pm = this.plan.members.find((m) => m.role === role) ?? {
+			id: role === "session" ? this.self : this.lead,
+			role,
 			workspace: { kind: "session" as const },
 			brief: "",
 		};
@@ -1850,19 +1879,25 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * The coordinator's prompt for the user's session: SWARM.md's team and board, then the run's finish
-	 * rule ({{finish}}), which no longer has a role section to ride in. Its soul comes apart.
+	 * What the user's session is told as the run starts, with swarm_plan's result. The coordinator has
+	 * SWARM.md's team and board, then the run's finish rule ({{finish}}), which no longer has a role
+	 * section to ride in; in a run without one, its agent has the section about the session. Its soul comes
+	 * apart.
 	 */
 	sessionPrompt(): string {
+		if (this.lead === USER) return section(this.prompts, "session", this.runVars(undefined, "session")) ?? "";
 		return [memberSystemPrompt(this.prompts, this.runVars()), this.finishRule()].filter(Boolean).join("\n\n");
 	}
 
 	/**
 	 * SWARM.md's `wake: coordinator`, sent with the board posts that wake the coordinator: the finish
-	 * rule and the next action. Empty when a project switches the section off.
+	 * rule and the next action; or `wake: session`, with those that wake the session's agent in a run
+	 * without one. Empty when a project switches the section off.
 	 */
 	sessionWake(): string {
-		return section(this.prompts, "wake: coordinator", this.runVars()) ?? "";
+		return this.lead === USER
+			? (section(this.prompts, "wake: session", this.runVars(undefined, "session")) ?? "")
+			: (section(this.prompts, "wake: coordinator", this.runVars()) ?? "");
 	}
 
 	/** Milliseconds left in a timed run; undefined without a time limit or before it starts. */
@@ -1905,7 +1940,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * The final round: post the SWARM.md final section to every member and the coordinator and stop
+	 * The final round: post the SWARM.md final section to the team, the coordinator included, and stop
 	 * nudging. The caller waits for the turns to settle, then stops the run. It is everyone's last
 	 * chance to land their work, so agents that were not being resumed any more get a fresh start:
 	 * a turn the model's API cuts short now resumes, if its wait ends before the grace period does.
@@ -1916,17 +1951,17 @@ export class SwarmController implements SwarmSource {
 		for (const [id, f] of [...this.failures]) if (!f.resume) this.failures.delete(id);
 		const text = section(this.prompts, "final", this.runVars());
 		if (!text) return undefined;
-		const to = this.board.roster.filter((id) => id !== "monitor");
+		const to = this.team();
 		return this.board.postSync("system", { kind: "system", to, text });
 	}
 
 	/**
-	 * True when no member is mid-turn or queued, the coordinator is idle, no turn the model's API cut
-	 * short waits to resume, and no agent is joining the run.
+	 * True when no member is mid-turn or queued, the session has no turn of the run's (sessionAtWork), no
+	 * turn the model's API cut short waits to resume, and no agent is joining the run.
 	 */
 	idle(): boolean {
 		return (
-			!this.sessionBusy &&
+			!this.sessionAtWork &&
 			!this.suggestions.joining.length &&
 			!this.sessionQueued &&
 			this.queue.length === 0 &&
@@ -1961,7 +1996,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private activeTurns(): number {
-		let n = this.sessionBusy ? 1 : 0;
+		let n = this.sessionAtWork ? 1 : 0;
 		for (const m of this.members.values()) if (m.turnActive) n++;
 		return n;
 	}
@@ -2012,18 +2047,23 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * True when nothing is left to happen on its own: no turn in progress or queued (the coordinator's
-	 * included), no post waiting for a member or the coordinator to read it (the monitor retries those
+	 * True when nothing is left to happen on its own: no turn in progress or queued (the session's
+	 * included), no post waiting for a member or the session's agent to read it (the monitor retries those
 	 * wakes, but not those of a member that is not resumed any more), no wake promised for when
 	 * members stop, and no new agent for the user to decide on.
 	 */
 	private settled(): boolean {
 		if (!this.idle() || this.wakeWhenIdle || this.suggestions.pending) return false;
-		if (this.board.unreadFor("coordinator").length) return false;
+		if (this.board.unreadFor(this.self).length && (this.lead !== USER || this.sessionAnswers)) return false;
 		return [...this.members.values()].every(
 			(m) =>
 				!this.runs(m) || this.failures.get(m.plan.id)?.halted !== undefined || !this.board.unreadFor(m.plan.id).length,
 		);
+	}
+
+	/** Whether a post to the session's agent still starts a turn of its: not once it is halted (halt). */
+	private get sessionAnswers(): boolean {
+		return this.failures.get(this.self)?.halted === undefined;
 	}
 
 	/**
@@ -2087,12 +2127,12 @@ export class SwarmController implements SwarmSource {
 			const pressed = this.pressed.for;
 			const lacking = (some: Unmet[]) => some.map((g) => `- ${g.text.replace(/@([\w-]+)/g, "$1")}`).join("\n");
 			if (timeUp) return this.endItself("stopped", `Time limit reached, and this is missing:\n${lacking(gaps)}`);
-			const said = (g: Unmet) => Math.max(...g.who.map((id) => this.members.get(id)?.lastPost ?? 0));
+			const said = (g: Unmet) => Math.max(...g.who.map((id) => this.lastPostBy(id)?.seq ?? 0));
 			const again = (g: Unmet) => {
 				const last = pressed.get(g.text);
 				return last !== undefined && (last.times >= STUCK_WAKES || last.said === said(g));
 			};
-			const running = (id: MemberId) => this.runs(this.members.get(id));
+			const running = (id: MemberId) => (id === this.self ? this.sessionAnswers : this.runs(this.members.get(id)));
 			const now = gaps.filter((g) => g.who.some(running) && !again(g));
 			if (now.length) {
 				for (const g of now) pressed.set(g.text, { times: (pressed.get(g.text)?.times ?? 0) + 1, said: said(g) });
@@ -2148,9 +2188,9 @@ export class SwarmController implements SwarmSource {
 		return [...came, "", ...where].join("\n");
 	}
 
-	/** The coordinator is idle and the budget holds every member: nothing can happen, so end the run. */
+	/** The session is idle and the budget holds every member: nothing can happen, so end the run. */
 	private endIfBudgetHeld(): void {
-		if (this.sessionBusy) return;
+		if (this.sessionAtWork) return;
 		const why = this.cannotGoOn(false);
 		if (why) void this.endStuck(why);
 	}
@@ -2207,24 +2247,28 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * After each attempt by the coordinator to post, sent (`failed` undefined) or refused by the
-	 * board's rules (`failed` is why): when the run cannot go on, end it; when the coordinator can
+	 * After each attempt by the session's agent to post, sent (`failed` undefined) or refused by the
+	 * board's rules (`failed` is why): when the run cannot go on, end it; when that agent can
 	 * post no more in this run, or has tried SESSION_POSTS_PER_TURN times in this turn with no
-	 * member posting, end its turn. Undefined when it may go on.
+	 * member posting, end its turn. Undefined when it may go on. A run without a coordinator sees by
+	 * itself that it cannot go on (endWhenDone).
 	 */
 	async afterSessionPost(failed?: string): Promise<{ note: string; endTurn: true } | undefined> {
-		if (this.stuckEnd) return { note: stuckNote(await this.stuckEnd), endTurn: true };
-		const why = this.cannotGoOn();
-		if (why) return { note: stuckNote(await this.endStuck(why)), endTurn: true };
-		if (this.ended) return undefined;
+		const leads = this.lead !== USER;
+		if (leads) {
+			if (this.stuckEnd) return { note: stuckNote(await this.stuckEnd), endTurn: true };
+			const why = this.cannotGoOn();
+			if (why) return { note: stuckNote(await this.endStuck(why)), endTurn: true };
+		}
+		if (this.ended || this.stuckEnd) return undefined;
 		if (this.sessionStreak.turn !== this.sessionTurn)
 			this.sessionStreak = { turn: this.sessionTurn, posts: 0, refused: 0 };
 		const streak = this.sessionStreak;
 		const n = ++streak.posts;
 		if (failed) streak.refused++;
-		if (failed && this.board.postsLeft("coordinator") === 0)
+		if (failed && this.board.postsLeft(this.self) === 0)
 			return {
-				note: "You have used all of your posts for this run, so posting again cannot help. Your turn ends here. Members' posts still wake you: call swarm_finish once the verifier has signed off on the latest work.",
+				note: `You have used all of your posts for this run, so posting again cannot help. Your turn ends here.${leads ? " Members' posts still wake you: call swarm_finish once the verifier has signed off on the latest work." : ""}`,
 				endTurn: true,
 			};
 		if (n < SESSION_POSTS_PER_TURN) return undefined;
@@ -2236,13 +2280,13 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private pump(): void {
-		// The coordinator's wake waits while its session is mid-turn: it keeps its place in the queue.
-		const waiting = this.sessionBusy && this.queue.includes("coordinator");
-		if (waiting) this.queue = this.queue.filter((q) => q !== "coordinator");
+		// The session's wake waits while it is mid-turn: it keeps its place in the queue.
+		const waiting = this.sessionBusy && this.queue.includes(this.self);
+		if (waiting) this.queue = this.queue.filter((q) => q !== this.self);
 		try {
 			this.admit();
 		} finally {
-			if (waiting) this.queue.unshift("coordinator");
+			if (waiting) this.queue.unshift(this.self);
 		}
 	}
 
@@ -2264,13 +2308,14 @@ export class SwarmController implements SwarmSource {
 				return;
 			}
 			const id = this.queue.shift()!;
-			if (id === "coordinator") {
+			if (id === this.self) {
 				this.sessionQueued = false;
-				const resumed = this.takeResume("coordinator");
-				if (!resumed && !this.board.unreadFor("coordinator").length) continue;
+				const resumed = this.takeResume(id);
+				if (!resumed && !this.board.unreadFor(id).length) continue;
 				// Reserve the slot now; the session reports the turn's end with setSessionBusy(false).
 				this.sessionBusy = true;
-				this.sessionCursor = this.board.cursors.get("coordinator") ?? 0;
+				this.sessionWoken = true;
+				this.sessionCursor = this.board.cursors.get(id) ?? 0;
 				this.deliverToSession(true, resumed);
 				continue;
 			}
@@ -2551,13 +2596,13 @@ export class SwarmController implements SwarmSource {
 		return Math.max(0, this.endingAt + this.opts.policy.finalMinutes * 60_000 - this.mono());
 	}
 
-	/** Who waits to resume a turn that was cut short: members, and the coordinator. */
+	/** Who waits to resume a turn that was cut short: members, and the session's agent. */
 	private resuming(): MemberId[] {
 		return [...this.failures].filter(([, f]) => f.resume && f.cut).map(([id]) => id);
 	}
 
 	/**
-	 * A turn of `id`'s (a member's or the coordinator's) ended on a model API error that Pi's own
+	 * A turn of `id`'s (a member's or the session's agent's) ended on a model API error that Pi's own
 	 * retries did not get past. It resumes after the next of the policy's waits, in the same session,
 	 * so it keeps its context. Not when waiting cannot fix the error, when the waits have run out, or
 	 * when the next one would end after the run does: the board then says it stopped, and why. The same
@@ -2615,7 +2660,7 @@ export class SwarmController implements SwarmSource {
 	 * No more resumes for `id` until a turn of its ends well: said once on the board and the screen. A
 	 * member shows as stopped, out of the monitor's retries, and the run's lead is told, since only
 	 * another agent can pick the work up. A post that mentions the member, or the user's next message
-	 * for the coordinator, still starts one more try.
+	 * for the session's agent, still starts one more try.
 	 */
 	private halt(id: MemberId, f: Failures, why: string): void {
 		const first = f.halted === undefined;
@@ -2632,12 +2677,12 @@ export class SwarmController implements SwarmSource {
 			return;
 		}
 		const next =
-			id === "coordinator"
-				? "A post that mentions the coordinator, or your next message in this session, gives it one more try."
+			id === this.self
+				? `A post that mentions ${who(id).replace(/^The /, "the ")}, or your next message in this session, gives it one more try.`
 				: `A post that mentions ${id} gives it one more try, in the same session.`;
 		const { what, does } = failureWords(f.error);
 		const text = `${who(id)} is stopped: its ${what}, and swarmfs does not ${does[1]}: ${why}. ${next}${this.files.waitingFor(id)}`;
-		const to = id === "coordinator" ? [] : [this.lead];
+		const to = id === this.self ? [] : [this.lead];
 		this.board.postSync("system", { kind: "system", to, mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
 		this.emit();
@@ -2656,7 +2701,7 @@ export class SwarmController implements SwarmSource {
 			this.clearFailures(id);
 			return;
 		}
-		if (id === "coordinator") {
+		if (id === this.self) {
 			if (!this.sessionQueued) {
 				this.sessionQueued = true;
 				this.queue.push(id);
@@ -2737,6 +2782,11 @@ export class SwarmController implements SwarmSource {
 		this.emit();
 	}
 
+	/** Those that a word about the whole run's work is for: all but the monitor and, where it does not lead, the session's agent. */
+	private team(): MemberId[] {
+		return this.board.roster.filter((id) => id !== "monitor" && !(id === this.self && this.lead === USER));
+	}
+
 	/** Time warning before the deadline; keep-going for the coordinator when everyone is parked. */
 	private timedNudges(now: number): void {
 		// The deadline and the grace period run on the monotonic clock; `now` (wall) is for the board.
@@ -2754,7 +2804,7 @@ export class SwarmController implements SwarmSource {
 			return;
 		}
 		if (this.ending) return;
-		const to = this.board.roster.filter((id) => id !== "monitor");
+		const to = this.team();
 		if (left !== undefined && !this.warned && left <= this.opts.policy.warnMinutes * 60_000) {
 			this.warned = true;
 			const text = section(this.prompts, "time-warning", this.runVars(left / 60_000));
@@ -3102,9 +3152,9 @@ export class SwarmController implements SwarmSource {
 		});
 		if (moved) this.board.postSync("system", { kind: "system", text: moved });
 		const results = this.writeResults(outcome, summary, cleaned);
-		// Ended with the coordinator idle: its usage is final now. Mid-turn (swarm_finish, or a stop
+		// Ended with the session idle: its usage is final now. Mid-turn (swarm_finish, or a stop
 		// while it works), that turn still counts until it settles.
-		if (!this.sessionBusy) this.sessionFinal = this.sessionSpent();
+		if (!this.sessionAtWork) this.sessionFinal = this.sessionSpent();
 		this.emit();
 		return results;
 	}
@@ -3164,15 +3214,14 @@ export class SwarmController implements SwarmSource {
 			};
 		}
 		const silent = [...this.members.values()].filter((m) => m.posts === 0).map((m) => m.plan.id);
-		if (this.lead !== USER)
-			members[this.lead] = {
-				...this.sessionSpent(),
-				wakes: 0,
-				turns: 0,
-				toolErrors: 0,
-				posts: this.sessionPosts,
-				reads: 0,
-			};
+		members[this.self] = {
+			...this.sessionSpent(),
+			wakes: 0,
+			turns: 0,
+			toolErrors: 0,
+			posts: this.sessionPosts,
+			reads: 0,
+		};
 		const results: RunResults = {
 			runId: this.runId,
 			swarm: this.plan.id,

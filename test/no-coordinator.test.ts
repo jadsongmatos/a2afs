@@ -1,17 +1,21 @@
 // Runs without a coordinator (SwarmPlan.noCoordinator), with real Pi members and a scripted model: the
 // members share out the work, and the run ends by itself.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { agentsUp } from "../src/board/outside.ts";
 import { type RunResults, STUCK_WAKES, SwarmController } from "../src/controller/controller.ts";
+import { homeOf } from "../src/home.ts";
 import { publicKeyOf } from "../src/identity.ts";
 import { onDay } from "../src/keys/revoked.ts";
+import { parseEntry } from "../src/message.ts";
+import { Client } from "../src/ninep/client.ts";
 import { buildPlan } from "../src/plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
-import type { HostedModel } from "../src/types.ts";
+import { type BoardEntry, type HostedModel, ZERO_USAGE } from "../src/types.ts";
 import { type Call, type Script, type Step, StubModel, stubAgentEnv } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
@@ -79,10 +83,15 @@ function folder(git = true): string {
 	return cwd;
 }
 
-type Options = { git?: boolean; policy?: Partial<SwarmPolicy>; monotonic?: () => number };
+type Options = { git?: boolean; policy?: Partial<SwarmPolicy>; monotonic?: () => number; session?: string };
+/** What the session's agent was given of the board's, and the turn that this starts. */
+type Given = { posts: BoardEntry[]; triggerTurn: boolean; resumed?: string };
 
-/** A run with no coordinator, whose monitor looks often. It keeps what the user's session is told. */
-function run(team: string[], { git = true, policy, monotonic }: Options = {}) {
+/**
+ * A run with no coordinator, whose monitor looks often. It keeps what the user's session is told. The
+ * test is that session: it says when a turn of its starts and ends (setSessionBusy).
+ */
+function run(team: string[], { git = true, policy, monotonic, session }: Options = {}) {
 	const cwd = folder(git);
 	const role = (id: string) => (id === "verifier" ? ("verifier" as const) : ("worker" as const));
 	const plan = buildPlan(
@@ -92,8 +101,9 @@ function run(team: string[], { git = true, policy, monotonic }: Options = {}) {
 			members: team.map((id) => ({ id, role: role(id), brief: `The work of ${id}` })),
 		},
 		MODEL,
-		{ git, coordinator: false },
+		{ git, coordinator: false, ...(session ? { session } : {}) },
 	);
+	const given: Given[] = [];
 	const notices: string[] = [];
 	const ends: RunResults[] = [];
 	const c = new SwarmController({
@@ -108,15 +118,14 @@ function run(team: string[], { git = true, policy, monotonic }: Options = {}) {
 		...(monotonic ? { monotonic } : {}),
 		onNotice: (text) => notices.push(text),
 		onEnd: (r) => ends.push(r),
-		onSessionPosts: () => {
-			throw new Error("there is no coordinator");
-		},
+		onSessionPosts: (posts, turn) => given.push({ posts, ...turn }),
 	});
 	live.push(c);
 	const posts = () => c.board.entries;
 	return {
 		c,
 		cwd,
+		given,
 		notices,
 		ends,
 		posts,
@@ -184,6 +193,8 @@ describe("a run without a coordinator, with real Pi members", () => {
 			),
 		);
 		expect(r.notices).toEqual([]);
+		// Nobody wrote to the session's agent, so the run started no turn there.
+		expect(r.given).toEqual([]);
 		// The user gave the briefs, and nobody is a coordinator in it.
 		const briefs = r.posts().filter((e) => e.kind === "brief");
 		expect(briefs.map((e) => [e.from, ...e.to])).toEqual([
@@ -192,12 +203,150 @@ describe("a run without a coordinator, with real Pi members", () => {
 			["user", "verifier"],
 		]);
 		expect(JSON.stringify(r.posts())).not.toContain("coordinator");
-		expect(Object.keys(end!.members)).toEqual(["worker-1", "worker-2", "verifier"]);
-		expect(r.c.snapshot().members.map((m) => m.id)).toEqual(["worker-1", "worker-2", "verifier", "monitor"]);
+		expect(Object.keys(end!.members).sort()).toEqual(["default", "verifier", "worker-1", "worker-2"]);
+		const everyone = ["default", "worker-1", "worker-2", "verifier", "monitor"];
+		expect(r.c.snapshot().members.map((m) => m.id)).toEqual(everyone);
 		expect(JSON.parse(readFileSync(join(r.c.runDir, "plan.json"), "utf8"))).toMatchObject({ noCoordinator: true });
 		const { system } = stub.requests.slice(from).find((x) => x.member === "worker-1")!;
 		expect(system).toContain("This run has no coordinator. Your brief comes from the user, who may be away.");
 		expect(system).toContain("It ends by itself once every task has its result, the work is signed off");
+		expect(system).toContain("@default is the agent of the user's own Pi session.");
+	}, 90_000);
+
+	it("has the agent of the user's session in it as any other: its files, its key, and a turn for what is written to it", async () => {
+		for (const [session, id] of [
+			[undefined, "default"],
+			["ana", "ana"],
+		] as const) {
+			const r = run(["worker-1"], session ? { session } : {});
+			todo = {
+				"worker-1": [
+					{ call: says("tabs or spaces?", { to: [id] }) },
+					{ when: () => r.by(id, "message").length > 0, ...r.land() },
+					{ call: result("reader.py reads the rows.") },
+				],
+			};
+			// The run starts in a turn that the user began, and what is for the session waits for it to end.
+			r.c.setSessionBusy(true);
+			await r.c.start();
+			await until(() => r.by("worker-1", "message").length > 0);
+			await new Promise((done) => setTimeout(done, 600));
+			expect(r.given).toEqual([]);
+
+			const fs = await Client.dial(r.c.addr, { uname: "observer" });
+			try {
+				expect((await fs.readdir("agents")).map((d) => d.name)).toEqual([id, "worker-1"]);
+				const own = (await fs.readdir(`agents/${id}`)).map((d) => d.name).sort();
+				expect(own).toEqual((await fs.readdir("agents/worker-1")).map((d) => d.name).sort());
+				const keyOf = publicKeyOf(id, env)!;
+				const card = await fs.readText(`agents/${id}/card`);
+				expect(card).toMatch(new RegExp(`^agent=${id} name=${id} version=\\S+ pubkey=${keyOf}\\n`));
+				expect(card).toContain("The agent of the user's own Pi session");
+				expect(await fs.readText(`agents/${id}/signed`)).toContain(keyOf);
+				// Other runs and computers can tell whose session it is.
+				const up = agentsUp(Registry.forAgentDir(env.PI_CODING_AGENT_DIR!));
+				expect(up.map((a) => [a.id, a.session]).sort()).toEqual(
+					[
+						[id, true],
+						["worker-1", undefined],
+					].sort(),
+				);
+				expect(await fs.readText(`agents/${id}/status`)).toMatch(`agent=${id} role=session state=working cursor=0 `);
+
+				r.c.setSessionBusy(false);
+				await until(() => r.given.length > 0);
+				expect(r.given).toEqual([{ posts: r.by("worker-1", "message"), triggerTurn: true }]);
+				// That turn is the run's: it is charged with it, and does not end before it.
+				r.c.setSessionBusy(true);
+				r.c.recordSessionUsage({ ...ZERO_USAGE, costUsd: 0.5 });
+				expect(r.c.sessionAtWork).toBe(true);
+				r.c.post({ text: "@worker-1 tabs", ref: r.by("worker-1", "message")[0]!.seq });
+				await until(() => r.by("worker-1", "result").length > 0);
+				const mine = r.by(id, "message")[0]!;
+				expect(mine.nostr!.pubkey).toBe(keyOf);
+				expect(parseEntry(await fs.readText(`board/${mine.seq}`))).toMatchObject({ from: id, to: ["worker-1"] });
+			} finally {
+				fs.close();
+			}
+			await new Promise((done) => setTimeout(done, 900));
+			expect(r.ends).toEqual([]);
+			r.c.setSessionBusy(false);
+			await until(() => r.ends.length > 0);
+			expect(r.ends[0]).toMatchObject({ outcome: "done", members: { [id]: { costUsd: 0.5, posts: 1 } } });
+			expect(r.given).toHaveLength(1);
+			// The default agent's SOUL.md and memory.md are the project's: here it has its key alone.
+			expect(existsSync(join(homeOf(id, env), "memory.md"))).toBe(id !== "default");
+			// It knows the team from now on, as any agent does.
+			expect(readFileSync(join(homeOf(id, env), "contacts"), "utf8")).toContain("worker-1");
+		}
+	}, 120_000);
+
+	it("neither waits for what the user asks their own session, nor counts it, nor starts it again", async () => {
+		const r = run(["worker-1"], { policy: { resumeDelaysS: [0.1] } });
+		todo = {
+			"worker-1": [
+				{ call: says("@default are you there?") },
+				{ when: () => r.given.length > 1, ...r.land() },
+				{ call: result("reader.py reads the rows.") },
+			],
+		};
+		await r.c.start();
+		await until(() => r.given.length > 0);
+		const [first] = r.given;
+		// The model's API cuts the run's own turn short: it is resumed, with its posts.
+		r.c.setSessionBusy(true);
+		r.c.setSessionBusy(false, "503 the model is overloaded");
+		await until(() => r.given.length > 1);
+		expect(r.given[1]).toMatchObject({ posts: first!.posts, triggerTurn: true, resumed: expect.any(String) });
+		r.c.setSessionBusy(true);
+		r.c.recordSessionUsage({ ...ZERO_USAGE, costUsd: 0.25 });
+		r.c.setSessionBusy(false);
+
+		// One that the user began, and that has read nothing of the run's, is theirs to begin again.
+		r.c.setSessionBusy(true);
+		expect(r.c.sessionAtWork).toBe(false);
+		r.c.recordSessionUsage({ ...ZERO_USAGE, costUsd: 3 });
+		r.c.setSessionBusy(false, "503 the model is overloaded");
+		await new Promise((done) => setTimeout(done, 500));
+		expect(r.given).toHaveLength(2);
+
+		// And the run ends while another one of theirs is still going.
+		r.c.setSessionBusy(true);
+		await until(() => r.ends.length > 0);
+		r.c.recordSessionUsage({ ...ZERO_USAGE, costUsd: 4 });
+		r.c.setSessionBusy(false);
+		expect(r.ends[0]).toMatchObject({ outcome: "done" });
+		expect(r.c.results!.members.default).toMatchObject({ costUsd: 0.25 });
+	}, 90_000);
+
+	it("asks the session's agent once for work that it was given and ended its turn on", async () => {
+		const r = run(["worker-1"]);
+		todo = {
+			"worker-1": [
+				r.land(),
+				{ call: says("Which rows does the user have open?", { kind: "brief", to: ["default"] }) },
+				{ when: () => r.given.length > 2, call: result("reader.py reads the rows.", { ref: 1 }) },
+			],
+		};
+		// Its model says nothing on the board, whatever it is given.
+		const turn = async (n: number) => {
+			await until(() => r.given.length === n);
+			r.c.setSessionBusy(true);
+			r.c.setSessionBusy(false);
+		};
+		await r.c.start();
+		await turn(1);
+		await turn(2);
+		const asked = r.asked().map((e) => [e.to, e.text.split("\n").filter((l) => l.startsWith("- "))]);
+		const brief = r.by("worker-1", "brief")[0]!.seq;
+		// worker-1's own task waits for that part of it, so it is not asked for anything.
+		const lacks = `- #${brief} has no result: default goes on with it, or posts what came of it with kind result and ref ${brief}.`;
+		expect(asked).toEqual([[["default"], [lacks]]]);
+		// Nothing came of it, so the run cannot go on, and says so.
+		await until(() => r.ends.length > 0);
+		expect(r.given).toHaveLength(2);
+		expect(r.ends[0]).toMatchObject({ outcome: "stopped" });
+		expect(r.ends[0]!.summary).toContain(`#${brief} has no result: @default goes on with it`);
 	}, 90_000);
 
 	it("takes no sign-off in words: the verifier is told so, and says what it found", async () => {
@@ -302,7 +451,7 @@ describe("a run without a coordinator, with real Pi members", () => {
 			const alone = run(["worker-1"]);
 			todo = { "worker-1": [stuck] };
 			await alone.c.start();
-			await until(() => alone.c.snapshot().members[0]!.state === "working");
+			await until(() => alone.c.snapshot().members.find((m) => m.id === "worker-1")!.state === "working");
 			lose("worker-1");
 			await until(() => alone.ends.length > 0);
 			expect(alone.ends[0]!.outcome).toBe("stopped");
@@ -310,6 +459,19 @@ describe("a run without a coordinator, with real Pi members", () => {
 				reason: "no worker or verifier is running any more, so no one can be woken",
 				missing: ["@worker-1 is not running any more, and #1 has no result."],
 			});
+
+			// The agent of the user's session signs in their own Pi, as they do: the run ends with its key.
+			rmSync(revoked.path);
+			const ours = run(["worker-1"]);
+			todo = { "worker-1": [stuck] };
+			await ours.c.start();
+			lose("default");
+			await until(() => ours.c.results !== undefined);
+			expect(ours.c.results).toMatchObject({ outcome: "stopped" });
+			expect(ours.c.results!.summary).toMatch(
+				/the key of default was revoked.*, and no run goes on without it: \/swarm new-key default makes a new one/,
+			);
+			expect(ours.notices).toEqual([]);
 		} finally {
 			rmSync(revoked.path, { force: true });
 		}
@@ -455,7 +617,10 @@ describe("a run without a coordinator, with real Pi members", () => {
 			outcome: "stopped",
 			summary: "Time limit reached, and this is missing:\n- worker-1 waits for the user's answer to #3.",
 		});
-		expect(late.posts().some((e) => /^The run is ending/.test(e.text))).toBe(true);
+		// The word that the run ends is for those who work in it.
+		const word = late.posts().find((e) => /^The run is ending/.test(e.text));
+		expect(word!.to).toEqual(["worker-1"]);
+		expect(late.given).toEqual([]);
 	}, 90_000);
 
 	it("the user's stop is told to nobody as an end of its own", async () => {

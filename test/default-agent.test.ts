@@ -15,10 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUNDLED_TEMPLATE, copyTemplate, defaultAgent, selfSections } from "../src/default-agent.ts";
+import { BUNDLED_TEMPLATE, copyTemplate, defaultAgent } from "../src/default-agent.ts";
 import { othersRefusal } from "../src/guard.ts";
 import { defaultHome, homeOf, loadSoul, othersFiles, rememberIn } from "../src/home.ts";
 import { RESERVED } from "../src/plan.ts";
+import { selfSections } from "../src/session-agent.ts";
+import { DEFAULT_AGENT } from "../src/types.ts";
 
 const OWN = [".pi/agents/default/SOUL.md", ".pi/agents/default/memory.md"];
 let home: string;
@@ -137,7 +139,7 @@ describe("the default agent", () => {
 		writeFileSync(join(dir, OWN[0]!), "\nYou are Ana.\n");
 		rememberIn(defaultHome(dir), "The tests\nneed Docker", new Date("2026-12-23T10:00:00Z"));
 		expect(read(dir, OWN[1]!)).toBe("- 2026-12-23: The tests need Docker\n");
-		const self = defaultAgent(dir)!;
+		const self = { id: DEFAULT_AGENT, ...defaultAgent(dir)! };
 		expect(self).toMatchObject({ soul: "You are Ana.", memory: { text: "- 2026-12-23: The tests need Docker" } });
 		const { soul, memory } = selfSections(self);
 		expect(soul).toContain(join(dir, OWN[0]!));
@@ -151,14 +153,15 @@ describe("the default agent", () => {
 		copyTemplate(dir, env);
 		const duty = loadSoul("coordinator", "coordinator", env);
 		const notes = (text: string) => ({ text, path: "/a/memory.md", cut: false });
-		const both = selfSections(defaultAgent(dir), { soul: duty, memory: notes("- ask first") });
+		const self = { id: DEFAULT_AGENT, ...defaultAgent(dir)! };
+		const both = selfSections(self, { soul: duty, memory: notes("- ask first") });
 		expect(both.soul).toMatch(
 			/You are the default agent.*its @coordinator as well\. While it runs, this comes first\./s,
 		);
 		expect(both.soul!.endsWith(duty.text)).toBe(true);
 		expect(both.memory).toMatch(/No notes yet\.\n\nYou have notes from coordinating.*\n\n- ask first$/s);
 		// No notes from coordinating: nothing is said of them.
-		expect(selfSections(defaultAgent(dir), { soul: duty, memory: notes("") }).memory).not.toContain("coordinating");
+		expect(selfSections(self, { soul: duty, memory: notes("") }).memory).not.toContain("coordinating");
 		// In a folder without a default agent, a swarm's coordinator is what it was.
 		const alone = selfSections(undefined, { soul: duty, memory: notes("") });
 		expect(alone.soul).toMatch(/^This is your role's default SOUL\.md/);

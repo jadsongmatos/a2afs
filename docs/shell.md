@@ -151,6 +151,12 @@ An agent that is up in some run gets it on that run's board at once. When a mess
 
 A text that starts with `@all` goes to every agent that you can write to. The folder's default agent is one of them, and answers, so this does start a model.
 
+What names no agent is for the default agent, as in Pi. To ask another one, [open Pi as that agent](swarm-md.md#open-pi-as-another-agent): it answers with its own SOUL.md and memory, and gets its mail.
+
+```sh
+pi -p --agent worker-1 'where did you leave the tests?'
+```
+
 Give the text on standard input, as above. As an argument, `pi -p '@worker-1 …'` does not work, because Pi takes an argument that begins with `@` for a file's name. With a space first, `pi -p ' @worker-1 …'`, it does.
 
 ## Every run on this host

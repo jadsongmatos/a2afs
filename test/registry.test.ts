@@ -52,6 +52,10 @@ describe("Registry", () => {
 		expect(a.resolve("a2a!graficos")).toEqual(["unix!/tmp/run-a/swarm graficos"]);
 		expect(a.resolve("!inputmode=text/csv")).toEqual(["agent=graficos addr=unix!/tmp/run-a/swarm tenant=graficos"]);
 		expect(a.search("run", "run-a")[0]?.entry[0]).toContainEqual({ attr: "pid", val: String(process.pid) });
+		// The agent of the user's own session is marked, whatever its name is.
+		await a.register("run-c", [{ ...card("ana", "run-c"), session: true }, card("bruno", "run-c")]);
+		expect(a.search("session", "yes").map((m) => attrValue(m.entry, "agent"))).toEqual(["ana"]);
+		await a.unregister("run-c");
 		await a.unregister("run-a");
 		expect(() => a.resolve("a2a!graficos")).toThrow(/no such agent is up/);
 		expect(a.resolve("a2a!worker-1")).toEqual(["unix!/tmp/run-b/swarm worker-1"]);

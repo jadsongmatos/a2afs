@@ -69,6 +69,8 @@ export interface AgentUp {
 	card: AgentCard;
 	/** The computer it is on, as this user calls it, when that is another (remote/hosts.ts). */
 	sys?: string;
+	/** It is the agent of a user's own Pi session: a run's coordinator or, in a run without one, whoever Pi is open as. */
+	session?: true;
 }
 
 /** The agents up on this host, each name once: the first place the registry has for it. */
@@ -83,7 +85,16 @@ export function agentsUp(registry: Registry): AgentUp[] {
 		try {
 			const tenant = at?.find((p) => p.attr === "tenant")?.val ?? id;
 			const sys = attrValue(e, "sys");
-			out.set(id, { id, addr, tenant, pubkey, card: cardFromNdb(e).card, ...(sys ? { sys } : {}) });
+			const session = attrValue(e, "session") === "yes";
+			out.set(id, {
+				id,
+				addr,
+				tenant,
+				pubkey,
+				card: cardFromNdb(e).card,
+				...(sys ? { sys } : {}),
+				...(session ? { session } : {}),
+			});
 		} catch {
 			// An entry that is not a card, written by hand.
 		}

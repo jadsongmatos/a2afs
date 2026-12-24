@@ -222,13 +222,27 @@ function notShown(odd: Mail[], cur: string): string {
 		: `${odd.length} files in your mailbox are not shown, since nothing shows that they came from who they say: ${files}. The user finds them in ${cur}.`;
 }
 
+/** What a member of a run is told before `many`, the messages in its mailbox. */
+const toMember = (many: string): string =>
+	`From your mailbox: ${many} written to you while you were in no run. Do what the user asks of you there, where it applies to this run. To answer an author, name them in \`to\` of a post: one that is not up now gets it in its mailbox.`;
+
+/** What the agent of the user's own session is told before them (session-agent.ts), with a board to answer on or without. */
+const toSession = (many: string, onBoard: boolean): string =>
+	`From your mailbox: ${many} written to you before this turn. What the user typed here now comes first. Then do what the user asks of you there, where it applies here, and tell them in a line what else has come. ${
+		onBoard
+			? "To answer another agent, name it in `to` of a post."
+			: "You have no board now, so if another agent needs an answer, tell the user what you would say."
+	}`;
+
 /**
  * What `id` is given of its mailbox when it starts a turn: the oldest messages, as many as fit, and how
- * to say that it has them. What does not fit waits for its next turn.
+ * to say that it has them. What does not fit waits for its next turn. `session`: it is the agent of the
+ * user's own session, and no member of a run.
  */
 export function mailFor(
 	id: string,
 	env: NodeJS.ProcessEnv = process.env,
+	session?: { onBoard: boolean },
 ): { text: string; taken: () => void } | undefined {
 	const all = waiting(id, env);
 	const now: Mail[] = [];
@@ -246,12 +260,7 @@ export function mailFor(
 	const left = all.length - now.length;
 	const many = texts.length === 1 ? "a message" : `${texts.length} messages, the oldest first,`;
 	const parts = [
-		...(texts.length
-			? [
-					`From your mailbox: ${many} written to you while you were in no run. Do what the user asks of you there, where it applies to this run. To answer an author, name them in \`to\` of a post: one that is not up now gets it in its mailbox.`,
-					...texts,
-				]
-			: []),
+		...(texts.length ? [session ? toSession(many, session.onBoard) : toMember(many), ...texts] : []),
 		...(odd.length ? [notShown(odd, join(mailboxOf(id, env), "cur"))] : []),
 		...(left
 			? [
