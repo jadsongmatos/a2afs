@@ -180,7 +180,8 @@ function fakeFactory(
 			},
 			postAsUser: (t, to) => {
 				log.push(`the user posts${to ? ` to ${to.join(", ")}` : ""}`);
-				return swarm.post({ text: t, ...(to ? { to } : {}) });
+				const team = opts.plan.members.filter((m) => m.role !== "monitor").map((m) => m.id);
+				return swarm.post({ text: t, ...(to ? { to: to.includes("all") ? team : to } : {}) });
 			},
 			deliver: async (id) => `Delivered to @${id}`,
 			nudge: (id) => `Nudged @${id}`,
@@ -2006,11 +2007,51 @@ describe("what the user types, and the user's mail", () => {
 		expect(f.log).toEqual([]);
 	});
 
+	it("goes to everyone in the run with @all, which says who they are", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		f.log.length = 0;
+		expect(await type(f, "@all use only the standard library")).toBe("handled");
+		expect(f.log).toEqual(["the user posts to all", "post @all use only the standard library"]);
+		expect(f.drawEntry("swarm-typed")).toEqual([
+			"you → @all",
+			"@all use only the standard library",
+			"#1 on this run's board, for @coordinator, @worker-1, @worker-2, @verifier.",
+		]);
+	});
+
+	it("goes with @all to every agent when no swarm runs, and to this session's own", async () => {
+		const f = fakePi();
+		// With no other agent there is none to send it to: it is this session's, as anything else.
+		expect(await type(f, "@all o prazo é sexta")).toBeUndefined();
+		expect(f.entries).not.toContain("swarm-typed");
+		for (const id of ["ana", "bruno"]) makeHome(id, host);
+		expect(await type(f, "@All, o prazo é sexta")).toBeUndefined();
+		for (const id of ["ana", "bruno"])
+			expect(waiting(id, host).map((m) => m.message)).toMatchObject([
+				{ from: "user", to: ["ana", "bruno"], text: "@All, o prazo é sexta" },
+			]);
+		expect(f.drawEntry("swarm-typed")).toEqual([
+			"you → @all",
+			"@All, o prazo é sexta",
+			"@ana, @bruno are not up now: this waits in their mailboxes until they next join a run.",
+		]);
+		// When it reached no other agent, it is not to be typed again: this session's own has it.
+		for (const id of ["ana", "bruno"]) {
+			mkdirSync(box(id), { recursive: true });
+			for (let i = 0; i < MAILBOX_MAX; i++) writeFileSync(join(box(id), `x${i}`), "");
+		}
+		expect(await type(f, "@all one more")).toBeUndefined();
+		expect(f.notes.at(-1)).toMatch(/^@ana did not get it: its mailbox is full.*\n@bruno did not get it: /);
+		expect(f.editor()).toBe("");
+	});
+
 	it("goes through the coordinator when the user has set that", async () => {
 		const f = fakePi({ userPosts: "via-coordinator" });
 		await f.swarmPlan();
-		expect(await type(f, "@worker-1 use only the standard library")).toBeUndefined();
-		expect(f.log).not.toContain("the user posts to worker-1");
+		for (const text of ["@worker-1 use only the standard library", "@all use only the standard library"])
+			expect(await type(f, text)).toBeUndefined();
+		expect(f.log.filter((l) => l.startsWith("the user posts"))).toEqual([]);
 	});
 
 	it("waits in an agent's mailbox when no swarm runs and it is not up", async () => {
@@ -2056,13 +2097,15 @@ describe("what the user types, and the user's mail", () => {
 		const suggest = async (...lines: string[]) =>
 			provider.getSuggestions(lines, lines.length - 1, lines.at(-1)!.length, { signal: new AbortController().signal });
 		const ana = { value: "@ana", label: "@ana", description: "agent, not up: it goes to its mailbox" };
-		expect(await suggest("@a")).toEqual({ prefix: "@a", items: [ana, ...files.items] });
-		expect(await suggest("@bob, @a")).toEqual({ prefix: "@a", items: [ana, ...files.items] });
+		const all = { value: "@all", label: "@all", description: "every agent" };
+		expect(await suggest("@a")).toEqual({ prefix: "@a", items: [ana, all, ...files.items] });
+		expect(await suggest("@bob, @a")).toEqual({ prefix: "@a", items: [ana, all, ...files.items] });
 		expect(await suggest("@an")).toEqual({ prefix: "@an", items: [ana] });
 		// Anywhere else, an @ names a file: what begins there goes to no agent.
 		for (const lines of [["look at @a"], ["@a", "@a"], ["@a.t"], ["a"]]) expect(await suggest(...lines)).toBe(files);
 		await f.swarmPlan();
 		expect((await suggest("@worker-1"))!.items[0]).toMatchObject({ value: "@worker-1", description: "agent" });
+		expect(await suggest("@al")).toEqual({ prefix: "@al", items: [{ ...all, description: "everyone in this run" }] });
 	});
 
 	it("keeps what agents wrote to the user until they have seen it", async () => {

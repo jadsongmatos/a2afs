@@ -9,7 +9,7 @@ import { homesHere } from "../home.ts";
 import { publicKeyOf } from "../identity.ts";
 import { attrValue } from "../ndb.ts";
 import { shellPath } from "../paths.ts";
-import { RESERVED } from "../plan.ts";
+import { AUTHORS } from "../plan.ts";
 import { agentDir, Registry } from "../registry.ts";
 import { hostsPath, readHosts } from "../remote/hosts.ts";
 import { Names } from "../remote/names.ts";
@@ -94,14 +94,14 @@ class Owners {
 }
 
 /** Whether every run on this computer signs with the key of `id`: the coordinator's only does in those that have one. */
-const inEvery = (id: string): boolean => RESERVED.has(id) && id !== "coordinator";
+const inEvery = (id: string): boolean => AUTHORS.has(id) && id !== "coordinator";
 /** The runs that sign with the key of an author that is no member, such as the user. */
 const signing = (id: string): string =>
 	`${inEvery(id) ? "Every run" : "Every run with a coordinator"} on this computer signs with`;
 
 /** Why there is no key by a name: an agent's or the user's is made when it is first needed. */
 const noKey = (id: string): string =>
-	RESERVED.has(id)
+	AUTHORS.has(id)
 		? `${id === USER ? "you have" : `@${id} has`} no key on this computer yet: it is made when a run first needs it`
 		: `no agent of this computer is called ${id}`;
 
@@ -124,7 +124,7 @@ function follows(m: Meant, owners: Owners): string {
 				"a message that still waits in a mailbox.",
 			],
 		)}`;
-	if (name && RESERVED.has(name)) {
+	if (name && AUTHORS.has(name)) {
 		const others = owners.computers().map((c) => c.sys);
 		return `${signing(name)} it, so:\n${list([
 			"those that are going end, and none starts. What was done until then stays;",
@@ -161,10 +161,10 @@ function runsWith(id: string, own: OwnRun | undefined, registry: Registry): stri
 }
 
 function busyText(id: string, runs: string[]): string {
-	const what = RESERVED.has(id)
+	const what = AUTHORS.has(id)
 		? `${signing(id)} ${id === USER ? "your key" : `the key of @${id}`}, and ${runs.length === 1 ? "one is" : `${runs.length} are`} going`
 		: `@${id} is in a run that is going`;
-	return `${what}: ${runs.join(", ")}. It keeps its key until ${runs.length === 1 ? "that run is" : "those runs are"} over, since the others there know it by that key: give it the new one then. If someone else may have its key, do not wait: /swarm revoke ${id} ${RESERVED.has(id) ? "ends the runs" : "stops it there"} at once, and then it can have a new one.`;
+	return `${what}: ${runs.join(", ")}. It keeps its key until ${runs.length === 1 ? "that run is" : "those runs are"} over, since the others there know it by that key: give it the new one then. If someone else may have its key, do not wait: /swarm revoke ${id} ${AUTHORS.has(id) ? "ends the runs" : "stops it there"} at once, and then it can have a new one.`;
 }
 
 /** What the user sends to the users of the computers that had this one's old key. */
@@ -235,7 +235,7 @@ export function keyCommands(
 				const owners = new Owners(registry, env);
 				const m = owners.meant(said);
 				if (!m) {
-					const why = RESERVED.has(said)
+					const why = AUTHORS.has(said)
 						? noKey(said)
 						: `no agent and no computer here is called ${said}. It takes an agent's name, that of a computer in your hosts file, or a key of 64 hex digits`;
 					return ctx.ui.notify(`Nothing is revoked: ${why}.`, "warning");

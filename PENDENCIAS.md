@@ -802,11 +802,12 @@ Feito em 23 de dezembro de 2026 (`src/mail/typed.ts`). Pedido: "Todos os prompts
 
 - **Um texto que começa com o nome de um agente, `@worker-1 use tabs`, vai só para ele,** como um post do usuário. O modelo da sessão não roda. Se o agente não está no ar, o texto espera na caixa dele.
 - **Todo o resto vai só para o agente padrão,** que é o da sessão do Pi, mesmo que cite um agente no meio da frase.
+- **`@all` manda a todos** (pedido de 24 de dezembro: "Se quiser enviar para todos @all"). Numa execução, é um post só, para todos os que estão nela, menos o monitor. Sem execução, vai para todos os agentes a quem o usuário pode escrever: quem está no ar recebe no quadro, e quem não está, na caixa postal. O agente da sessão também recebe, nos dois casos. Vale também no `/swarm board` e no shell, com `agents/all/post`. Só o usuário tem o `@all`: cada um que recebe gasta um turno de modelo, então um agente diz os nomes de quem precisa. Nenhum agente pode se chamar `all`.
 - **De um shell, sem abrir o Pi e sem rodar modelo:** `echo '@worker-1 use tabs' | pi -p`. Como argumento não dá, porque o Pi entende `@worker-1` como nome de arquivo.
 - **O `userPosts` agora é `direct` por padrão.** Com `via-coordinator`, o coordenador ouve tudo e repassa, como antes.
 - **Um texto não se passa por outro autor.** Uma linha que imita a primeira linha de um post, como `#13 @user [message]`, aparece para os agentes e para o usuário com `> ` na frente, como o mbox fazia com as linhas `From `.
 
-Testes: `test/typed.test.ts`, `test/extension.test.ts`, e `test/typing.test.ts`, com o Pi de verdade durante uma execução.
+Testes: `test/typed.test.ts`, `test/extension.test.ts`, `test/board.test.ts`, `test/office.test.ts`, e `test/typing.test.ts`, com o Pi de verdade durante uma execução.
 
 ### Painel de todas as execuções
 

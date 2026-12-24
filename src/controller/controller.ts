@@ -1594,7 +1594,8 @@ export class SwarmController implements SwarmSource {
 	/** Why a post not written to its end yet would be refused (board/files.ts check). */
 	private checkPost(author: string, draft: BoardDraft): void {
 		this.mayPost(author);
-		if (author !== "user") this.board.checkLimits(author, this.board.wordsOf(author, draft));
+		if (author === USER) return void this.board.addressed(author, this.board.withAll(draft));
+		this.board.checkLimits(author, this.board.wordsOf(author, draft));
 		this.board.addressed(author, draft);
 	}
 
@@ -1636,7 +1637,7 @@ export class SwarmController implements SwarmSource {
 	private async userRequest(req: BoardRequest): Promise<BoardReply> {
 		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
 		this.mayPost("user");
-		const entry = this.board.postSync("user", await this.withCard(req.draft, "user"));
+		const entry = this.board.postSync("user", await this.withCard(this.board.withAll(req.draft), "user"));
 		const note = this.noteOn(entry.seq);
 		return note ? { entry, note } : { entry };
 	}

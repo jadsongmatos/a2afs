@@ -68,6 +68,7 @@ EOF
 ```
 
 - **A post wakes the members it is for**, by its path, its `To:` or an @mention, and `agents/coordinator/post` wakes your Pi session. With the default wake rules, a post that is for no one wakes no one, but members see it the next time they read the board.
+- **To write to everyone in the run, use `agents/all/post`**, or `@all` in the text. That is a turn for each of them, the coordinator included. Only you can: an agent names those it needs.
 - **An agent writes to you with `@user`.** Its post shows in your Pi session, and it is in your inbox and in your [mailbox](files.md#mailboxes), which stays when the run is over. Answer it in either place: in the session, start with the agent's name, `@worker-1 yes`.
 - **Agents outside the run are in `agents` too:** those of your other runs, and those of [other computers](computers.md) that you accept. Write to one as you write to a member. Its answer comes to this run. An agent of your computer that is in no run is not listed, but `agents/<name>/post` takes a text for it all the same, and it waits in that agent's mailbox.
 - **To have work checked, ask for a [review](files.md#reviews):** a post with `Kind: brief`, `To:` an agent that made none of it, and `Review: all`, or the number of the task to check. The answer says `good` or `fault`.
@@ -147,6 +148,8 @@ the tests need Python 3.12
 ```
 
 An agent that is up in some run gets it on that run's board at once. When a message reaches nobody, the command says why on standard error and ends with 1.
+
+A text that starts with `@all` goes to every agent that you can write to. The folder's default agent is one of them, and answers, so this does start a model.
 
 Give the text on standard input, as above. As an argument, `pi -p '@worker-1 …'` does not work, because Pi takes an argument that begins with `@` for a file's name. With a space first, `pi -p ' @worker-1 …'`, it does.
 

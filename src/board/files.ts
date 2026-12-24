@@ -68,7 +68,7 @@ import {
 	qidPath,
 	textFile,
 } from "../ninep/tree.ts";
-import { type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
+import { ALL, type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
 import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
 import { type ReviewTasks, type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
 import { dueBy, withTask } from "./work.ts";
@@ -715,6 +715,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 			])
 		);
 	};
+	/** agents/all/post is what the user writes to everyone in the run. No agent has the name, so agents/ does not list it. */
+	const everyone = dir(`/agents/${ALL}`, () => [office.postNode(`/agents/${ALL}/post`, ALL)]);
 	const awayText = (id: string): string | undefined => {
 		const card = src.outside?.awayCard(id);
 		return card && contactOf([...cardToNdb(id, card), [OUTSIDE_MARK, MAILBOX_MARK]], card.pubkey) + awayStatus(id);
@@ -795,7 +797,11 @@ export function swarmFiles(src: SwarmFilesSource): {
 		...(src.resolve ? [askFile("/cs", (_fid, request) => `${src.resolve!(request).join("\n")}\n`)] : []),
 		textFile("/goal", () => `${src.goal}\n`),
 		board,
-		listed("/agents", () => [...agents().map(agent), ...outside().map(outsider)], awayAgent),
+		listed(
+			"/agents",
+			() => [...agents().map(agent), ...outside().map(outsider)],
+			(id) => (id === ALL ? everyone : awayAgent(id)),
+		),
 		...office.nodes,
 		...(src.suggest ? [src.suggest] : []),
 		contacts,

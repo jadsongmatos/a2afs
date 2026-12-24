@@ -1,5 +1,5 @@
 // Turning the coordinator's swarm_plan call into a SwarmPlan bound to the session's model.
-import { type HostedModel, type MemberId, type PlanMember, type SwarmPlan, USER } from "./types.ts";
+import { ALL, type HostedModel, type MemberId, type PlanMember, type SwarmPlan, USER } from "./types.ts";
 
 /** The parts of Pi's model object the swarm needs. */
 export interface SessionModel {
@@ -66,19 +66,17 @@ export interface GitState {
 }
 
 /**
- * Names no member may have: the board's other authors, each with a key of its own (identity.ts); default,
- * the agent of the folder that Pi is open in (default-agent.ts); none, who reads the run's files without
- * a key; and main, the last part of the team branch's name.
+ * The board's authors that are no members of a plan's, each with a key of its own (identity.ts). Two are the
+ * agent of the user's own session: the coordinator, and default, the agent of the folder that Pi is open in
+ * (default-agent.ts).
  */
-export const RESERVED: ReadonlySet<string> = new Set([
-	"coordinator",
-	"default",
-	"monitor",
-	"user",
-	"system",
-	"none",
-	"main",
-]);
+export const AUTHORS: ReadonlySet<string> = new Set(["coordinator", "default", "monitor", USER, "system"]);
+
+/**
+ * Names no member may have: those authors'; none, who reads the run's files without a key; main, the last
+ * part of the team branch's name; and all, which is everyone.
+ */
+export const RESERVED: ReadonlySet<string> = new Set([...AUTHORS, "none", "main", ALL]);
 
 /**
  * A member's entry in a plan, from what is asked of it, for the members a run starts with and for one

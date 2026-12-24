@@ -165,6 +165,11 @@ describe("post files", () => {
 			// Named in the text too, the path's agent is still written to once.
 			await c.writeFile("agents/verifier/post", "To: worker-2 verifier\n\n@verifier twice\n");
 			expect(board.entries[2]).toMatchObject({ to: ["worker-2", "verifier"] });
+			// Nobody is called all: a member that writes to everyone is told so, and agents/ does not list it.
+			expect((await c.readdir("agents")).map((d) => d.name)).toEqual(ROSTER);
+			expect((await c.readdir("agents/all")).map((d) => d.name)).toEqual(["post"]);
+			await expect(c.writeFile("agents/all/post", "hello\n")).rejects.toThrow("only the user writes to @all");
+			expect(board.entries).toHaveLength(3);
 			// board/post is the same, to everyone or to those its text names.
 			await c.writeFile("board/post", "to whom it may concern\n");
 			await c.writeFile("board/post", "@coordinator done\n");

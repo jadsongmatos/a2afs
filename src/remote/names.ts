@@ -2,7 +2,7 @@
 // told apart by key, and a name on this host is one key's. The rule:
 //
 //	- this host's own agents keep their names: every agent with a folder here (home.ts), every card in
-//	  the registry's local file, and user, system, monitor and coordinator, which every host has;
+//	  the registry's local file, and the names that swarmfs uses itself (RESERVED), which every host has;
 //	- another computer's agent has its own name here while no one has it, and else <name>-<sys>, with
 //	  the name its user gave that computer (hosts.ts), and then <name>-<sys>-2, and so on, the name cut
 //	  where the 32 characters of an agent's name end;
@@ -18,11 +18,10 @@ import { isAgentId } from "../a2a.ts";
 import { hasHome } from "../home.ts";
 import { KeyChanges } from "../keys/changes.ts";
 import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
+import { RESERVED } from "../plan.ts";
 import { agentDir, type Registry } from "../registry.ts";
 import { namesPath } from "./hosts.ts";
 
-/** The authors every host has of its own. */
-const EVERYWHERE = ["user", "system", "monitor", "coordinator"];
 const NAME_MAX = 32;
 /** The most names one computer's agents may take here. */
 export const NAMES_PER_HOST = 512;
@@ -38,7 +37,7 @@ export interface Named {
 
 /** Whether `name` is this host's own: an agent of its own has it, or every host has one. */
 export function ownName(name: string, registry: Registry, env: NodeJS.ProcessEnv): boolean {
-	if (EVERYWHERE.includes(name) || hasHome(name, env)) return true;
+	if (RESERVED.has(name) || hasHome(name, env)) return true;
 	try {
 		return registry.identity(name) !== undefined;
 	} catch {

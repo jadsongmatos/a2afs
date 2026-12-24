@@ -87,6 +87,16 @@ describe("a text typed to agents without a run", () => {
 		]);
 	});
 
+	it("says once for all of them that it waits in the mailboxes of those that are not up", async () => {
+		const h = host("ana", "bruno", "carla");
+		const { notes, failed } = await send(h, "@all o prazo é sexta", ["ana", "bruno", "carla"]);
+		expect([notes, failed]).toEqual([
+			["@ana, @bruno, @carla are not up now: this waits in their mailboxes until they next join a run."],
+			[],
+		]);
+		for (const id of ["ana", "bruno", "carla"]) expect(waiting(id, h.env)).toHaveLength(1);
+	});
+
 	it("does not go around a board that takes no posts of the user's", async () => {
 		const h = host();
 		const a = await run(h, ["ana"], { userPosts: false });

@@ -6,6 +6,9 @@ export type MemberId = string;
 /** The user's name on the board: they post and are posted to, like a member, but no post wakes them. */
 export const USER = "user";
 
+/** What the user calls everyone in a run at once, as in `@all`. No agent has this name. */
+export const ALL = "all";
+
 export type MemberRole = "coordinator" | "worker" | "verifier" | "monitor";
 
 /**

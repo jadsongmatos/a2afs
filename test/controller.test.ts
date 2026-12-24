@@ -669,6 +669,17 @@ describe("SwarmController with real Pi children", () => {
 				expect(eventOf(direct)?.tags).toEqual([["p", keyOf("worker-1")]]);
 				expect(verifyEvent(eventOf(direct)!)).toBeUndefined();
 				expect((await run(["-a", user, "read", "agents/worker-1/post"])).stdout).toBe(`Seq: ${direct.seq}\n\n`);
+				// @all is everyone but the monitor, by its path or in the text, and the signature names each of them.
+				for (const [path, text] of [
+					["agents/all/post", "the spec is final"],
+					["board/post", "@all the spec is final"],
+				]) {
+					expect(await run(["-a", user, "write", path!], `${text}\n`)).toMatchObject({ failed: false, stderr: "" });
+					const all = c.board.entries.findLast((e) => e.from === "user")!;
+					expect(all).toMatchObject({ to: ["coordinator", "worker-1", "verifier"], text });
+					expect(eventOf(all)?.tags).toEqual(all.to.map((id) => ["p", keyOf(id)]));
+					expect(verifyEvent(eventOf(all)!)).toBeUndefined();
+				}
 				const ghost = await run(["-a", user, "write", "board/post"], "To: ghost\n\nhello\n");
 				expect(ghost.failed).toBe(true);
 				expect(ghost.stderr).toMatch(/invalid post: Unknown member @ghost/);

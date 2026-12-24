@@ -212,11 +212,15 @@ describe("/swarm revoke", () => {
 
 	it("revokes nothing for a name that nobody has", async () => {
 		const u = session();
-		await u.revoke("adaa");
+		// @all is everyone, and no one's name.
+		for (const name of ["adaa", "all"]) await u.revoke(name);
 		expect(u.asked).toEqual([]);
-		expect(u.notes).toEqual([
-			"Nothing is revoked: no agent and no computer here is called adaa. It takes an agent's name, that of a computer in your hosts file, or a key of 64 hex digits.",
-		]);
+		expect(u.notes).toEqual(
+			["adaa", "all"].map(
+				(name) =>
+					`Nothing is revoked: no agent and no computer here is called ${name}. It takes an agent's name, that of a computer in your hosts file, or a key of 64 hex digits.`,
+			),
+		);
 		expect(existsSync(revokedPath(u.dir))).toBe(false);
 	});
 });

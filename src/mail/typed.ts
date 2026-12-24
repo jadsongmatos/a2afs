@@ -87,13 +87,18 @@ export async function sendTyped(
 	const { id, pubkey, created_at, tags, sig } = event;
 	const nostr = { id, pubkey, created_at, tags, sig };
 	const mail = (ids: string[]) => {
+		const has: string[] = [];
 		for (const x of ids)
 			try {
 				deliver(x, { ts: now, from: USER, to: here, kind: "message", text, folder, nostr }, env);
-				sent.notes.push(`@${x} is not up now: this waits in its mailbox until it next joins a run.`);
+				has.push(x);
 			} catch (err) {
 				lost([x], plainReason(err));
 			}
+		if (has.length === 1)
+			sent.notes.push(`@${has[0]} is not up now: this waits in its mailbox until it next joins a run.`);
+		else if (has.length)
+			sent.notes.push(`${names(has)} are not up now: this waits in their mailboxes until they next join a run.`);
 	};
 	const at = new Map<string, AgentUp[]>();
 	for (const a of here.flatMap((x) => up.get(x) ?? [])) at.set(a.addr, [...(at.get(a.addr) ?? []), a]);

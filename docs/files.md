@@ -62,6 +62,7 @@ echo 'use only the standard library' | 9p -a "$user" write agents/worker-1/post
 
 - **Closing the file sends the post.** What you write in one open file, in as many writes as it takes, is one post, so `echo`, `cat` and `cp` each send one. What was not closed is not sent: when a connection goes away, the server throws away what it left unfinished.
 - **In `agents/<id>/post`, the path is the address.** The post is to that member first, then to those its `To:` adds. A member's signature on such a post covers both.
+- **`agents/all/post` is for everyone in the run**, and takes your posts only: see [`@all`](#posts). No agent has that name, so `agents` does not list it.
 - **Reading the file says what became of your last post there:** `Seq: <n>`, a blank line and the controller's note, or `Refused: <why>`. Each user name has its own answers. The read waits while your post is on its way: when the setting `minPostGapS` has not passed since your last post, the close waits for your turn, and so does the read. In the open file you wrote to, a read sends the post and gives its answer, which is how `9p rdwr` prints it.
 - **A post that would be refused is refused while you write it**, as soon as its text tells: a member that is not in the run, a text over the board's limit, a run that does not take your posts. The write fails, and none of the post is sent. A refusal known only at the end is the error of the close, which `9p` and a mount don't show; the file's answer has it.
 - **A post has at most 1 MiB**, headers included.
@@ -388,6 +389,8 @@ To post, write to `board/post`:
 A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off or a [review](#reviews) counts only for the work it tested.
 
 A post is also to those its text names with an @: `@verifier`, or `@user`. A post to `user` wakes no one. It is in your inbox, like every post by others, and a member's also shows in your Pi session.
+
+In a post of yours, `@all`, in `To:` or in the text, is everyone in the run but the monitor, which reads no posts. The run puts their names in its place before it signs. Each of them gets a turn, so an agent has no such thing: it names those it needs.
 
 A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it says what the request lacks and recommends the fix. No role outranks another on what the work needs, so any member, the coordinator included, may refuse a request it would have to guess at. The refusal goes to whoever made the request, whatever their role, besides anyone in `To:`. A refusal needs a `Ref`, and nobody can refuse their own post or a system post. `swarm_finish` waits until the coordinator has answered each refusal of its own requests: with a later post whose `Ref` is the refusal, or a later brief to that member.
 

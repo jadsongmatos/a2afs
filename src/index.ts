@@ -59,6 +59,7 @@ import { allRuns } from "./runs/session.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
 import { type AgentAsk, type Decision, SUGGEST, SUGGEST_PARAMETERS, suggestedText } from "./suggestion.ts";
 import {
+	ALL,
 	addUsage,
 	type BoardEntry,
 	fromPiUsage,
@@ -328,7 +329,7 @@ export const defaultFactory: SwarmFactory = (opts) => {
 		read: (since: number | undefined, limit?: number) =>
 			c.board.readSync(since ?? c.board.cursors.get(reader) ?? 0, reader, limit),
 		postAsUser: (text: string, to?: string[]) =>
-			c.board.postSync("user", to ? { text, to, toOnly: true } : userDraft(text)),
+			c.board.postSync("user", c.board.withAll(to ? { text, to, toOnly: true } : userDraft(text))),
 	});
 };
 
@@ -634,8 +635,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			mail.typed();
 			const swarm = running();
 			if (swarm && !swarm.takesUserPosts) return;
-			const known = agentNames();
-			const to = addressees(event.text, (id) => known.has(id));
+			const agents = agentNames();
+			const named = addressees(event.text, (id) => id === ALL || agents.has(id));
+			// In a run, @all is everyone there, and its board knows them. Without one, it is every agent that the
+			// user can write to and, as with all that names none, this session's own.
+			const own = !swarm && named.includes(ALL);
+			const to = own ? [...agents.keys()] : named;
 			if (!to.length) return;
 			const { notes, failed } = await sendToAgents(event.text, to, ctx);
 			if (event.images?.length) notes.push("Its images were not sent: a post is text.");
@@ -649,9 +654,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			} else if (failed.length === to.length) {
 				ctx.ui.notify(note, "error");
 				// What was typed is still to be sent: it goes back where it can be changed.
-				if (!ctx.ui.getEditorText().trim()) ctx.ui.setEditorText(event.text);
-			} else mail.sent(to, event.text.trim(), note);
-			return { action: "handled" };
+				if (!own && !ctx.ui.getEditorText().trim()) ctx.ui.setEditorText(event.text);
+			} else mail.sent(named, event.text.trim(), note);
+			if (!own) return { action: "handled" };
 		});
 		// When Pi closes, nothing else keeps running: neither the swarm, nor what this session's own agent
 		// left in the background (programs.ts).
@@ -896,9 +901,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const swarm = running();
 			if (!swarm) return sendTyped(typed, to, { registry: Registry.forAgentDir(agentDir()), folder: ctx.cwd });
 			try {
-				const { seq } = swarm.postAsUser(typed, to);
-				const note = swarm.noteOn?.(seq);
-				return { notes: [`#${seq} on this run's board.`, ...(note ? [note] : [])], failed: [] };
+				const post = swarm.postAsUser(typed, to);
+				const note = swarm.noteOn?.(post.seq);
+				const all = to.includes(ALL) ? `, for ${post.to.map((id) => `@${id}`).join(", ")}` : "";
+				return { notes: [`#${post.seq} on this run's board${all}.`, ...(note ? [note] : [])], failed: [] };
 			} catch (err) {
 				return { notes: [`Not sent: ${(err as Error).message}`], failed: to };
 			}
@@ -1402,7 +1408,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (!action || action.type === "close") return;
 			const swarm = running();
 			if (action.type === "post") {
-				const msg = await ctx.ui.input("Post to the board as you", "@worker-1 …, or brief: @worker-1 … for work");
+				const msg = await ctx.ui.input(
+					"Post to the board as you",
+					"@worker-1 …, @all …, or brief: @worker-1 … for work",
+				);
 				if (!msg?.trim()) return;
 				if (swarm) {
 					const { seq } = swarm.postAsUser(msg);
@@ -1545,13 +1554,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						const typed =
 							line === 0 ? /^\s*(?:@[\w-]+[,:;]?\s+)*(@[\w-]*)$/.exec((lines[0] ?? "").slice(0, col))?.[1] : undefined;
 						if (!typed) return files;
-						const agents = [...agentNames()]
+						const names = [...agentNames()].map(([id, up]) => [
+							id,
+							up ? "agent" : "agent, not up: it goes to its mailbox",
+						]);
+						if (names.length) names.push([ALL, running() ? "everyone in this run" : "every agent"]);
+						const agents = names
 							.filter(([id]) => `@${id}`.startsWith(typed.toLowerCase()))
-							.map(([id, up]) => ({
-								value: `@${id}`,
-								label: `@${id}`,
-								description: up ? "agent" : "agent, not up: it goes to its mailbox",
-							}));
+							.map(([id, description]) => ({ value: `@${id}`, label: `@${id}`, description }));
 						if (!agents.length) return files;
 						return { prefix: typed, items: [...agents, ...(files?.prefix === typed ? files.items : [])] };
 					},

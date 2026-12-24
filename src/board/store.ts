@@ -15,7 +15,7 @@ import {
 import { checkIntroduction } from "../introduction.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
-import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
+import { ALL, type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
 import { reviewIn, subjectWords } from "./review.ts";
 import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
@@ -284,6 +284,12 @@ export class LocalBoard implements BoardBackend {
 		draft: Omit<BoardDraft, "text"> & { text?: string },
 	): { to: MemberId[]; named: MemberId[]; work: Work; task?: Held } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
+		if (to.includes(ALL))
+			throw new Error(
+				author === USER
+					? "Post not sent: @all is for a post that this run signs for you. In one that you sign yourself, name each agent."
+					: "Post not sent: only the user writes to @all. Name the agents you need in to, and post again.",
+			);
 		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const away = draft.kind === "brief" ? to.find((t) => !this.roster.includes(t) && this.outside?.away(t)) : undefined;
@@ -320,6 +326,18 @@ export class LocalBoard implements BoardBackend {
 		}
 		this.checkOutside(to, draft.text ?? "");
 		return { to, named, ...this.workOf(author, draft, named) };
+	}
+
+	/**
+	 * A post that the user writes, with their `@all`, in its To or its text, as whom it stands for: everyone on
+	 * the roster but the monitor, which reads no posts. It is the user's alone, since it wakes them all, and
+	 * each wake is a model's turn.
+	 */
+	withAll<T extends BoardDraft>(draft: T): T {
+		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
+		if (draft.signed || !(to.includes(ALL) || (!draft.toOnly && parseMentions(draft.text, [ALL]).length))) return draft;
+		const all = this.roster.filter((id) => id !== "monitor");
+		return { ...draft, to: [...new Set([...to.filter((id) => id !== ALL), ...all])] };
 	}
 
 	/** What a draft says of the work it asks for: who had it before, whether it is all of a task, and by when. */
