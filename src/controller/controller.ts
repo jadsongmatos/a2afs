@@ -62,6 +62,7 @@ import {
 	checkoutChanges,
 	checkoutState,
 	cleanupWorktrees,
+	fewPaths,
 	findGit,
 	git,
 	gitWrapper,
@@ -69,6 +70,7 @@ import {
 	repoRoot,
 	setAside,
 	snapshotCommit,
+	uncommitted,
 	type Worktree,
 } from "./git.ts";
 import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
@@ -1557,9 +1559,13 @@ export class SwarmController implements SwarmSource {
 				SWARMFS_TOOLS: join(this.runDir, "tools.json"),
 				// A private temp folder: the member may write there and nowhere else outside its workspace.
 				SWARMFS_SCRATCH: scratch,
+				// The user's files, of which its workspace has a copy: where it names one there, it is told of its own.
+				SWARMFS_PROJECT: this.root,
 				TMPDIR: scratch,
 				TMP: scratch,
 				TEMP: scratch,
+				// It has no terminal: git takes the message there is, as after a conflict in a rebase, and asks no editor.
+				GIT_EDITOR: "true",
 				...this.gitPin(m, scratch),
 				...(this.suggestions.on ? { SWARMFS_SUGGEST: "1" } : {}),
 				// A verifier's sign-off counts only where its last command ran: it reports that commit.
@@ -2497,9 +2503,20 @@ export class SwarmController implements SwarmSource {
 		const sha = head.slice(0, 7);
 		if (at === head)
 			return rec.tested
-				? undefined
+				? this.extraNote(e.from, sha)
 				: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
 		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${sha}, the latest commit of \`${this.branch}\`, so this sign-off does not count for ${sha}. Run git checkout --detach ${this.branch}, run the committed tests and the program there, and post your sign-off again naming ${sha}.`;
+	}
+
+	/**
+	 * For a sign-off that covers `sha`: what the verifier's checkout has that this commit does not. It may
+	 * have checked a file that nobody committed, so the user would not get it. Its own tests are there too,
+	 * so the sign-off still counts.
+	 */
+	private async extraNote(id: MemberId, sha: string): Promise<string | undefined> {
+		const extra = await uncommitted(this.members.get(id)!.cwd).catch(() => []);
+		if (!extra.length) return undefined;
+		return `Your checkout also has changes that are not in ${sha}: ${fewPaths(extra.map((f) => f.path))}. The user gets only what is on \`${this.branch}\`: if the goal needs any of these, it is not delivered yet, so @mention who is to commit it.`;
 	}
 
 	/**

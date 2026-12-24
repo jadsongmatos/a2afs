@@ -114,6 +114,9 @@ describe("an agent's own folder", () => {
 		expect(readFileSync(join(home, "memory.md"), "utf8")).toBe(
 			"- 2026-12-18: the tests need make\n- 2026-12-18: the parser is src/reader.py\n",
 		);
+		// The same note again, as models do, is there once, with its first date.
+		expect(remember("ana", "the tests need make", env)).toBe("- 2026-12-18: the tests need make");
+		expect(readFileSync(join(home, "memory.md"), "utf8").match(/need make/g)).toHaveLength(1);
 		expect(() => remember("ana", " \n ", env, day)).toThrow(/needs a note/);
 		expect(() => remember("ana", "x".repeat(NOTE_MAX + 1), env, day)).toThrow(`keep it to ${NOTE_MAX} at most`);
 	});

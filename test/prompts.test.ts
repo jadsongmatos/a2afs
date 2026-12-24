@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { LocalBoard } from "../src/board/store.ts";
 import { finishNow, memberPrompt, promptVars, specsText } from "../src/controller/controller.ts";
 import { defaultSoul } from "../src/home.ts";
-import { onlyAgentsMd, outsideWorkspace, postedText, toolText } from "../src/member.ts";
+import { asInWorkspace, onlyAgentsMd, outsideWorkspace, postedText, toolText } from "../src/member.ts";
 import { buildPlan, type PlanInput, planningPrompt, relativeBriefs, withoutCoordinator } from "../src/plan.ts";
 import { loadPrompts, NO_GIT, parseSwarmMd, render, SECTIONS, section, TOOLS, withoutGit } from "../src/prompts.ts";
 import type { HostedModel } from "../src/types.ts";
@@ -330,6 +330,22 @@ describe("repo-relative paths", () => {
 		symlinkSync(ws, join(base, "ws-link"));
 		expect(outsideWorkspace("a.py", join(base, "ws-link"), scratch)).toBeUndefined();
 	});
+
+	it("a member that names a file in the user's checkout is told which of its own to use, and never its home for it", () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "swarm-guard-")));
+		const ws = join(root, ".pi", "swarms", "r", "worktrees", "worker-1");
+		const [scratch, agent] = [join(root, ".pi", "swarms", "r", "scratch"), join(root, "agents", "worker-1")];
+		for (const d of [ws, scratch, agent]) mkdirSync(d, { recursive: true });
+		const file = join(root, "src", "a.py");
+		expect(outsideWorkspace(file, ws, scratch, agent, root)).toBe(
+			`${file} is outside your workspace (${ws}) or your scratch folder (${scratch}). It is in the user's own copy of the project, not in yours: use ${join(ws, "src", "a.py")} instead.`,
+		);
+		expect(outsideWorkspace("/etc/x", ws, scratch, agent, root)).toMatch(
+			/Write only there, and name files by their path/,
+		);
+		// Its own folder is still its to write, for its SOUL.md and memory.md.
+		expect(outsideWorkspace(join(agent, "memory.md"), ws, scratch, agent, root)).toBeUndefined();
+	});
 });
 
 describe("subfolder mode prompts", () => {
@@ -449,6 +465,16 @@ describe("SWARM.md: starting and finishing reliably", () => {
 			{ path: "/repo/web/AGENTS.MD", content: "web" },
 		];
 		expect(onlyAgentsMd(files).map((f) => f.content)).toEqual(["project", "override", "web"]);
+	});
+
+	it("names the AGENTS.md of the user's checkout by its path in the project", () => {
+		const ws = "/repo/.pi/swarms/r/worktrees/worker-1";
+		const global = { path: "/home/u/.pi/agent/AGENTS.md" };
+		const user = { path: "/repo/AGENTS.md" };
+		const own = { path: `${ws}/src/AGENTS.md` };
+		expect(asInWorkspace([global, user, own], ws, "/repo")).toEqual([global, { path: "AGENTS.md" }, own]);
+		// A member that works in the user's checkout itself has it as it is.
+		expect(asInWorkspace([user], "/repo", "/repo")).toEqual([user]);
 	});
 
 	it("wake: coordinator states the finish rule and the next action, with and without git", () => {

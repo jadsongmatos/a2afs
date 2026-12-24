@@ -1,7 +1,7 @@
 // 7a: the plan card shown before anything runs.
 
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { withCoordinator, withoutCoordinator } from "../plan.ts";
+import { startsWithout, withCoordinator, withoutCoordinator } from "../plan.ts";
 import type { SwarmPolicy } from "../policy.ts";
 import { fullModelId, type PlanMember, type SwarmPlan } from "../types.ts";
 import { cell, clip, type RenderKit, tokens, usd } from "./format.ts";
@@ -9,6 +9,8 @@ import { routeLabel } from "./model.ts";
 
 /** The plan card's notice for a folder that is not in a git repository. */
 export const NO_GIT_NOTICE = "No git repo: members work in their own subfolders";
+/** The plan card's notice for what is not committed, before a few of the files. */
+export const UNCOMMITTED_NOTICE = "Members start from your last commit, without your changes to";
 /** The plan card's notice for a git repository with no commits yet. */
 export const SNAPSHOT_NOTICE = "No commits yet: worktrees branch from a snapshot of your files";
 
@@ -96,6 +98,10 @@ export function planLines(
 					t.fg("muted", ` · board ${plan.boardPath}`),
 	);
 	if (plan.snapshot) lines.push(" ".repeat(11) + t.fg("warning", SNAPSHOT_NOTICE));
+	const without = startsWithout(plan);
+	if (without)
+		for (const l of wrapTextWithAnsi(`${UNCOMMITTED_NOTICE}: ${without}`, Math.max(20, width - 11)))
+			lines.push(" ".repeat(11) + t.fg("warning", l));
 	if (!plan.noGit) lines.push(label("merge") + mergeLabel(policy, plan));
 	const cap = policy.budgetUsd ? ` · stops at ${usd(policy.budgetUsd)}` : "";
 	// A local model has no per-token price, so there is no cost to estimate.

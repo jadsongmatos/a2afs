@@ -7,7 +7,14 @@ import type { HostedModel, SwarmPlan } from "../src/types.ts";
 import { BoardView } from "../src/ui/board.ts";
 import { clip, duration, type RenderKit, type Th, tokens, usd } from "../src/ui/format.ts";
 import { plainKit } from "../src/ui/plain.ts";
-import { planChanges, planLines, SNAPSHOT_NOTICE, startChoices, toggleWorkspaces } from "../src/ui/plan.ts";
+import {
+	planChanges,
+	planLines,
+	SNAPSHOT_NOTICE,
+	startChoices,
+	toggleWorkspaces,
+	UNCOMMITTED_NOTICE,
+} from "../src/ui/plan.ts";
 import { addArgs, askChoices, askText, askUser, suggestionsText } from "../src/ui/suggest.ts";
 import { statusText, trayLines } from "../src/ui/tray.ts";
 import { TriageView } from "../src/ui/triage.ts";
@@ -151,6 +158,19 @@ describe("screen text", () => {
 		expect(plain(planLines(plainKit, fixturePlan(), policy, { expanded: true, started: false }, 148))).not.toContain(
 			SNAPSHOT_NOTICE,
 		);
+	});
+
+	it("the card says what members start without: the changes of the user that are in no commit", () => {
+		const card = (plan: SwarmPlan, width = 148) =>
+			planLines(plainKit, plan, policy, { expanded: true, started: false }, width);
+		expect(plain(card(fixturePlan()))).not.toContain(UNCOMMITTED_NOTICE);
+		const plan = { ...fixturePlan(), uncommitted: "answer.txt, src/app.py, docs/a-long-name-of-a-page.md and 3 more" };
+		expect(plain(card(plan))).toContain(`${UNCOMMITTED_NOTICE}: ${plan.uncommitted}`);
+		// It is not cut on a narrow screen.
+		const narrow = plain(card(plan, 60)).replace(/\s+/g, " ");
+		expect(narrow).toContain(`${UNCOMMITTED_NOTICE}: ${plan.uncommitted}`);
+		// Workers that share the user's checkout have them.
+		expect(plain(card(toggleWorkspaces(plan)))).not.toContain(UNCOMMITTED_NOTICE);
 	});
 
 	it("tray shows the hosted-model footer instead of slot columns", () => {

@@ -166,8 +166,13 @@ export function rememberIn(home: string, note: string, now = new Date()): string
 			`The note is ${one.length} characters; keep it to ${NOTE_MAX} at most, and say only what will help later.`,
 		);
 	if (!existsSync(home)) throw new Error(`You have no folder at ${home} yet, so there is nowhere to keep the note.`);
+	const file = join(home, MEMORY_FILE);
+	// Models at times keep the same note again: it is there once, with its first date.
+	const kept = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+	const same = kept.find((l) => l.replace(/^- \d{4}-\d\d-\d\d: /, "") === one);
+	if (same) return same;
 	const line = `- ${now.toISOString().slice(0, 10)}: ${one}`;
-	appendFileSync(join(home, MEMORY_FILE), `${line}\n`, { mode: 0o600 });
+	appendFileSync(file, `${line}\n`, { mode: 0o600 });
 	return line;
 }
 

@@ -204,6 +204,11 @@ export interface SwarmPlan {
 	 */
 	snapshot?: boolean;
 	/**
+	 * What the user's checkout has that its last commit does not, when the plan was made: a few of the
+	 * files. Worktrees branch from that commit, so the members in one start without them.
+	 */
+	uncommitted?: string;
+	/**
 	 * No agent coordinates the run, and the plan has no coordinator among its members. Its briefs are
 	 * the user's, who starts it; the members share the work out among themselves; and it ends by itself
 	 * once that is done and checked. The user's session is no part of it, and reads its board.

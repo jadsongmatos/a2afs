@@ -77,6 +77,16 @@ describe("bashRefusal: what the recorded runs did", () => {
 		expect(refused(`git show 5c6cc80:test_wordcount.py > ${root}/test_wordcount.py`)).toMatch(/outside/);
 	});
 
+	it("says which file of the workspace to use in place of one in the user's checkout", () => {
+		const ctx = { ...worker, project: root };
+		expect(refused(`cat a.py > ${root}/src/reader.py`, ctx)).toBe(
+			`Refused: writing to ${root}/src/reader.py is outside your workspace (${ws}) or your scratch folder ($TMPDIR, ${scratch}). It is in the user's own copy of the project, not in yours: use ${ws}/src/reader.py instead.`,
+		);
+		// What is not the project's has no place there: a file elsewhere, or in a teammate's workspace.
+		for (const path of ["/tmp/x", join(verifierWs, "a.py"), join(runDir, "plan.json")])
+			expect(refused(`echo hi > ${path}`, ctx)).toMatch(/Write files only there: put temporary files in \$TMPDIR/);
+	});
+
 	it("refuses checking out a branch that is not the member's own, the team branch above all", () => {
 		expect(refused(`git checkout ${team}`, verifier)).toMatch(
 			/put your detached checkout on a branch.*run git checkout --detach swarm\/.*\/main .*Never check out swarm\/.*\/main/,

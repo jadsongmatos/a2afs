@@ -55,10 +55,14 @@ export function estimateCost(model: HostedModel, members: number): number {
 	return (members * (60_000 * model.price.input + 8_000 * model.price.output)) / 1e6;
 }
 
-/** Where a run's members can work: whether in a git repository, and whether that has no commits yet. */
+/**
+ * Where a run's members can work: whether in a git repository, whether that has no commits yet, and what
+ * the user's checkout has that its last commit does not.
+ */
 export interface GitState {
 	git?: boolean;
 	snapshot?: boolean;
+	uncommitted?: string;
 }
 
 /**
@@ -145,9 +149,14 @@ export function buildPlan(
 		estimatedCostUsd: estimateCost(model, withModel(members)),
 		...(git ? {} : { noGit: true }),
 		...(git && opts.snapshot ? { snapshot: true } : {}),
+		...(git && opts.uncommitted ? { uncommitted: opts.uncommitted } : {}),
 	};
 	return opts.coordinator === false ? withoutCoordinator(plan) : plan;
 }
+
+/** What a plan's members start without of the user's checkout: those in worktrees have its last commit. */
+export const startsWithout = (plan: SwarmPlan): string | undefined =>
+	plan.members.some((m) => m.workspace.kind === "worktree") ? plan.uncommitted : undefined;
 
 /** How many of a plan's members run a model. */
 const withModel = (members: readonly PlanMember[]): number => members.filter((m) => m.role !== "monitor").length;

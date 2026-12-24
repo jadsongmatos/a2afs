@@ -20,6 +20,7 @@ import {
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { inside } from "../paths.ts";
+import { generated } from "./folders.ts";
 
 const run = promisify(execFile);
 
@@ -259,8 +260,23 @@ export async function checkoutState(root: string, ignore?: string): Promise<Chec
 
 const short = (sha: string | undefined) => (sha ? sha.slice(0, 7) : "no commit");
 
+/**
+ * What a checkout has that its commit does not: changed files, and new ones that git does not ignore. A new
+ * folder is one entry, "dir/". Caches and installed dependencies are left out (folders.ts).
+ */
+export async function uncommitted(path: string): Promise<{ path: string; untracked: boolean }[]> {
+	const { stdout } = await run("git", ["--no-optional-locks", "status", "--porcelain", "-z", "-unormal"], {
+		cwd: path,
+		maxBuffer: 64 * 1024 * 1024,
+	});
+	return statusEntries(stdout)
+		.filter((e) => !e.path.split("/").some((name, i, all) => generated(name, i < all.length - 1)))
+		.map((e) => ({ path: e.path, untracked: e.xy === "??" }));
+}
+
 /** A few paths: the first five, then how many more. */
-const list = (ps: string[]) => `${ps.slice(0, 5).join(", ")}${ps.length > 5 ? ` and ${ps.length - 5} more` : ""}`;
+export const fewPaths = (ps: string[]) =>
+	`${ps.slice(0, 5).join(", ")}${ps.length > 5 ? ` and ${ps.length - 5} more` : ""}`;
 
 /**
  * How the user's checkout changed between two states, one plain line per change, or an empty list.
@@ -282,9 +298,9 @@ export function checkoutChanges(before: CheckoutState, after: CheckoutState): st
 		.filter((l) => was.has(l))
 		.map((l) => l.slice(3))
 		.filter((p) => before.files[p] !== undefined && after.files[p] !== undefined && before.files[p] !== after.files[p]);
-	if (added.length) out.push(`new or changed: ${list(added)}`);
-	if (gone.length) out.push(`no longer changed or untracked: ${list(gone)}`);
-	if (again.length) out.push(`changed again (it was already uncommitted): ${list(again)}`);
+	if (added.length) out.push(`new or changed: ${fewPaths(added)}`);
+	if (gone.length) out.push(`no longer changed or untracked: ${fewPaths(gone)}`);
+	if (again.length) out.push(`changed again (it was already uncommitted): ${fewPaths(again)}`);
 	if (before.index !== after.index && !added.length && !gone.length && !again.length && before.head === after.head)
 		out.push("the staged changes (git diff --cached) changed");
 	if (before.config !== after.config)
@@ -311,7 +327,7 @@ export function checkoutChanges(before: CheckoutState, after: CheckoutState): st
 						? `${n} (deleted)`
 						: `${n} (${short(a.get(r))} to ${short(b.get(r))})`;
 			});
-		if (moved.length) out.push(`branches, tags or the stash changed: ${list(moved)}`);
+		if (moved.length) out.push(`branches, tags or the stash changed: ${fewPaths(moved)}`);
 	}
 	return out;
 }

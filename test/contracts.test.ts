@@ -19,7 +19,16 @@ import {
 import { ownWords, parseDue, withTask, workOf, workTags } from "../src/board/work.ts";
 import { cardFromNdb, cardText, cardToNdb, memberCard, ndbText, SPEC_SKILL, writesSpecs } from "../src/card.ts";
 import { formatPage } from "../src/member.ts";
-import { draftText, entryText, entryToA2a, headersOver, parseDraft, parseEntry, shownText } from "../src/message.ts";
+import {
+	draftText,
+	entryText,
+	entryToA2a,
+	headersOver,
+	namesIn,
+	parseDraft,
+	parseEntry,
+	shownText,
+} from "../src/message.ts";
 import { formatNdb, Ndb, parseNdb } from "../src/ndb.ts";
 import type { BoardEntry } from "../src/types.ts";
 
@@ -331,6 +340,18 @@ describe("messages", () => {
 		expect(() => parseDraft("Ref: 0\n\nx")).toThrow(/post number/);
 		expect(() => parseDraft("To: a\nTo: b\n\nx")).toThrow(/twice/);
 		expect(() => parseDraft('Ran: {"before":{}}\n\nx')).toThrow(/Ran must be JSON/);
+	});
+
+	it("takes the names of a list however it is written", () => {
+		for (const list of [
+			"worker-1 verifier",
+			"@worker-1, @verifier",
+			"[@worker-1, @verifier]",
+			'["worker-1","verifier"]',
+		])
+			expect(namesIn(list)).toEqual(["worker-1", "verifier"]);
+		expect(namesIn("[]")).toEqual([]);
+		expect(parseDraft("To: [@worker-1]\n\nhi")).toEqual({ to: ["worker-1"], text: "hi" });
 	});
 
 	it("is an A2A message in the run's context", () => {

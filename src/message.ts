@@ -126,10 +126,13 @@ const FIRST_LINE = new RegExp(
  */
 export const shownText = (text: string): string => text.replace(FIRST_LINE, "> ");
 
-/** The names in a To or Wake header, between spaces or commas. */
+/**
+ * The names in a To or Wake header, or in a tool's `to`: between spaces or commas, with or without
+ * their @. A model at times writes its list as one text, such as `[@worker-1, "verifier"]`.
+ */
 export const namesIn = (v: string | undefined): MemberId[] =>
 	(v ?? "")
-		.split(/[\s,]+/)
+		.split(/[\s,;[\]"'`]+/)
 		.map((t) => t.replace(/^@/, ""))
 		.filter(Boolean);
 

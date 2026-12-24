@@ -408,9 +408,10 @@ export function taskFiles(
 			for (const t of [...answered(e), ...[inStead(e) ?? []].flat()]) {
 				const { first, between } = askers(t);
 				for (const id of between) told.add(id);
-				// The coordinator reads the answers to its own briefs when they name it, or it is woken: a
-				// verifier's result that does not name it is no sign-off.
-				if (first && (first !== "coordinator" || t.parent || t.whole)) waiting.add(first);
+				// The coordinator reads the answers to its own briefs when they name it or no one, or it is
+				// woken: a worker hands its work to the verifier, and what a verifier tells others alone, the
+				// owner of a failure say, is no sign-off.
+				if (first && (first !== "coordinator" || t.parent || t.whole || !e.to.length)) waiting.add(first);
 			}
 		// Whoever asked for a task hears who has it now, or that it is back with the one that had it.
 		const from = e.kind === "brief" && e.whole ? referred(e, e.from) : undefined;
