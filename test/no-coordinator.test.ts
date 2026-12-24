@@ -132,13 +132,13 @@ function run(team: string[], { git = true, policy, monotonic }: Options = {}) {
 				},
 			}),
 		}),
-		/** The verifier runs what is on the team branch, and signs off on it. */
-		check: (when: () => boolean, text: string): Todo[] => [
-			{ when, call: { tool: "bash", args: { command: "cat *.py" } } },
+		/** An agent runs what is on the team branch, there, and says what it found. */
+		check: (when: () => boolean, text: string, review = "good"): Todo[] => [
+			{ when, call: { tool: "bash", args: { command: `git checkout -q --detach ${c.branch} && cat *.py` } } },
 			{
 				call: () => {
 					const head = execFileSync("git", ["rev-parse", "--short=7", c.branch], { cwd, encoding: "utf8" }).trim();
-					return result(`Verified ${head}: ${text}`);
+					return result(`Verified ${head}: ${text}`, review ? { review } : {});
 				},
 			},
 		],
@@ -199,6 +199,69 @@ describe("a run without a coordinator, with real Pi members", () => {
 		expect(system).toContain("This run has no coordinator. Your brief comes from the user, who may be away.");
 		expect(system).toContain("It ends by itself once every task has its result, the work is signed off");
 	}, 90_000);
+
+	it("takes no sign-off in words: the verifier is told so, and says what it found", async () => {
+		const r = run(["worker-1", "verifier"]);
+		const all = r.check(() => r.by("worker-1", "result").length > 0, "it runs.", "");
+		todo = {
+			"worker-1": [r.land(), { call: result("reader.py reads the rows. @verifier please check it.") }],
+			verifier: [...all, { call: result("It runs.", { review: "good" }) }],
+		};
+		const from = stub.requests.length;
+		await r.c.start();
+		await until(() => r.ends.length > 0);
+		const [words, found] = r.by("verifier", "result");
+		expect([words!.review, found!.review]).toEqual([undefined, expect.stringMatching(/^good [0-9a-f]{40}$/)]);
+		// It was told with the answer to its post, so nobody had to ask it for the rest.
+		const told = stub.requests.slice(from).filter((x) => x.member === "verifier");
+		expect(JSON.stringify(told.map((x) => x.messages.at(-1)))).toContain(
+			"This does not count as a sign-off, since it does not say whether the work is good.",
+		);
+		expect(r.asked()).toEqual([]);
+		expect(r.ends[0]).toMatchObject({ outcome: "done" });
+	}, 90_000);
+
+	it("when the verifier is gone, has an agent that made none of the work review it, until what it found is fixed", async () => {
+		const r = run(["worker-1", "worker-2", "verifier"], { policy: { resumeDelaysS: [] } });
+		const asked = (id: string, text: string) => () => r.asked().some((e) => e.to.includes(id) && e.text.includes(text));
+		todo = {
+			"worker-1": [
+				r.land(),
+				{ call: result("reader.py reads the rows.") },
+				{ when: asked("worker-1", "Ask worker-2"), call: says("@worker-2 does it run?", { review: "all" }) },
+				{ when: asked("worker-1", "worker-1 can fix it"), ...r.land("writer.py") },
+				{ call: says("writer.py is in now") },
+			],
+			"worker-2": [
+				{ call: result("Nothing to write.") },
+				...r.check(() => r.by("worker-1", "brief").length > 0, "there is no writer.", "fault"),
+				...r.check(asked("worker-2", "There is new work since"), "both run."),
+			],
+			verifier: [{ call: { tool: "bash", args: { command: "kill -9 $PPID" } } }],
+		};
+		await r.c.start();
+		await until(() => r.ends.length > 0);
+		expect(r.asked().map((e) => [e.to, e.text.split("\n")[1]])).toEqual([
+			[
+				["worker-1"],
+				expect.stringMatching(
+					/^- verifier has not signed off on the last commit of .*, and is not running any more\. Ask worker-2, who made none of the work, for a review: a post with kind brief and review all\.$/,
+				),
+			],
+			[["worker-1"], expect.stringMatching(/^- worker-2 found a fault in the work: see #\d+\. worker-1 can fix it, /)],
+			[
+				["worker-2"],
+				expect.stringMatching(
+					/^- worker-2 found a fault in the work: see #\d+\. There is new work since: worker-2 checks /,
+				),
+			],
+		]);
+		expect(r.by("worker-2", "result").map((e) => e.review?.split(" ")[0])).toEqual([undefined, "fault", "good"]);
+		expect(r.ends[0]).toMatchObject({ outcome: "done" });
+		expect(r.ends[0]!.summary).toContain("both run.");
+		const files = execFileSync("git", ["ls-tree", "--name-only", r.c.branch], { cwd: r.cwd, encoding: "utf8" });
+		expect(files.split("\n").filter(Boolean)).toEqual(["README.md", "reader.py", "writer.py"]);
+	}, 120_000);
 
 	it("stops a member whose key the user revokes, tells the user, and has another one do its work", async () => {
 		const { revoked } = Registry.forAgentDir(env.PI_CODING_AGENT_DIR!);

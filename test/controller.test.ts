@@ -1569,6 +1569,92 @@ describe("SwarmController with real Pi children", () => {
 			}
 		}, 120_000);
 
+		it("an agent that made none of the work reviews it when the verifier is gone, and a finish goes by what it found", async () => {
+			const cwd = repo();
+			const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: withWorker2() });
+			const from = stub.requests.length;
+			const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+			const run = (command: string) => ({ call: { tool: "bash", args: { command } } });
+			const land = (file: string) =>
+				run(
+					`echo 'print(1)' > ${file} && git add ${file} && git commit -qm ${file} && git rebase -q ${c.branch} && git push -q . HEAD:${c.branch}`,
+				);
+			const look = run(`git checkout -q --detach ${c.branch} && cat *.py`);
+			const told = (id: string, n: number) => () =>
+				c.board.entries.filter((e) => e.from === "coordinator" && e.seq > 5 && e.to.includes(id)).length >= n;
+			const next: Record<string, { when?: () => boolean; call: Call }[]> = {
+				"worker-1": [
+					land("reader.py"),
+					{ call: post({ kind: "result", text: "@coordinator reader.py is in" }) },
+					{ ...land("writer.py"), when: told("worker-1", 1) },
+					{ call: post({ text: "@coordinator writer.py is in" }) },
+				],
+				// It says that the work is good without a look at it, and then what it found.
+				"worker-2": [
+					{ call: post({ text: "Looks fine", review: "good" }), when: told("worker-2", 1) },
+					look,
+					{ call: post({ text: "There is no writer", review: "fault" }) },
+					{ ...look, when: told("worker-2", 2) },
+					{ call: post({ text: "Both run", review: "good" }) },
+				],
+			};
+			hook = (r) => {
+				const step = next[r.member]?.[0];
+				if (!step || step.when?.() === false) return { tool: "swarm_wait" };
+				next[r.member]!.shift();
+				return step.call;
+			};
+			const idle = (id: string, left: number) =>
+				until(() => next[id]!.length === left && parked(c, id), 30_000, `${id} with ${left} steps left`);
+			const refusal = async () => ((await c.finish("done")) as FinishRefusal).refused;
+			const ask = async (to: string) =>
+				c.board.postSync(
+					"coordinator",
+					await c.withCard({ kind: "brief", to: [to], text: "Does it run?", review: "all" }),
+				);
+			try {
+				await c.start();
+				await Promise.all([idle("worker-1", 2), idle("worker-2", 5)]);
+				await c.stopMember("verifier");
+				expect(await refusal()).toMatch(
+					/@verifier has not signed off on the last commit of .*, and is not running any more\. Ask @worker-2, who made none of the work, for a review: a post with kind brief and review all\./,
+				);
+				await expect(ask("worker-1")).rejects.toThrow(
+					"Post not sent: @worker-1 made some of all the work itself, and nobody signs off their own work. Ask @worker-2.",
+				);
+				const { seq } = await ask("worker-2");
+				await idle("worker-2", 2);
+				const saw = JSON.stringify(stub.requests.slice(from).filter((r) => r.member === "worker-2"));
+				expect(saw).toContain(
+					`Post not sent: a review is of the commit that your last command ran at, with its files as that commit has them, and none ran so. Run git checkout --detach ${c.branch}, run the checks there`,
+				);
+				const fault = c.board.entries.at(-1)!;
+				const at = git("rev-parse", c.branch);
+				expect(fault).toMatchObject({ from: "worker-2", to: ["coordinator"], review: `fault ${at}` });
+				expect(await shellRead(c, `tasks/${seq}/status`)).toMatch(
+					new RegExp(` review=all found=fault at=${at} state=completed `),
+				);
+				expect(await shellRead(c, `tasks/${seq}/checked`)).toBe(`${at}\n`);
+
+				// The fault keeps the run from ending until a new review of the new work finds it gone.
+				expect(await refusal()).toContain(
+					`@worker-2 found a fault in the work: see #${fault.seq}. @worker-1 can fix it, and then it needs a new review that finds it good`,
+				);
+				c.board.postSync("coordinator", { text: "@worker-1 please add the writer", to: ["worker-1"] });
+				await idle("worker-1", 0);
+				expect(await refusal()).toContain(
+					`see #${fault.seq}. There is new work since: @worker-2 checks whether it is gone, and posts a result with review good`,
+				);
+				await ask("worker-2");
+				await idle("worker-2", 0);
+				expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
+				expect(git("ls-tree", "--name-only", c.branch).split("\n")).toEqual(["README.md", "reader.py", "writer.py"]);
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 120_000);
+
 		it("an agent is told when the one that it waits for does not go on, and can finish without it", async () => {
 			const c = controller(repo(), { resumeDelaysS: [] });
 			const told: string[] = [];

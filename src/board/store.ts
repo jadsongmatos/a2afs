@@ -17,6 +17,7 @@ import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
+import { reviewIn, subjectWords } from "./review.ts";
 import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
 
 export interface BoardDraft {
@@ -31,6 +32,8 @@ export interface BoardDraft {
 	whole?: boolean;
 	/** Of a brief: by when it is needed, in ms. A part gets no more time than is left of its task's. */
 	due?: number;
+	/** Of a brief: it asks for a review of this. Of a result: what a review found (review.ts). */
+	review?: string;
 	/**
 	 * The author's signature, for a post its author signed elsewhere (a member, through the files).
 	 * The text is then taken as it is, since the signature covers it.
@@ -86,6 +89,8 @@ export interface Held {
 	asker?: string;
 	/** By when it is needed, in ms. */
 	due?: number;
+	/** It is a review, of this (review.ts). */
+	review?: string;
 	/** Why there is nothing of it left to hand on, if so. */
 	gone?: string;
 }
@@ -320,12 +325,13 @@ export class LocalBoard implements BoardBackend {
 	/** What a draft says of the work it asks for: who had it before, whether it is all of a task, and by when. */
 	private workOf(
 		author: BoardEntry["from"],
-		draft: Pick<BoardDraft, "kind" | "ref" | "whole" | "due">,
+		draft: Pick<BoardDraft, "kind" | "ref" | "whole" | "due" | "review">,
 		named: MemberId[],
 	): { work: Work; task?: Held } {
 		const { whole } = draft;
+		const own = draft.review === undefined ? undefined : reviewIn(draft.kind, draft.review);
 		if (draft.kind !== "brief") {
-			if (!whole && draft.due === undefined) return { work: {} };
+			if (!whole && draft.due === undefined) return { work: own ? { review: own } : {} };
 			throw new Error(
 				"Post not sent: only a post that asks for work has whole or due. Set kind to brief, or leave them out.",
 			);
@@ -340,6 +346,12 @@ export class LocalBoard implements BoardBackend {
 			throw new Error(`Post not sent: there is nothing of #${task.n} left to hand on: ${task.gone}.`);
 		if (whole && asked.length !== 1)
 			throw new Error("Post not sent: hand a task on to one agent. Name it, and no other, in to.");
+		// A review is a task of its own. Handed on, it stays the review that was asked for.
+		if (whole && own && own !== task?.review)
+			throw new Error(
+				`Post not sent: whole hands on #${task?.n} as it was asked for, which is ${task?.review ? `a review of ${subjectWords(task.review)}` : "not a review"}. Leave review out, or, to ask for another review, leave whole out.`,
+			);
+		const review = whole ? task?.review : own;
 		if (task && !asked.length)
 			throw new Error(`Post not sent: name the agent that you ask for a part of #${task.n} in to.`);
 		const due = dueBy(draft.due, task?.due);
@@ -351,8 +363,9 @@ export class LocalBoard implements BoardBackend {
 					? `Post not sent: #${task.n} was needed by ${new Date(due).toISOString()}, and that time is over.`
 					: `Post not sent: due is ${new Date(due).toISOString()}, and that time is over. Give one that is still to come.`,
 			);
-		// Nobody gets the same work twice, whatever key it has by now.
-		const had = task?.had.map((key) => this.latest(key)) ?? [];
+		// Nobody gets the same work twice, whatever key it has by now. To check work is not to do it: a
+		// review begins a chain of its own.
+		const had = own && !whole ? [] : (task?.had.map((key) => this.latest(key)) ?? []);
 		const again = asked.find((id) => had.includes(this.keyOf(id) ?? ""));
 		if (task && again) {
 			const who = had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
@@ -361,9 +374,10 @@ export class LocalBoard implements BoardBackend {
 			);
 		}
 		const work: Work = {
-			...(task ? { had: task.had } : {}),
+			...(had.length ? { had } : {}),
 			...(whole ? { whole, ...(task?.asker ? { asker: task.asker } : {}) } : {}),
 			...(due === undefined ? {} : { due }),
+			...(review ? { review } : {}),
 		};
 		return { work, ...(task ? { task } : {}) };
 	}
@@ -417,6 +431,7 @@ export class LocalBoard implements BoardBackend {
 			...(draft.introduces ? { introduces: draft.introduces } : {}),
 			...(work.whole ? { whole: true } : {}),
 			...(work.due === undefined ? {} : { due: work.due }),
+			...(work.review ? { review: work.review } : {}),
 		};
 		if (!draft.toOnly) entry.to = this.recipients({ ...entry, text: this.wordsOf(author, { ...draft, text }) });
 		if (entry.kind === "brief" && !entry.to.length)

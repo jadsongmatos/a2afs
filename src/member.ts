@@ -3,7 +3,6 @@
 // (board/files.ts, over 9P): post_message, read_board, swarm_wait (a terminating call that parks
 // the member) and whois, which says who a name on the board is, from the run and the member's
 // contacts (contacts.ts).
-import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -12,7 +11,6 @@ import { ASK_FIELDS, asked, askedWords, nextText, skillText } from "./asking.ts"
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
 import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
-import { folderFiles } from "./controller/folders.ts";
 import { bashRefusal } from "./guard.ts";
 import {
 	homeOf,
@@ -32,6 +30,7 @@ import { namesIn, shownText } from "./message.ts";
 import { inProject, inside, landsAt, ownCopy, toolPath } from "./paths.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
+import { commandsRan } from "./ran.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
@@ -64,9 +63,9 @@ export const ENV = {
 	project: "SWARMFS_PROJECT",
 	/** "1" when the run's agents may suggest new ones to the user. */
 	suggest: "SWARMFS_SUGGEST",
-	/** "1" for a verifier in a git repository: report with each post where its last command ran. */
+	/** In a git repository, how it says where its last command ran: "1" for a verifier, else "clean" (ran.ts). */
 	reportHead: "SWARMFS_REPORT_HEAD",
-	/** "1" for a verifier outside git: report with each post its folder before and after its last command. */
+	/** Outside git, the folder whose files it says that of: "1" for a verifier's own, else a path (ran.ts). */
 	reportFolder: "SWARMFS_REPORT_FOLDER",
 } as const;
 
@@ -296,14 +295,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}
 		return mail && { message: { customType: "swarm-mail", content: mail.text, display: true } };
 	});
-	// Outside git, the verifier reports with each post its folder just before its last bash command
-	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in
-	// its folder, unchanged, the whole time that command ran, so a copy made by the command itself
-	// (`run checks && cp ../worker-1/app.py .`) is not credited as tested.
-	const byFolder = process.env[ENV.reportFolder] === "1";
-	const snapshots = new Map<string, Record<string, string>>();
-	let ran: { before: Record<string, string>; after: Record<string, string> } | undefined;
-	const snapshot = () => Object.fromEntries(folderFiles(process.cwd()));
+	// Where its bash commands ran goes with its posts (ran.ts): the controller credits a sign-off or a
+	// review only to what the last one ran on. In git, a verifier's must be at the commit that its checkout
+	// is at when it posts: one that was moved after the tests ran (a wake, or swarm_wait handing over
+	// posts) was not tested. Without git, the workers' files must have been there, unchanged, all through it.
+	const ran = commandsRan({ head: process.env[ENV.reportHead], folder: process.env[ENV.reportFolder] });
 	pi.on("tool_call", (event, ctx) => {
 		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 		const env = process.env;
@@ -322,7 +318,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				others,
 			});
 			if (why) return { block: true, reason: why };
-			if (byFolder) snapshots.set(event.toolCallId, snapshot());
+			ran.starts(event.toolCallId);
 			return undefined;
 		}
 		const path = (event.input as { path?: unknown }).path;
@@ -333,32 +329,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home, env[ENV.project]);
 		return why ? { block: true, reason: why } : undefined;
 	});
-	// The verifier, in any git workspace (a detached checkout of its own, a worktree on its own
-	// branch, or the shared checkout), reports with each post the commit its checkout was at when its
-	// last bash command ended. The controller credits a sign-off only to that commit, and only if the
-	// checkout is still there: a checkout moved after the tests ran (a wake, or swarm_wait handing
-	// over posts) was not tested.
-	let tested: string | undefined;
-	const follows = process.env[ENV.reportHead] === "1" || byFolder;
-	if (follows)
-		pi.on("tool_result", (event) => {
-			if (event.toolName !== "bash") return;
-			if (byFolder) {
-				const before = snapshots.get(event.toolCallId);
-				snapshots.delete(event.toolCallId);
-				ran = before ? { before, after: snapshot() } : undefined;
-				return;
-			}
-			try {
-				tested = execFileSync("git", ["rev-parse", "--verify", "-q", "HEAD^{commit}"], {
-					cwd: process.cwd(),
-					encoding: "utf8",
-					stdio: ["ignore", "pipe", "ignore"],
-				}).trim();
-			} catch {
-				tested = undefined;
-			}
-		});
+	pi.on("tool_result", (event) => {
+		if (event.toolName === "bash") ran.ended(event.toolCallId, String(event.input.command ?? ""));
+	});
 	const tools = readTools();
 	const texts = (name: BoardTool, base: ToolText) => {
 		const t = toolText(tools, name, base);
@@ -398,17 +371,17 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			...ASK_FIELDS,
 		}),
 		// One at a time with the member's other calls: a bash command in the same batch has ended
-		// (and `tested` says where) before the post is made.
+		// (and `ran` says where) before the post is made.
 		executionMode: "sequential",
 		async execute(_id, params) {
+			const work = asked(params);
 			const { entry, note } = await board.post({
 				text: params.text,
 				...(params.to ? { to: params.to.flatMap(namesIn) } : {}),
-				...asked(params),
+				...work,
 				...(params.ref ? { ref: params.ref } : {}),
 				...(params.introduces ? { introduces: params.introduces } : {}),
-				...(follows && tested ? { tested } : {}),
-				...(byFolder && ran ? { ran } : {}),
+				...ran.said(work.review),
 			});
 			return { content: text(withNote(postedText(entry), note)), details: { seq: entry.seq } };
 		},

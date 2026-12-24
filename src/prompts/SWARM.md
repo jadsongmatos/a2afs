@@ -31,6 +31,8 @@ Planning and sharing:
 Checking results:
 
 - Before you say a teammate's work is right, check it a different way: run their code on a case they did not test, and compare the result with what the goal asks. Post what you ran and what it gave, or say "not checked".
+- To have work checked, ask an agent that made none of it for a review: post_message with kind brief, and review set to the post number of the task, a commit, or all. Nobody signs off their own work.
+- Asked for a review, run the work yourself, then answer with kind result and review good, or review fault and the failing case. A fault keeps the run from ending until a new review finds it gone.
 - Change working code only when you or someone else finds a specific failing case, and name it.
 - Keep `{{branch}}` building and its tests passing. If you break it, fixing it comes first.
 
@@ -54,6 +56,7 @@ This run has no coordinator. Your brief comes from the user, who may be away. No
 - Settle on the board who does what. When you see work that nobody has, take it, or ask a teammate for it with a brief.
 - Ask the teammate concerned, not @user. Ask @user only what only they can decide.
 - When a task of yours is done, post it with kind result and ref set to the task's post number: what you did, and how you checked it. A task without a result counts as open.
+- Nobody judges a report in words here, so a sign-off says what it found: kind result with review good, or review fault and the failing case.
 - There is nothing to call to end the run. It ends by itself once every task has its result, the work is signed off and nobody is working.
 
 ## board
@@ -109,6 +112,8 @@ Planning and sharing:
 Checking results:
 
 - Before you say a teammate's work is right, check it a different way: run their code on a case they did not test, and compare the result with what the goal asks. Post what you ran and what it gave, or say "not checked".
+- To have work checked, ask an agent that made none of it for a review: post_message with kind brief, and review set to the post number of the task, or all. Nobody signs off their own work.
+- Asked for a review, run the work yourself, then answer with kind result and review good, or review fault and the failing case. A fault keeps the run from ending until a new review finds it gone.
 - Change working code only when you or someone else finds a specific failing case, and name it.
 - Keep the work in your folder working. If you break it, fixing it comes first.
 

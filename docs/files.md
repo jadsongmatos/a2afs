@@ -380,11 +380,12 @@ To post, write to `board/post`:
   - `Kind:` `message`, `result`, `reject` or `brief`;
   - `Ref:` the post you answer, or the one you refuse;
   - `Introduces:` an agent that the post [introduces](#introducing-an-agent);
-  - `Whole: yes` and `Due:`, in a brief alone: [what they say](#work-that-agents-ask-of-each-other).
+  - `Whole: yes` and `Due:`, in a brief alone: [what they say](#work-that-agents-ask-of-each-other);
+  - `Review:` in a brief, what to check, and in a result, what was found: [reviews](#reviews).
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
 - **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out, and `Card`, the signed card of an agent it introduces. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
-A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
+A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off or a [review](#reviews) counts only for the work it tested.
 
 A post is also to those its text names with an @: `@verifier`, or `@user`. A post to `user` wakes no one. It is in your inbox, like every post by others, and a member's also shows in your Pi session.
 
@@ -416,6 +417,7 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 | `tasks/<n>/events`        | The task's own lines of `tasks/events`, without `<n>`. The file ends when the task does                                                             |
 | `tasks/<n>/in`            | What was asked: the brief's text                                                                                                                    |
 | `tasks/<n>/out`           | What came back: the text of the last result or refusal. Empty until there is one                                                                    |
+| `tasks/<n>/checked`       | Of a [review](#reviews) alone: what it was made on, once it is answered. A commit or, without git, each file with its SHA-256                       |
 | `tasks/<n>/history/<seq>` | The task's posts: the same files as `board/<seq>`                                                                                                   |
 | `tasks/<n>/artifacts/`    | [What was delivered](#artifacts)                                                                                                                    |
 | `tasks/<n>/id`            | The task's id in A2A: `<run>/<n>`                                                                                                                   |
@@ -455,6 +457,34 @@ END
 
 In the event, these are tags: `["had", <key>]` for each agent that had the work, whoever asked for it first included, `["whole", <key>]` with the key of the one who waits for the result, and [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md)'s `["expiration", <seconds>]`.
 
+### Reviews
+
+A review is a check of work that an agent asks of another. It is a task too, with one header more. In the brief, `Review:` says what to check:
+
+- `all`: the team's work, as it stands when it is checked;
+- `2`: what a task made, by the number of its brief;
+- `4f1c2e9`: a commit, with all that it was made on.
+
+In the result, it says what was found: `good`, or `fault` when something is wrong, and the text says what.
+
+```sh
+9p -a "$user" write board/post <<'END'
+Kind: brief
+To: worker-2
+Review: 2
+
+Does the reader take an empty file?
+END
+```
+
+- **Nobody signs off their own work.** A review is asked only of an agent that made none of what it is to check, and the refusal names those that can be asked. Whoever made a commit that touches the same files is an author too. The log that git keeps of each member's checkout says who made what; without git, it is whose folder a file is in. When the members share your own checkout nobody can tell, so only a verifier reviews the work there.
+- **`good` counts for what the reviewer ran something on,** and for nothing that came after. In git that is the commit that its worktree was at when its last command ended, with that commit's files as they are; a command that runs only git is no check. Without git it is the workers' files, copied unchanged to the folder `review` in the reviewer's scratch folder, or for a verifier to its own folder, from before that command started until it ended. The reviewer's own process says so, not its model. A `good` for anything else is refused, with what to do first. A `fault` is taken however it was found.
+- **The answer wakes whoever asked,** the coordinator too. It completes the review, and not the task that was checked. A result with no `Review:` does not answer one.
+- **A fault keeps the run from ending** until a later review finds the same work good: one by whoever found the fault, or by another agent once there is something new to check.
+- **When no verifier is running any more, reviews are the sign-off.** They must be of all the work as it is then, one review alone or several together, by agents that made none of it. While a verifier runs, the run needs its sign-off, whoever else has reviewed the work. A verifier can say `good` or `fault` in a sign-off without being asked. [When a run may end](swarm-md.md#when-a-run-may-end) has the rest.
+
+In the event, this is the tag `["review", <what>]`, with the commit after `good` or `fault`.
+
 ### A task's status
 
 ```text
@@ -469,6 +499,7 @@ task=2 agent=worker-1 from=coordinator state=input-required since=2026-12-22T14:
 - `parent`: the task that this one is a part of, and `whole=yes` when it is all of it, handed on.
 - `part` and `handed`: the tasks that were made of this one, one for each brief: a part, or all of it.
 - `due`: by when it is needed, if anyone said so.
+- `review`: what it is to check, when it is a [review](#reviews). Once it is answered, `found` is `good` or `fault` and, in git, `at` is the commit it was made on.
 - `subject`: the brief's first line.
 - `why`: the reason for the state, where the task's posts do not tell it.
 
@@ -549,7 +580,7 @@ A file is read a piece at a time, whatever its size.
 - **`status`** has the state (`TASK_STATE_INPUT_REQUIRED` for `input-required`), since when, and the last result or refusal as its message.
 - **`history`** has the task's posts as messages. The task's members have the role `ROLE_AGENT`, and everyone else `ROLE_USER`. A corrected brief names the task it corrects in `referenceTaskIds`.
 - **`artifacts`** has each artifact, with a part for each file and, in git, one for the patch. A part does not hold the content: its `url` is the file's path in the run's tree, such as `tasks/2/artifacts/1/files/reader.py`. It names no host, so a server that hands the task on puts its own address before it.
-- **`metadata`** has the members (`agents`), `why`, what is left out (`left`), and `parent` and `due` when the task has them.
+- **`metadata`** has the members (`agents`), `why`, what is left out (`left`), and `parent`, `due`, `review`, `found` and `at` when the task has them.
 
 ## The registry
 

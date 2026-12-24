@@ -70,7 +70,7 @@ import {
 } from "../ninep/tree.ts";
 import { type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
 import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
-import { type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
+import { type ReviewTasks, type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
 import { dueBy, withTask } from "./work.ts";
 
 export type BoardRequest =
@@ -229,6 +229,7 @@ function postRequest(text: string, agent?: MemberId): Extract<BoardRequest, { op
 	if (d.card) draft.card = d.card;
 	if (d.whole) draft.whole = true;
 	if (d.due !== undefined) draft.due = d.due;
+	if (d.review) draft.review = d.review;
 	if (d.signed) draft.signed = d.signed;
 	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
 }
@@ -539,6 +540,8 @@ export function swarmFiles(src: SwarmFilesSource): {
 	/** What of the work that the run gave out has no result yet, and what came of the rest (tasks.ts). */
 	unfinished(): Unfinished[];
 	results(): { n: number; id: string; text: string }[];
+	/** What the run's reviews ask of its tasks; undefined without tasks. */
+	reviews?: ReviewTasks;
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
 	contact(id: string): string | undefined;
 	/** The signed card of an agent of the run, or of one outside it that is up; empty when it has none. */
@@ -826,6 +829,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		waitingFor: (id) => tasks?.waitingFor(id) ?? "",
 		unfinished: () => tasks?.unfinished() ?? [],
 		results: () => tasks?.results() ?? [],
+		...(tasks ? { reviews: tasks.reviews } : {}),
 		contact(id) {
 			const far = outside().find((a) => a.id === id);
 			if (far) return outsideText(far);
@@ -900,13 +904,15 @@ const heldText = (t: Held | undefined): string =>
 			["Had", t?.had.join(" ") ?? ""],
 			["Asker", t?.asker ?? ""],
 			["Due", t?.due === undefined ? "" : new Date(t.due).toISOString()],
+			...(t?.review ? [["Review", t.review] as [string, string]] : []),
 		],
 		t?.text,
 	);
 
 function parseHeld(text: string): Held | undefined {
-	const { headers, body } = splitMessage(text, ["task", "had", "asker", "due"]);
-	const [task, had = "", asker, due] = ["task", "had", "asker", "due"].map((h) => headers.get(h)?.trim());
+	const fields = ["task", "had", "asker", "due", "review"];
+	const { headers, body } = splitMessage(text, fields);
+	const [task, had = "", asker, due, review] = fields.map((h) => headers.get(h)?.trim());
 	if (!task) return undefined;
 	return {
 		n: Number(task),
@@ -914,6 +920,7 @@ function parseHeld(text: string): Held | undefined {
 		had: had.split(/\s+/).filter(Boolean),
 		...(asker ? { asker } : {}),
 		...(due ? { due: Date.parse(due) } : {}),
+		...(review ? { review } : {}),
 	};
 }
 
@@ -1025,13 +1032,17 @@ export class BoardFiles {
 		const t = parseHeld(await c.ask(`agents/${this.member}/ctl`, `task${d.ref ? ` ${d.ref}` : ""}`));
 		if (!t) return d;
 		const due = dueBy(d.due, t.due);
+		// To ask for a review is not to share the work out: no one had it before (store.ts, workOf).
+		const checks = d.review !== undefined && !d.whole;
+		const review = d.whole ? (d.review ?? t.review) : d.review;
 		return {
 			...d,
 			ref: d.ref ?? t.n,
 			text: d.whole ? withTask(cleanText(d.text).trim(), t.text) : d.text,
-			had: t.had,
+			...(checks ? {} : { had: t.had }),
 			...(t.asker ? { asker: t.asker } : {}),
 			...(due === undefined ? {} : { due }),
+			...(review ? { review } : {}),
 		};
 	}
 
