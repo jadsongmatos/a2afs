@@ -158,7 +158,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 846 testes. Na última suíte completa, em 23 de dezembro, 842 passaram, 2 foram pulados (não valem quando a suíte roda como root) e 2 falharam por acaso; os dois foram consertados e passaram rodados de novo. Lint e tipos passam sem erros.
+- São 846 testes. Na última suíte completa, em 23 de dezembro, 844 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. Na CI do GitHub, que não tem o plan9port, 834 passaram e 12 foram pulados. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
