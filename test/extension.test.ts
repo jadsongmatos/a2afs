@@ -18,6 +18,8 @@ import {
 	type SlashCommand,
 	type TUI,
 } from "@earendil-works/pi-tui";
+import type { TSchema } from "typebox";
+import { Check } from "typebox/value";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
 import type { ComputerAsk } from "../src/controller/introductions.ts";
@@ -70,6 +72,7 @@ type Lines = { render(width: number): string[] };
 interface Tool {
 	name: string;
 	defaultActive?: boolean;
+	parameters: TSchema;
 	execute: (
 		id: string,
 		params: unknown,
@@ -427,6 +430,17 @@ const choose = (f: ReturnType<typeof fakePi>, ...words: string[]) =>
 	f.answer((choices) => choices.find((c) => c.startsWith(words[0]!) && words.shift()));
 
 describe("extension wiring", () => {
+	it("a plan of the model's puts no member in the user's own checkout: that is for the user to choose", () => {
+		const { parameters } = fakePi().tools.get("swarm_plan")!;
+		const plan = (workspace?: string) => ({
+			id: "x",
+			goal: "Build it",
+			members: [{ id: "worker-1", role: "worker", brief: "Write a.py", ...(workspace && { workspace }) }],
+		});
+		for (const ws of [undefined, "worktree", "readonly"]) expect(Check(parameters, plan(ws)), ws).toBe(true);
+		expect(Check(parameters, plan("shared"))).toBe(false);
+	});
+
 	it("registers /swarm, its shortcuts, renderers and inactive coordinator tools", () => {
 		const f = fakePi();
 		expect([...f.commands.keys()]).toEqual(["swarm"]);

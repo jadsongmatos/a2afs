@@ -107,6 +107,9 @@ describe("screen text", () => {
 		const shared = toggleWorkspaces(plan);
 		expect(startChoices(shared)[0]).not.toContain("worktrees");
 		expect(startChoices(shared)[2]).toBe("Use a git worktree per editing worker");
+		const card = (p: SwarmPlan) => plain(planLines(plainKit, p, policy, { expanded: true, started: false }, 148));
+		expect(card(shared)).toContain("your checkout, shared by all workers, who commit on its branch");
+		expect(card(plan)).toContain("git worktree per member, your checkout untouched");
 		expect(toggleWorkspaces(shared).members).toEqual(plan.members);
 	});
 

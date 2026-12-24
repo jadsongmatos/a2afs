@@ -275,7 +275,7 @@ export interface PlanningOptions {
 export const howToPlan = (opts: PlanningOptions = {}): string[] => [
 	"Use at most 3 read or ls calls first, just enough to split the work. Then your reply must be one swarm_plan",
 	"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
-	"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished.",
+	"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished. Every file the goal asks for has an owner among the workers.",
 	'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
 	`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator", opts.session)}`,
 	...(opts.session ? [`You are @${opts.session} yourself, in this session, so no member may have that id.`] : []),

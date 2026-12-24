@@ -94,7 +94,9 @@ export function planLines(
 		plan.noGit
 			? label("workspace") + t.fg("warning", NO_GIT_NOTICE) + t.fg("muted", ` · board ${plan.boardPath}`)
 			: label("workspace") +
-					(shared ? "your checkout, shared by all workers" : "git worktree per member, your checkout untouched") +
+					(shared
+						? t.fg("warning", "your checkout, shared by all workers, who commit on its branch")
+						: "git worktree per member, your checkout untouched") +
 					t.fg("muted", ` · board ${plan.boardPath}`),
 	);
 	if (plan.snapshot) lines.push(" ".repeat(11) + t.fg("warning", SNAPSHOT_NOTICE));

@@ -1155,8 +1155,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 							description:
 								"Owner, files (by path relative to the repository root, never absolute), success criteria, who to @mention when done",
 						}),
+						// Not "shared", the user's own checkout: that is theirs to choose, in the plan's dialog or a plan file.
 						workspace: Type.Optional(
-							Type.Union([Type.Literal("worktree"), Type.Literal("shared"), Type.Literal("readonly")], {
+							Type.Union([Type.Literal("worktree"), Type.Literal("readonly")], {
 								description: "worktree (default for workers) or readonly (default for the verifier)",
 							}),
 						),
