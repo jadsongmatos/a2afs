@@ -488,8 +488,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const p = live?.snapshot().phase;
 			return p === "running" || p === "stalled" ? live : undefined;
 		};
-		/** Whether work on the project's files is a swarm's now, though the user did not say so (always.ts). */
-		const always = (ctx: ExtensionContext): boolean => policy.always && ctx.hasUI && !running();
+		/**
+		 * Whether work on the project's files is a swarm's now, though the user did not say so (always.ts).
+		 * Not in a session that cannot plan one, such as that of `pi --tools read,write`.
+		 */
+		const always = (ctx: ExtensionContext): boolean =>
+			policy.always && ctx.hasUI && !running() && pi.getActiveTools().includes("swarm_plan");
 		/** How the user gets a swarm. */
 		const howToStart = (): string =>
 			policy.always ? "Say what you want done, and your session plans one" : "Start one with /swarm <goal>";
@@ -653,7 +657,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			void computers.start(ctx);
 			mail.start(ctx);
 			if (ctx.hasUI) completeNames(ctx);
-			if (always(ctx)) planTool();
+			if (policy.always && ctx.hasUI) planTool();
 			// Who this session is may be a question for the user, so it comes last.
 			await self.start(ctx, event.reason);
 		});

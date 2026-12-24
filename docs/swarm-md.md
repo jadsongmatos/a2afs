@@ -155,7 +155,7 @@ While swarmfs is on, you ask for work as in any Pi session, and your session's a
 - **`/swarm <goal>` plans a swarm for anything,** also for what the agent would do itself, such as a review.
 - **To have a swarm only when you ask for one,** set `always` to `false`. Your session's agent then works as in any Pi session until you type `/swarm <goal>`.
 
-While a run goes, your session's agent plans no other: it gives that run what more you ask for. `pi -p` plans none at all, since nobody can start one there.
+While a run goes, your session's agent plans no other: it gives that run what more you ask for. `pi -p` plans none at all, since nobody can start one there, and neither does a Pi whose `--tools` leaves out `swarm_plan`.
 
 ### When a run may end
 

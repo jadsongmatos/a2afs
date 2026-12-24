@@ -279,7 +279,8 @@ function fakePi(policy?: Partial<SwarmPolicy>, flags: Record<string, string> = {
 		getFlag: (name: string) => flags[name],
 		getActiveTools: () => [...activeTools],
 		setActiveTools: (names: string[]) => {
-			activeTools = names;
+			// `pi --tools read,write` has no other tool, whatever an extension asks for.
+			activeTools = names.filter((n) => !flags.tools || flags.tools.split(",").includes(n));
 		},
 		registerMessageRenderer: (type: string, fn: Renderer) => {
 			renderers.add(type);
@@ -1917,13 +1918,13 @@ describe("work that the user asks for without /swarm", () => {
 		expect(await told(alone, { cwd })).toContain("This folder is not a git repository");
 	});
 
-	it("is the session's own where the user wants it so, and in `pi -p`, where nobody can start a swarm", async () => {
+	it("is the session's own where the user wants it so, in `pi -p`, where nobody can start a swarm, and with no tool to plan one", async () => {
 		const f = fakePi({ always: false });
 		expect(f.active()).not.toContain("swarm_plan");
-		const g = fakePi();
 		for (const [x, ctx] of [
 			[f, {}],
-			[g, { hasUI: false }],
+			[fakePi(), { hasUI: false }],
+			[fakePi({}, { tools: "read,write" }), {}],
 		] as const) {
 			expect(await told(x, ctx)).toBeUndefined();
 			const write = { toolName: "write", input: { path: "src/a.py" } };
