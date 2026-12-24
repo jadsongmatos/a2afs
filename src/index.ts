@@ -20,7 +20,7 @@ import {
 import { Type } from "typebox";
 import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
-import { hasCommit, repoRoot } from "./controller/git.ts";
+import { fewPaths, hasCommit, repoRoot, uncommitted } from "./controller/git.ts";
 import type { Acceptance, ComputerAsk } from "./controller/introductions.ts";
 import { shortError } from "./controller/resume.ts";
 import { SilenceWatch } from "./controller/silence.ts";
@@ -33,11 +33,13 @@ import { waiting } from "./mail/maildir.ts";
 import { userMail } from "./mail/session.ts";
 import { addressees, reachable, type Sent, sendTyped } from "./mail/typed.ts";
 import { formatEntry, formatPage, INTRODUCES, postedText, REMEMBER, WHOIS } from "./member.ts";
+import { namesIn } from "./message.ts";
 import { foldersOf } from "./mount.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
 import { inside, shellPath, toolPath } from "./paths.ts";
 import {
 	buildPlan,
+	type GitState,
 	hostedModelFrom,
 	leadOf,
 	type PlanInput,
@@ -45,6 +47,7 @@ import {
 	RESERVED,
 	relativeBriefs,
 	type SessionModel,
+	startsWithout,
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { Programs, runsCommands } from "./programs.ts";
@@ -327,6 +330,9 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 
 /** How a tool call refused after a swarm tool ended the coordinator's turn begins. */
 const TURN_OVER = "Not run: your turn is over.";
+/** Why the session's agent may not write a file in the turn that plans a swarm. */
+const PLAN_ONLY =
+	"Refused: this turn only plans the swarm, and its members do the work, each in a workspace of its own. Call swarm_plan now.";
 
 /**
  * Waits for members' posts the coordinator may make in one turn, while a swarm runs: read_board
@@ -545,6 +551,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						? others(toolPath(path, ctx.cwd))
 						: undefined;
 			if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
+			// What it wrote here while planning would be in no commit: the members start without it, and the
+			// team's branch could not be merged over it.
+			if (planning && !planning.called && (event.toolName === "write" || event.toolName === "edit"))
+				return { block: true, reason: PLAN_ONLY };
 			if (typeof command !== "string" || !isSleep(command) || !coordinating()) return undefined;
 			const w = waited("Not run: sleeping does not bring members' posts sooner.");
 			return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
@@ -940,11 +950,18 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		/**
 		 * Whether members can work in git worktrees here (the folder is in a git repository; elsewhere
 		 * each member works in a subfolder of its own), and whether the repository has no commits yet,
-		 * so worktrees branch from a snapshot of the working tree.
+		 * so worktrees branch from a snapshot of the working tree. Otherwise they branch from the last
+		 * commit: `uncommitted` is what they will not have. The project's .pi/ is not said, as Pi's and
+		 * swarmfs's own, nor an AGENTS.md of its top that is in no commit: members read that one there.
 		 */
-		const gitState = async (cwd: string): Promise<{ git: boolean; snapshot: boolean }> => {
+		const gitState = async (cwd: string): Promise<GitState> => {
 			const root = await repoRoot(cwd);
-			return { git: root !== undefined, snapshot: root !== undefined && !(await hasCommit(root)) };
+			if (!root) return { git: false };
+			if (!(await hasCommit(root))) return { git: true, snapshot: true };
+			const left = (await uncommitted(root).catch(() => []))
+				.filter((f) => !f.path.startsWith(".pi/") && !(f.untracked && f.path === "AGENTS.md"))
+				.map((f) => f.path);
+			return { git: true, ...(left.length ? { uncommitted: fewPaths(left) } : {}) };
 		};
 
 		/**
@@ -1007,12 +1024,17 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			refresh();
 			const snap = swarm.snapshot();
 			const briefs = snap.posts.filter((p) => p.kind === "brief").map((p) => p.seq);
+			const lack = startsWithout(plan);
+			const lacking = lack
+				? [`The members started from the last commit, so they do not have what is not committed here: ${lack}.`]
+				: [];
 			if (!coordinated)
 				return [
 					`Started swarm ${plan.id} (${swarm.runId}) without a coordinator. Its briefs are the user's, #${briefs[0]}–#${briefs.at(-1)} on the board, ${snap.plan.boardPath}.`,
 					"The members share out the work among themselves, and the run ends by itself once it is done and checked.",
 					"This session is not one of them: read_board shows it their board, and what they write to the user and how the run ends show here.",
 					`The user writes to an agent by its name, such as @${plan.members[0]!.id}.`,
+					...lacking,
 				].join(" ");
 			const prompt = swarm.coordinatorPrompt?.() ?? "";
 			// One finish rule, from the controller: the coordinator's prompt ends with it, or it is stated
@@ -1022,6 +1044,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				...(prompt ? [prompt, "\n\n"] : []),
 				`Started swarm ${plan.id} (${swarm.runId}). Briefs are posted as #${briefs[0]}–#${briefs.at(-1)}; the board is ${snap.plan.boardPath}.`,
 				"Members are starting now. Nothing has landed or been verified yet, so the run is not done. Reply in one line and end your turn; members' posts will wake you.",
+				...lacking,
 				"Members will @mention you on the board, and their posts arrive here as messages. Use post_message to relay the user's instructions (mention the member) and read_board to catch up.",
 				...(prompt.includes(rule) ? [] : [rule]),
 				`Propose the merge${policy.merge === "user" ? " for the user to run" : ""} in swarm_finish's summary. Do not edit the members' files yourself.`,
@@ -1160,7 +1183,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					const { text, to, ref, introduces } = params;
 					const draft = {
 						text,
-						...(to ? { to } : {}),
+						...(to ? { to: to.flatMap(namesIn) } : {}),
 						...(ref ? { ref } : {}),
 						...(introduces ? { introduces } : {}),
 						...asked(params),

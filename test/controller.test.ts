@@ -1532,6 +1532,8 @@ describe("SwarmController with real Pi children", () => {
 					args: {
 						kind: "reject",
 						ref: 1,
+						// A list written as one text, as models do.
+						to: "[@coordinator, @verifier]",
 						text: "Build reader.py from what? Say the input format and when it is done.",
 					},
 				};
@@ -1544,7 +1546,7 @@ describe("SwarmController with real Pi children", () => {
 			await c.start();
 			await until(() => c.board.entries.some((e) => e.kind === "reject"), 30_000, "refusal");
 			const refusal = c.board.entries.find((e) => e.kind === "reject")!;
-			expect(refusal).toMatchObject({ from: "worker-1", ref: 1, to: ["coordinator"] });
+			expect(refusal).toMatchObject({ from: "worker-1", ref: 1, to: ["coordinator", "verifier"] });
 			await until(() => mentions.some((e) => e.seq === refusal.seq), 20_000, "coordinator woken");
 			await until(parked, 20_000, "park");
 			// This run takes the user's posts through the coordinator: the user's socket refuses them, and the file says why.
@@ -1575,7 +1577,7 @@ describe("SwarmController with real Pi children", () => {
 			expect((await c.finishCheck(0)).join("\n")).not.toContain("refused");
 			// The member's prompt: the project's AGENTS.md and no CLAUDE.md, and who adjusts a refused request.
 			const system = stub.requests.slice(from).find((r) => r.member === "worker-1")!.system;
-			expect(system).toContain("AGENTS-MARK");
+			expect(system.match(/AGENTS-MARK/g)).toHaveLength(1);
 			expect(system).not.toContain("CLAUDE-MARK");
 			expect(system).toContain("@coordinator writes the team's specs");
 		} finally {
@@ -1606,8 +1608,14 @@ describe("SwarmController with real Pi children", () => {
 				return { tool: "remember", args: { note: "REMEMBER-MARK the parser is reader.py" } };
 			if (r.turn === 0 && r.step === 1) return { tool: "read", args: { path: theirs } };
 			if (r.turn === 0 && r.step === 2) return { tool: "bash", args: { command: `cat ${itsSoul}` } };
-			return r.step === 3 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.turn === 0 && r.step === 3)
+				return { tool: "write", args: { path: join(cwd, "reader.py"), content: "x = 1\n" } };
+			if (r.turn === 0 && r.step === 4) return { tool: "bash", args: { command: "git var GIT_EDITOR" } };
+			return r.step === 5 ? { tool: "read_board" } : { tool: "swarm_wait" };
 		};
+		// The editor that the user's own git opens is not for members.
+		const editor = process.env.GIT_EDITOR;
+		process.env.GIT_EDITOR = "vi";
 		const c = controller(cwd);
 		try {
 			await c.start();
@@ -1616,7 +1624,7 @@ describe("SwarmController with real Pi children", () => {
 				expect(existsSync(join(agents, id, "memory.md"))).toBe(true);
 			// The monitor posts too, so it has a key, and nothing else: no soul, no memory.
 			expect(readdirSync(join(agents, "monitor")).sort()).toEqual(["key", "pubkey"]);
-			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 3);
+			const read = () => mine().find((r) => r.member === "worker-1" && r.turn === 0 && r.step === 5);
 			await until(() => read() !== undefined, 30_000, "worker-1 read the others' files");
 			await until(() => mine().some((r) => r.member === "verifier"), 30_000, "the verifier's first request");
 			// An agent's own soul and memory are in its system prompt, and no other agent's are.
@@ -1640,8 +1648,18 @@ describe("SwarmController with real Pi children", () => {
 			// Nor does it read the default agent's, but the folder's AGENTS.md is for all, before any commit too.
 			expect(JSON.stringify(read()!.messages)).toContain(`${itsSoul} is a default agent's own`);
 			expect(worker).toContain("AGENTS-MARK");
+			// It is named as in the member's workspace, and a write to the user's checkout is told where that is.
+			expect(worker).toContain('<project_instructions path="AGENTS.md">');
+			expect(existsSync(join(cwd, "reader.py"))).toBe(false);
+			expect(JSON.stringify(read()!.messages)).toContain(
+				`not in yours: use ${join(c.runDir, "worktrees", "worker-1", "reader.py")} instead.`,
+			);
+			// Without a terminal, git asks no editor: a rebase goes on after a conflict.
+			expect(JSON.stringify(read()!.messages.at(-1))).toMatch(/"true(\\n)*"/);
 		} finally {
 			hook = undefined;
+			if (editor === undefined) delete process.env.GIT_EDITOR;
+			else process.env.GIT_EDITOR = editor;
 			rmSync(own, { recursive: true, force: true });
 			await c.stop();
 		}
@@ -1927,13 +1945,25 @@ describe("SwarmController with real Pi children", () => {
 		hook = (r) => {
 			if (r.member === "worker-1") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
 			if (r.member !== "verifier") return undefined;
+			// Before anyone has landed a thing, it checks an empty project and signs off on it.
+			if (r.turn === 0 && r.step === 0)
+				return { tool: "post_message", args: { text: "Checked. @coordinator signed off.", kind: "result" } };
 			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
 		};
 		try {
 			await c.start();
 			const base = g(cwd, "rev-parse", c.branch);
-			await until(() => mine().some((r) => r.member === "verifier" && r.turn === 0), 30_000, "verifier's first turn");
-			expect(wakeOf(0)).toContain(`Your checkout is now at ${base.slice(0, 7)}, the latest commit of`);
+			await until(() => mine().some((r) => r.member === "verifier" && r.step === 1), 30_000, "verifier's first post");
+			expect(wakeOf(0)).toContain(
+				`Your checkout is at ${base.slice(0, 7)}, where this run started: no one has landed a commit on \`${c.branch}\` yet, so there is nothing to check or to sign off.`,
+			);
+			expect(wakeOf(0)).not.toContain("a sign-off must name");
+			const first = mine()
+				.find((r) => r.member === "verifier" && r.turn === 0 && r.step === 1)
+				?.messages.at(-1);
+			expect(JSON.stringify(first)).toContain(
+				`No one has landed a commit on \`${c.branch}\` yet, so there is nothing to sign off, and this does not count.`,
+			);
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
 			// A worker lands test_case.py; the verifier changed a tracked file and left files of its own,
 			// one of them at the path the landed commit now tracks.
@@ -2048,8 +2078,11 @@ describe("SwarmController with real Pi children", () => {
 					memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 					return { tool: "swarm_wait" };
 				case 2:
-					// It runs something at B, then signs off on B.
-					return { tool: "bash", args: { command: "cat b.py" } };
+					// It runs something at B, which leaves a cache and a file that nobody commits, then signs off on B.
+					return {
+						tool: "bash",
+						args: { command: "cat b.py; mkdir __pycache__; echo x > __pycache__/b.pyc; echo 5 > answer.txt" },
+					};
 				case 3:
 					return {
 						tool: "post_message",
@@ -2076,8 +2109,13 @@ describe("SwarmController with real Pi children", () => {
 			expect(resultAt(2)).toContain("not parked");
 			expect(resultAt(2)).toContain(`Your checkout is now at ${b.slice(0, 7)}, the latest commit of`);
 			expect(c.snapshot().members.find((m) => m.id === "verifier")!.wakes).toBe(1);
-			// Its sign-off was made at the team head, after a command ran there: nothing to add.
+			// Its sign-off was made at the team head, after a command ran there: it counts. But the user
+			// would not get the file that only the verifier's checkout has.
 			expect(resultAt(4)).not.toContain("does not count");
+			expect(resultAt(4)).toContain(
+				`Your checkout also has changes that are not in ${b.slice(0, 7)}: answer.txt. The user`,
+			);
+			expect(resultAt(4)).toContain("do not commit it yourself, but @mention the member who owns it.");
 			// Reading about D mid-turn says the checkout is behind; a sign-off naming D from B does not count.
 			expect(resultAt(5)).toContain(`Your checkout is at ${b.slice(0, 7)}, not at ${d.slice(0, 7)}`);
 			expect(resultAt(6)).toContain(`so this sign-off does not count for ${d.slice(0, 7)}`);
@@ -2783,7 +2821,14 @@ describe("SwarmController with real Pi children", () => {
 			// Made at B but naming no commit: refused too.
 			signOff(c, b, "@coordinator all checked, signed off.");
 			expect(((await c.finish("Verified")) as FinishRefusal).refused).toContain("was made at");
-			signOff(c, b, `Checked ${b.slice(0, 7)}. @coordinator signed off.`);
+			// What fails, told to its owner alone, is no sign-off.
+			signOff(c, b, `@worker-1 ${b.slice(0, 7)} fails on an empty file`);
+			expect(((await c.finish("Verified")) as FinishRefusal).refused).toContain("was made at");
+			// One that names nobody is for whoever asked, and wakes them.
+			const unnamed = signOff(c, b, `Checked ${b.slice(0, 7)}: all of it passes.`);
+			expect(unnamed).toMatchObject({ to: ["coordinator"] });
+			// It wakes all that it is to: a post says whom it wakes only where that differs.
+			expect(unnamed.wake).toBeUndefined();
 			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 		} finally {
 			await c.stop();

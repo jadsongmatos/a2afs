@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { inside, landsAt } from "./paths.ts";
+import { inside, landsAt, ownCopy } from "./paths.ts";
 
 export interface GuardContext {
 	/** The member's workspace: its worktree, or its own folder. */
@@ -33,6 +33,8 @@ export interface GuardContext {
 	isBranch?: (name: string) => boolean;
 	/** The member's own folder (home.ts), where it may also write: its SOUL.md and memory.md. */
 	home?: string;
+	/** The top of the user's checkout or project folder, whose files have their place in the workspace too. */
+	project?: string;
 	/** Why a path is another agent's alone (home.ts othersFiles); no command may name one. */
 	others?: (abs: string) => string | undefined;
 }
@@ -455,7 +457,9 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 	const writeRefusal = (w: Word, what: string): string | undefined => {
 		const abs = pathOf(w);
 		if (abs === undefined || allowed(abs)) return undefined;
-		return `Refused: ${what} ${shown(w)} is outside ${where}. Write files only there: put temporary files in $TMPDIR, not /tmp, and name project files by their path relative to your workspace.`;
+		const rule =
+			"Write files only there: put temporary files in $TMPDIR, not /tmp, and name project files by their path relative to your workspace.";
+		return `Refused: ${what} ${shown(w)} is outside ${where}. ${ownCopy(abs, ctx.cwd, ctx.project) ?? rule}`;
 	};
 
 	/**

@@ -62,6 +62,7 @@ import {
 	checkoutChanges,
 	checkoutState,
 	cleanupWorktrees,
+	fewPaths,
 	findGit,
 	git,
 	gitWrapper,
@@ -69,6 +70,7 @@ import {
 	repoRoot,
 	setAside,
 	snapshotCommit,
+	uncommitted,
 	type Worktree,
 } from "./git.ts";
 import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
@@ -1557,9 +1559,13 @@ export class SwarmController implements SwarmSource {
 				SWARMFS_TOOLS: join(this.runDir, "tools.json"),
 				// A private temp folder: the member may write there and nowhere else outside its workspace.
 				SWARMFS_SCRATCH: scratch,
+				// The user's files, of which its workspace has a copy: where it names one there, it is told of its own.
+				SWARMFS_PROJECT: this.root,
 				TMPDIR: scratch,
 				TMP: scratch,
 				TEMP: scratch,
+				// It has no terminal: git takes the message there is, as after a conflict in a rebase, and asks no editor.
+				GIT_EDITOR: "true",
 				...this.gitPin(m, scratch),
 				...(this.suggestions.on ? { SWARMFS_SUGGEST: "1" } : {}),
 				// A verifier's sign-off counts only where its last command ran: it reports that commit.
@@ -2450,9 +2456,11 @@ export class SwarmController implements SwarmSource {
 	private checkoutNote(latest: Followed | undefined): string | undefined {
 		if (!latest) return undefined;
 		const sha = latest.head.slice(0, 7);
-		const at = latest.failed
-			? `Your checkout could not be moved to ${sha}, the latest commit of \`${this.branch}\` (${latest.failed}); it is still at ${latest.at?.slice(0, 7) ?? "its last commit"}. Run git checkout --detach ${this.branch} there, then the committed tests as they are and the program on a real input; a sign-off must name ${sha}.`
-			: `Your checkout is now at ${sha}, the latest commit of \`${this.branch}\`. Run the committed tests there as they are, and the program on a real input; a sign-off must name ${sha}.`;
+		const at = this.nothingLanded(latest.head)
+			? `Your checkout is at ${sha}, where this run started: no one has landed a commit on \`${this.branch}\` yet, so there is nothing to check or to sign off. Do what your posts ask that does not need one, then call swarm_wait: a handoff wakes you.`
+			: latest.failed
+				? `Your checkout could not be moved to ${sha}, the latest commit of \`${this.branch}\` (${latest.failed}); it is still at ${latest.at?.slice(0, 7) ?? "its last commit"}. Run git checkout --detach ${this.branch} there, then the committed tests as they are and the program on a real input; a sign-off must name ${sha}.`
+				: `Your checkout is now at ${sha}, the latest commit of \`${this.branch}\`. Run the committed tests there as they are, and the program on a real input; a sign-off must name ${sha}.`;
 		const kept =
 			latest.kept.length && latest.keptIn
 				? `Before moving it, the files you changed there and your files at paths that commit now tracks were put in ${latest.keptIn}: ${latest.kept.slice(0, 5).join(", ")}${latest.kept.length > 5 ? ` and ${latest.kept.length - 5} more` : ""}.`
@@ -2463,6 +2471,20 @@ export class SwarmController implements SwarmSource {
 	/** The team branch's latest commit, or undefined without one. */
 	private teamHead(): Promise<string | undefined> {
 		return git(this.root, "rev-parse", "--verify", "-q", `${this.branch}^{commit}`).catch(() => undefined);
+	}
+
+	/** Whether the team's work is commits on its branch: some worker has a worktree of its own. */
+	private get landsCommits(): boolean {
+		return (
+			!!this.commit &&
+			!this.noGit &&
+			this.plan.members.some((m) => m.role === "worker" && m.workspace.kind === "worktree")
+		);
+	}
+
+	/** Whether the team branch, with its latest commit at `head`, is still where the run started. */
+	private nothingLanded(head: string | undefined): boolean {
+		return this.landsCommits && head === this.commit;
 	}
 
 	/**
@@ -2494,12 +2516,25 @@ export class SwarmController implements SwarmSource {
 		const at = rec.at;
 		const head = await this.teamHead();
 		if (!head) return undefined;
+		if (this.nothingLanded(head))
+			return `No one has landed a commit on \`${this.branch}\` yet, so there is nothing to sign off, and this does not count. Call swarm_wait: a handoff wakes you.`;
 		const sha = head.slice(0, 7);
 		if (at === head)
 			return rec.tested
-				? undefined
+				? this.extraNote(e.from, sha)
 				: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
 		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${sha}, the latest commit of \`${this.branch}\`, so this sign-off does not count for ${sha}. Run git checkout --detach ${this.branch}, run the committed tests and the program there, and post your sign-off again naming ${sha}.`;
+	}
+
+	/**
+	 * For a sign-off that covers `sha`: what the verifier's checkout has that this commit does not. It may
+	 * have checked a file that nobody committed, so the user would not get it. Its own tests are there too,
+	 * so the sign-off still counts.
+	 */
+	private async extraNote(id: MemberId, sha: string): Promise<string | undefined> {
+		const extra = await uncommitted(this.members.get(id)!.cwd).catch(() => []);
+		if (!extra.length) return undefined;
+		return `Your checkout also has changes that are not in ${sha}: ${fewPaths(extra.map((f) => f.path))}. The user gets only what is on \`${this.branch}\`. If the goal needs any of these, it is not delivered yet: do not commit it yourself, but @mention the member who owns it.`;
 	}
 
 	/**
@@ -3097,9 +3132,9 @@ export class SwarmController implements SwarmSource {
 					const gap = this.coverageGap(v, reports(v));
 					if (gap) unmet.push(gap);
 				}
-		} else if (this.commit && this.plan.members.some((m) => m.role === "worker" && m.workspace.kind === "worktree")) {
+		} else if (this.landsCommits) {
 			const head = await git(this.root, "rev-parse", this.branch).catch(() => this.commit);
-			if (head === this.commit) {
+			if (this.nothingLanded(head)) {
 				unmet.push({ text: `No member has landed a commit on \`${this.branch}\` yet.`, who: workers });
 			} else if (head) {
 				for (const v of verifiers) {

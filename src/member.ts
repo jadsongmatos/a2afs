@@ -28,8 +28,8 @@ import {
 import { signerOf } from "./identity.ts";
 import { thisComputer } from "./introduction.ts";
 import { mailFor } from "./mail/maildir.ts";
-import { shownText } from "./message.ts";
-import { inside, landsAt, toolPath } from "./paths.ts";
+import { namesIn, shownText } from "./message.ts";
+import { inProject, inside, landsAt, ownCopy, toolPath } from "./paths.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { agentDir, Registry } from "./registry.ts";
@@ -60,6 +60,8 @@ export const ENV = {
 	team: "SWARMFS_TEAM_BRANCH",
 	/** The file that lists every member's own branch, one per line, which grows when an agent joins: only its owner may move it. */
 	branches: "SWARMFS_BRANCHES",
+	/** The top of the user's checkout or project folder: the member's workspace has its own copy of those files. */
+	project: "SWARMFS_PROJECT",
 	/** "1" when the run's agents may suggest new ones to the user. */
 	suggest: "SWARMFS_SUGGEST",
 	/** "1" for a verifier in a git repository: report with each post where its last command ran. */
@@ -108,6 +110,17 @@ export const AGENTS_FILES: ReadonlySet<string> = new Set(["AGENTS.md", "AGENTS.M
 export const onlyAgentsMd = <T extends { path: string }>(files: readonly T[]): T[] =>
 	files.filter((f) => AGENTS_FILES.has(basename(f.path)));
 
+/**
+ * Context files as a member names them. One of the user's checkout, which Pi finds in the folders above the
+ * member's workspace `cwd` when that has none, goes by its path from the top of the project: shown an
+ * absolute path there, models write their work there too.
+ */
+export const asInWorkspace = <T extends { path: string }>(files: readonly T[], cwd: string, project?: string): T[] =>
+	files.map((f) => {
+		const path = inside(cwd, f.path) ? undefined : inProject(f.path, project);
+		return path ? { ...f, path } : f;
+	});
+
 export const formatEntry = (e: BoardEntry): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
 	const introduces = e.introduces ? [`introduces @${e.introduces}`] : [];
@@ -138,8 +151,15 @@ const withNote = (t: string, note?: string) => (note ? `${t}\n\n${note}` : t);
  * changed between this check and the write is not caught. It is a guardrail against model
  * mistakes, not a sandbox.
  */
-export function outsideWorkspace(path: string, cwd: string, scratch?: string, home?: string): string | undefined {
-	const target = landsAt(toolPath(path, cwd));
+export function outsideWorkspace(
+	path: string,
+	cwd: string,
+	scratch?: string,
+	home?: string,
+	project?: string,
+): string | undefined {
+	const abs = toolPath(path, cwd);
+	const target = landsAt(abs);
 	const roots = [cwd, ...(scratch ? [scratch] : []), ...(home ? [home] : [])].map((r) => landsAt(r) ?? r);
 	if (target && roots.some((r) => inside(r, target))) {
 		const st = lstatSync(target, { throwIfNoEntry: false });
@@ -147,10 +167,9 @@ export function outsideWorkspace(path: string, cwd: string, scratch?: string, ho
 			return `${path} has other hard links, so writing it would change files outside your workspace too. Write a new file instead.`;
 		return undefined;
 	}
-	const where = [`your workspace (${cwd})`, ...(scratch ? [`your scratch folder (${scratch})`] : [])];
-	if (home) where.push(`your own folder (${home})`);
-	const list = where.length > 1 ? `${where.slice(0, -1).join(", ")} or ${where.at(-1)}` : where[0];
-	return `${path} is outside ${list}${target ? "" : ", or goes through a broken symbolic link"}. Write only there, and name files by their path relative to your workspace.`;
+	const where = `your workspace (${cwd})${scratch ? ` or your scratch folder (${scratch})` : ""}`;
+	const rule = "Write only there, and name files by their path relative to your workspace.";
+	return `${path} is outside ${where}${target ? "" : ", or goes through a broken symbolic link"}. ${ownCopy(abs, cwd, project) ?? rule}`;
 }
 
 /** Pi's tools that take a file or folder in `path`. */
@@ -263,7 +282,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		void meet();
 		void sign().catch(() => {});
 		const options = event.systemPromptOptions;
-		options.contextFiles = onlyAgentsMd(options.contextFiles);
+		options.contextFiles = asInWorkspace(onlyAgentsMd(options.contextFiles), process.cwd(), process.env[ENV.project]);
 		options.sections = {
 			...options.sections,
 			...(soul ? { soul: soulSection(soul) } : {}),
@@ -299,6 +318,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				team: env[ENV.team] || undefined,
 				branches: readBranches(),
 				home,
+				project: env[ENV.project],
 				others,
 			});
 			if (why) return { block: true, reason: why };
@@ -310,7 +330,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		const theirs = others(toolPath(path, process.cwd()));
 		if (theirs) return { block: true, reason: `Refused: ${theirs}` };
 		if (event.toolName !== "write" && event.toolName !== "edit") return;
-		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home);
+		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home, env[ENV.project]);
 		return why ? { block: true, reason: why } : undefined;
 	});
 	// The verifier, in any git workspace (a detached checkout of its own, a worktree on its own
@@ -383,7 +403,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		async execute(_id, params) {
 			const { entry, note } = await board.post({
 				text: params.text,
-				...(params.to ? { to: params.to } : {}),
+				...(params.to ? { to: params.to.flatMap(namesIn) } : {}),
 				...asked(params),
 				...(params.ref ? { ref: params.ref } : {}),
 				...(params.introduces ? { introduces: params.introduces } : {}),

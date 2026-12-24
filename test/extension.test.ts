@@ -593,6 +593,9 @@ describe("extension wiring", () => {
 		expect(due - 30 * 60_000).toBeGreaterThanOrEqual(from);
 		expect(due - 30 * 60_000).toBeLessThanOrEqual(Date.now());
 		expect(plain).toEqual({ text: "hi" });
+		// A list of names that is written as one text is a list.
+		await f.tool("post_message", { text: "hi", to: ["[@worker-1, @worker-2]"] });
+		expect(f.seen.drafts?.at(-1)).toEqual({ text: "hi", to: ["worker-1", "worker-2"] });
 		expect((await f.tool("whois", { skill: "docs" })).content[0]?.text).toBe("who can docs");
 		await expect(f.tool("whois", {})).rejects.toThrow("Give a name to look up, or a skill.");
 	});
@@ -1329,6 +1332,27 @@ describe("finishing and planning", () => {
 		);
 	});
 
+	it("the turn that plans a swarm writes no file: the members start from the last commit, without it", async () => {
+		const f = fakePi();
+		const call = (toolName: string) =>
+			f.handlers.get("tool_call")!({ toolName, input: { path: "answer.txt" } }, f.ctx) as unknown as
+				| { block: boolean; reason: string }
+				| undefined;
+		// Without a swarm to plan, this session's agent writes as it likes.
+		expect(call("write")).toBeUndefined();
+		await f.commands.get("swarm")?.handler("Build gguf-peek", f.ctx);
+		for (const tool of ["write", "edit"]) {
+			expect(call(tool)).toMatchObject({ block: true });
+			expect(call(tool)?.reason).toMatch(/^Refused: this turn only plans the swarm, .* Call swarm_plan now\.$/);
+		}
+		expect(call("read")).toBeUndefined();
+		// The reminder is still for the plan. Once there is one, or no more try, it writes again.
+		f.handlers.get("agent_settled")?.({}, f.ctx);
+		expect(call("write")).toMatchObject({ block: true });
+		await f.swarmPlan();
+		expect(call("write")).toBeUndefined();
+	});
+
 	it("a planning turn that calls swarm_plan is not nudged", async () => {
 		const f = fakePi();
 		await f.commands.get("swarm")?.handler("Build gguf-peek", f.ctx);
@@ -1477,6 +1501,37 @@ describe("swarm workspaces with and without git", () => {
 		).toEqual(new Set(["folder"]));
 		expect(f.card()).toContain("No git repo: members work in their own subfolders");
 		expect(f.selects[0]?.some((c) => /worktree|shared checkout/.test(c))).toBe(false);
+	});
+
+	it("what is not committed is said on the card, and to the model once the swarm starts", async () => {
+		const f = fakePi();
+		const { cwd } = f.ctx;
+		const commit = (...files: string[]) => {
+			for (const file of files) writeFileSync(join(cwd, file), "1\n");
+			execFileSync("git", ["add", ...files], { cwd });
+			const who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+			execFileSync("git", [...who, "commit", "-qm", "files"], { cwd });
+		};
+		commit("app.py");
+		// Members read an AGENTS.md of the project that is in no commit, and .pi/ is Pi's own.
+		writeFileSync(join(cwd, "AGENTS.md"), "rules\n");
+		mkdirSync(join(cwd, ".pi"), { recursive: true });
+		writeFileSync(join(cwd, ".pi", "swarm.json"), "{}");
+		type Result = { content: { text: string }[] };
+		const lack = "they do not have what is not committed here";
+		const clean = (await f.swarmPlan()) as Result;
+		expect(f.seen.opts!.plan.uncommitted).toBeUndefined();
+		expect(f.card()).not.toContain("without your changes");
+		expect(clean.content[0]!.text).not.toContain(lack);
+		await f.commands.get("swarm")?.handler("stop", f.ctx);
+
+		// Its next version, once it is in one, is not theirs either.
+		commit("AGENTS.md");
+		for (const file of ["AGENTS.md", "app.py", "answer.txt"]) writeFileSync(join(cwd, file), "2\n");
+		const r = (await f.swarmPlan()) as Result;
+		const files = "AGENTS.md, app.py, answer.txt";
+		expect(f.card()).toContain(`Members start from your last commit, without your changes to: ${files}`);
+		expect(r.content[0]!.text).toContain(`${lack}: ${files}.`);
 	});
 
 	for (const [name, make] of [

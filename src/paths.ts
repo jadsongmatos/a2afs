@@ -26,6 +26,22 @@ export function toolPath(path: string, cwd: string): string {
 	return resolve(cwd, p);
 }
 
+/**
+ * A file of the user's project by its path from the top of it, `root`, which is its path in a member's
+ * workspace too. Undefined for one elsewhere, or in the project's `.pi`, where the workspaces are.
+ */
+export function inProject(abs: string, root: string | undefined): string | undefined {
+	if (!root) return undefined;
+	const [top, at] = [landsAt(root) ?? root, landsAt(abs) ?? abs];
+	return at !== top && inside(top, at) && !inside(join(top, ".pi"), at) ? relative(top, at) : undefined;
+}
+
+/** What a member whose workspace is `cwd` is told of a file that it was to write in the user's project, `root`. */
+export function ownCopy(abs: string, cwd: string, root: string | undefined): string | undefined {
+	const rel = inProject(abs, root);
+	return rel && `It is in the user's own copy of the project, not in yours: use ${join(cwd, rel)} instead.`;
+}
+
 /** A path as a shell reads it, with ~ for the home folder. */
 export function shellPath(path: string, home = homedir()): string {
 	const short = inside(home, path) && path !== home ? `~${path.slice(home.length)}` : path;

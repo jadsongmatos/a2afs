@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 23 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 24 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Para continuar
 
@@ -66,7 +66,8 @@ Depois de juntar, apague a pasta `wip/`.
 
 ### Nunca testado
 
-- Com um modelo de verdade, nada do que veio depois de 22 de dezembro, como tarefas como arquivos, outros computadores, caixa postal, agente padrão e execução sem coordenador.
+- Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
+- Com um modelo de verdade, o aviso ao verificador de que ainda não há o que conferir: ele veio depois dessas execuções.
 - Entre duas máquinas de verdade, e no macOS.
 - Que os testes da execução sem coordenador falham quando uma regra do controlador é desfeita. Isso foi conferido só nas regras das tarefas (11 de 11).
 
@@ -75,6 +76,7 @@ Depois de juntar, apague a pasta `wip/`.
 - **Entrega a uma máquina fora do ar** (item 9). Recomendação: só quando houver duas máquinas em uso.
 - **A2A por HTTP com agentes que não são o Pi** (item 10). Recomendação: esperar haver um.
 - **Renomear o repositório** `a2afs` para `swarmfs`, e depois trocar a linha de instalação.
+- **Deixar um agente de plantão** para o outro computador. Hoje ele só fica no ar enquanto a execução dele roda, e o jeito é dar um prazo a ela (`timeLimitMinutes`; ver [docs/computers.md](docs/computers.md#use-its-agents)). Recomendação: um comando para isso só se o prazo incomodar no uso.
 
 ### Como trabalhar
 
@@ -385,6 +387,34 @@ Em 22 de dezembro de 2026, duas execuções com o mesmo modelo testaram a identi
   - O Pi desiste de um pedido que não começa a responder em 300 s. Na primeira execução, sete pedidos que só estavam na fila perderam o lugar assim. O remédio é aumentar o `httpIdleTimeoutMs`.
   - Só dois turnos andam ao mesmo tempo (`maxActiveTurns`). Uma retomada marcada para dali a 30 s esperou 59 min por uma vaga. Agora a linha do membro diz isso. O remédio é aumentar o `maxActiveTurns`.
 
+Em 24 de dezembro de 2026, quatro execuções testaram o que veio depois: tarefas como arquivos, outro computador, caixa postal, agente padrão, agente que entra no meio e execução sem coordenador. A fila do GLM 5.3 Flash não andava (nenhum byte em 310 s), então o teste usou um modelo menor da NVIDIA, de 30 bilhões de parâmetros, em dois outros problemas do SmallMath. Foram duas rodadas: a primeira com a `main`, a segunda com os consertos do que a primeira mostrou.
+
+|                                                  | Primeira rodada                                                           | Segunda rodada                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Sem coordenador, com um agente que entra no meio | Terminou sozinha em 18 min, mas a resposta não estava na branch da equipe | Terminou sozinha em 4 min, com a resposta na branch      |
+| Dois computadores                                | O `swarm_finish` nunca foi aceito, e o teste parou a execução aos 10 min  | `swarm_finish` aceito em 5 min, com a resposta na branch |
+| Chamadas de ferramentas nas duas                 | 374, com 10 recusas do `swarm_finish`                                     | 230, com 1 recusa do `swarm_finish`                      |
+
+- **As respostas bateram com as de referência** nas duas rodadas.
+- **Na segunda rodada, tudo o que o teste conferiu passou:** 15 de 15 na execução sem coordenador e 9 de 9 na dos dois computadores.
+  - O texto para um agente que não estava no ar esperou na caixa dele, sem chamar o modelo, e ele o seguiu quando entrou na execução.
+  - O que se digitou sem `@` foi só ao agente padrão, que guardou a nota na pasta do projeto.
+  - Um agente entrou no meio com `/swarm add-agent` e entregou a parte dele.
+  - O agente do outro computador respondeu ao usuário daqui e fez uma conferência que o coordenador daqui pediu. A tarefa apareceu nos arquivos dos dois lados.
+  - Nada continuou rodando depois que o Pi fechou.
+- **Assinaturas:** todas conferem, também as dos posts que passaram de um computador para o outro.
+- **Os dois computadores eram dois Pi nesta máquina,** cada um com a sua pasta pessoal, ligados por TCP.
+- **Nove defeitos apareceram, já corrigidos:**
+  - Uma lista de destinatários escrita como um texto só, como `[@worker-1, verifier]`, era recusada.
+  - Um aval sem destinatário não chegava ao coordenador, e o `swarm_finish` esperava por ele para sempre.
+  - A recusa de uma escrita no checkout do usuário não dizia qual arquivo usar, e um membro insistiu nela. Agora diz.
+  - O AGENTS.md do projeto aparecia com o caminho do checkout do usuário, e isso levava os membros a trabalhar lá.
+  - Depois de um conflito, o git pedia um editor, e os membros não têm terminal.
+  - A mesma nota entrava várias vezes no memory.md.
+  - O modelo da sessão resolvia o problema e escrevia arquivos antes de planejar. Agora o turno que planeja não escreve arquivos, e o plano diz o que os membros não recebem porque está sem commit.
+  - O verificador deu o aval a um arquivo que ninguém tinha commitado. Agora a resposta ao aval diz o que só existe no checkout dele.
+  - Antes do primeiro commit, o verificador era mandado conferir um projeto vazio e dar o aval. Agora fica sabendo que ainda não há nada para conferir.
+
 ## Agentes: SOUL.md e memory.md
 
 Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O SWARM.md ficou só com o roteiro da execução: equipe, quadro, acordar, avisos de tempo e ferramentas.
@@ -417,7 +447,7 @@ Escolhas pequenas de implementação, que dá para mudar:
 Limites:
 
 - É uma proteção contra erros do modelo, não um isolamento: todos os agentes rodam com o seu usuário Unix. Um comando que procura numa pasta acima (`grep -r ~/.pi`) e um script que o bash roda não são verificados.
-- Um agente que entra no meio de uma execução não pode ser de outro computador, e isso ainda não foi testado com um modelo de verdade.
+- Um agente que entra no meio de uma execução não pode ser de outro computador. Com um modelo de verdade, só foi testado o que você cria com `/swarm add-agent`, não um que outro agente sugere.
 
 ## Quedas da API do modelo
 
@@ -601,7 +631,7 @@ Limites:
 - Um resultado não segue para um terceiro computador.
 - Os commits feitos depois de receber uma parte contam para ela pelo horário.
 - O resultado de um verificador numa tarefa encaminhada também chega ao coordenador e pode contar como aval.
-- Falta testar com um modelo de verdade e entre duas máquinas.
+- Falta testar entre duas máquinas e com um modelo de verdade: nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum agente dividiu nem encaminhou uma tarefa.
 
 ## Um agente apresenta outro
 
@@ -682,7 +712,7 @@ Escolhas que fiz (dá para mudar):
 - O que você escreve a um agente que recusou um brief seu conta como resposta à recusa, mesmo sem o número do post.
 - Um `result` com o número do brief de outro agente vale para a tarefa daquele agente, também numa execução com coordenador. Se o número é de um recado, o resultado é da tarefa de quem escreveu, como antes: nas execuções com modelo de verdade, foi assim que os agentes usaram o `Ref`.
 
-Ainda falta: rodar com um modelo de verdade.
+Rodou com um modelo de verdade em 24 de dezembro de 2026 e terminou sozinha, com o aval e a resposta na branch da equipe ([execuções](#execução-com-modelo-de-verdade)).
 
 ### Caixa postal
 

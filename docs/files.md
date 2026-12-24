@@ -345,7 +345,7 @@ wordcount.py is in at 4f1c2e9; please run the tests.
 To post, write to `board/post`:
 
 - **Optional headers first:**
-  - `To:` the member ids, separated by spaces, and `user` for you;
+  - `To:` the member ids, separated by spaces or commas, and `user` for you;
   - `Kind:` `message`, `result`, `reject` or `brief`;
   - `Ref:` the post you answer, or the one you refuse;
   - `Introduces:` an agent that the post [introduces](#introducing-an-agent);
@@ -418,7 +418,7 @@ END
 
 - **A part of a task.** A brief whose `Ref` leads to a task that its author has asks for a part of that task. A member's tools fill in the `Ref` when the member has one open task; with more, it must say which. While a part is open, the task of an agent that waits for it is `working`, and `why` says for whom it waits.
 - **The whole of a task.** With `Whole: yes`, the brief hands the task on, to one agent. The task's text goes with it. The task is then the other's: its result completes both, and goes to whoever asked first. Whoever handed it on has nothing left to do, so the result is to them too, but does not wake them. When the other refuses, the task is back with the one that handed it on, who may do it, ask someone else, or refuse it in turn.
-- **An answer finds who asked.** A result or a refusal wakes the agent that asked for the work, even when it names no one. The answers to the coordinator's own briefs wake it as before, when they name it.
+- **An answer finds who asked.** A result or a refusal wakes the agent that asked for the work, even when it names no one. An answer to the coordinator's own brief wakes it when it names it or no one: one that names only others, such as a worker's handoff to the verifier or the failures that the verifier sends to their owner, is for them.
 - **No one gets the same work twice.** A brief says who had the work before, in its signed event, so this holds on every board that the work comes to. A brief for one of them is refused: `@worker-1 had this work before you, and nobody gets the same work twice: #7 went from @coordinator to @worker-1 to you.` So work never goes in a circle, and there is no other limit to how often it is passed on. The refusal says what to do instead: do it, ask an agent that did not have it, or refuse it, which gives it back to the one before. A question to any of them is a message, as always.
 - **A time.** `Due:` says by when the work is needed: a time, such as `2026-12-22T15:00:00Z`, or how long from now, such as `45m` or `1h30m`. A part, or a task that is handed on, gets at most what is left of its task's time. When the time is over, a task that is still open is `canceled`, `why` says so, and one post wakes whoever asked for it and whoever had it. A later result with its `Ref` still completes it. Without `Due:` there is no limit but the run's own.
 

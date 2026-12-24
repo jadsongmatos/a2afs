@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkoutChanges, checkoutState } from "../src/controller/git.ts";
+import { checkoutChanges, checkoutState, fewPaths, uncommitted } from "../src/controller/git.ts";
 
 const env = {
 	...process.env,
@@ -37,6 +37,35 @@ function dirtySubmodule(): { root: string; sub: string } {
 	writeFileSync(join(sub, "lib.txt"), "the user's edit\n");
 	return { root, sub };
 }
+
+describe("uncommitted", () => {
+	it("names what the commit does not have, without what git ignores, caches and dependencies", async () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "swarm-uncommitted-")));
+		git(root, "init", "-q", "-b", "main");
+		mkdirSync(join(root, "src"));
+		for (const f of ["src/a.py", "gone.txt", "same.txt"]) writeFileSync(join(root, f), "1\n");
+		writeFileSync(join(root, ".gitignore"), "*.log\n");
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "init");
+		// Whatever the user has set for git status.
+		git(root, "config", "status.showUntrackedFiles", "no");
+		expect(await uncommitted(root)).toEqual([]);
+
+		appendFileSync(join(root, "src/a.py"), "2\n");
+		git(root, "rm", "-q", "gone.txt");
+		for (const d of ["src/__pycache__", "node_modules/x", "new dir"]) mkdirSync(join(root, d), { recursive: true });
+		for (const f of ["src/__pycache__/a.pyc", "node_modules/x/i.js", "b.pyc", "run.log", "new dir/é.txt", "answer.txt"])
+			writeFileSync(join(root, f), "3\n");
+		expect(await uncommitted(root)).toEqual([
+			{ path: "gone.txt", untracked: false },
+			{ path: "src/a.py", untracked: false },
+			{ path: "answer.txt", untracked: true },
+			{ path: "new dir/", untracked: true },
+		]);
+		expect(fewPaths(["1", "2", "3", "4", "5"])).toBe("1, 2, 3, 4, 5");
+		expect(fewPaths(["1", "2", "3", "4", "5", "6", "7"])).toBe("1, 2, 3, 4, 5 and 2 more");
+	});
+});
 
 describe("checkoutState and checkoutChanges", () => {
 	it("sees a further edit inside a submodule that was already dirty", async () => {
