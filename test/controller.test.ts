@@ -1945,13 +1945,25 @@ describe("SwarmController with real Pi children", () => {
 		hook = (r) => {
 			if (r.member === "worker-1") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
 			if (r.member !== "verifier") return undefined;
+			// Before anyone has landed a thing, it checks an empty project and signs off on it.
+			if (r.turn === 0 && r.step === 0)
+				return { tool: "post_message", args: { text: "Checked. @coordinator signed off.", kind: "result" } };
 			return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
 		};
 		try {
 			await c.start();
 			const base = g(cwd, "rev-parse", c.branch);
-			await until(() => mine().some((r) => r.member === "verifier" && r.turn === 0), 30_000, "verifier's first turn");
-			expect(wakeOf(0)).toContain(`Your checkout is now at ${base.slice(0, 7)}, the latest commit of`);
+			await until(() => mine().some((r) => r.member === "verifier" && r.step === 1), 30_000, "verifier's first post");
+			expect(wakeOf(0)).toContain(
+				`Your checkout is at ${base.slice(0, 7)}, where this run started: no one has landed a commit on \`${c.branch}\` yet, so there is nothing to check or to sign off.`,
+			);
+			expect(wakeOf(0)).not.toContain("a sign-off must name");
+			const first = mine()
+				.find((r) => r.member === "verifier" && r.turn === 0 && r.step === 1)
+				?.messages.at(-1);
+			expect(JSON.stringify(first)).toContain(
+				`No one has landed a commit on \`${c.branch}\` yet, so there is nothing to sign off, and this does not count.`,
+			);
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
 			// A worker lands test_case.py; the verifier changed a tracked file and left files of its own,
 			// one of them at the path the landed commit now tracks.
@@ -2103,6 +2115,7 @@ describe("SwarmController with real Pi children", () => {
 			expect(resultAt(4)).toContain(
 				`Your checkout also has changes that are not in ${b.slice(0, 7)}: answer.txt. The user`,
 			);
+			expect(resultAt(4)).toContain("do not commit it yourself, but @mention the member who owns it.");
 			// Reading about D mid-turn says the checkout is behind; a sign-off naming D from B does not count.
 			expect(resultAt(5)).toContain(`Your checkout is at ${b.slice(0, 7)}, not at ${d.slice(0, 7)}`);
 			expect(resultAt(6)).toContain(`so this sign-off does not count for ${d.slice(0, 7)}`);

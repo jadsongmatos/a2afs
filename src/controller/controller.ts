@@ -2456,9 +2456,11 @@ export class SwarmController implements SwarmSource {
 	private checkoutNote(latest: Followed | undefined): string | undefined {
 		if (!latest) return undefined;
 		const sha = latest.head.slice(0, 7);
-		const at = latest.failed
-			? `Your checkout could not be moved to ${sha}, the latest commit of \`${this.branch}\` (${latest.failed}); it is still at ${latest.at?.slice(0, 7) ?? "its last commit"}. Run git checkout --detach ${this.branch} there, then the committed tests as they are and the program on a real input; a sign-off must name ${sha}.`
-			: `Your checkout is now at ${sha}, the latest commit of \`${this.branch}\`. Run the committed tests there as they are, and the program on a real input; a sign-off must name ${sha}.`;
+		const at = this.nothingLanded(latest.head)
+			? `Your checkout is at ${sha}, where this run started: no one has landed a commit on \`${this.branch}\` yet, so there is nothing to check or to sign off. Do what your posts ask that does not need one, then call swarm_wait: a handoff wakes you.`
+			: latest.failed
+				? `Your checkout could not be moved to ${sha}, the latest commit of \`${this.branch}\` (${latest.failed}); it is still at ${latest.at?.slice(0, 7) ?? "its last commit"}. Run git checkout --detach ${this.branch} there, then the committed tests as they are and the program on a real input; a sign-off must name ${sha}.`
+				: `Your checkout is now at ${sha}, the latest commit of \`${this.branch}\`. Run the committed tests there as they are, and the program on a real input; a sign-off must name ${sha}.`;
 		const kept =
 			latest.kept.length && latest.keptIn
 				? `Before moving it, the files you changed there and your files at paths that commit now tracks were put in ${latest.keptIn}: ${latest.kept.slice(0, 5).join(", ")}${latest.kept.length > 5 ? ` and ${latest.kept.length - 5} more` : ""}.`
@@ -2469,6 +2471,20 @@ export class SwarmController implements SwarmSource {
 	/** The team branch's latest commit, or undefined without one. */
 	private teamHead(): Promise<string | undefined> {
 		return git(this.root, "rev-parse", "--verify", "-q", `${this.branch}^{commit}`).catch(() => undefined);
+	}
+
+	/** Whether the team's work is commits on its branch: some worker has a worktree of its own. */
+	private get landsCommits(): boolean {
+		return (
+			!!this.commit &&
+			!this.noGit &&
+			this.plan.members.some((m) => m.role === "worker" && m.workspace.kind === "worktree")
+		);
+	}
+
+	/** Whether the team branch, with its latest commit at `head`, is still where the run started. */
+	private nothingLanded(head: string | undefined): boolean {
+		return this.landsCommits && head === this.commit;
 	}
 
 	/**
@@ -2500,6 +2516,8 @@ export class SwarmController implements SwarmSource {
 		const at = rec.at;
 		const head = await this.teamHead();
 		if (!head) return undefined;
+		if (this.nothingLanded(head))
+			return `No one has landed a commit on \`${this.branch}\` yet, so there is nothing to sign off, and this does not count. Call swarm_wait: a handoff wakes you.`;
 		const sha = head.slice(0, 7);
 		if (at === head)
 			return rec.tested
@@ -2516,7 +2534,7 @@ export class SwarmController implements SwarmSource {
 	private async extraNote(id: MemberId, sha: string): Promise<string | undefined> {
 		const extra = await uncommitted(this.members.get(id)!.cwd).catch(() => []);
 		if (!extra.length) return undefined;
-		return `Your checkout also has changes that are not in ${sha}: ${fewPaths(extra.map((f) => f.path))}. The user gets only what is on \`${this.branch}\`: if the goal needs any of these, it is not delivered yet, so @mention who is to commit it.`;
+		return `Your checkout also has changes that are not in ${sha}: ${fewPaths(extra.map((f) => f.path))}. The user gets only what is on \`${this.branch}\`. If the goal needs any of these, it is not delivered yet: do not commit it yourself, but @mention the member who owns it.`;
 	}
 
 	/**
@@ -3114,9 +3132,9 @@ export class SwarmController implements SwarmSource {
 					const gap = this.coverageGap(v, reports(v));
 					if (gap) unmet.push(gap);
 				}
-		} else if (this.commit && this.plan.members.some((m) => m.role === "worker" && m.workspace.kind === "worktree")) {
+		} else if (this.landsCommits) {
 			const head = await git(this.root, "rev-parse", this.branch).catch(() => this.commit);
-			if (head === this.commit) {
+			if (this.nothingLanded(head)) {
 				unmet.push({ text: `No member has landed a commit on \`${this.branch}\` yet.`, who: workers });
 			} else if (head) {
 				for (const v of verifiers) {

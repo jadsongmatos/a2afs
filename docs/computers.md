@@ -63,6 +63,7 @@ An entry starts at the margin, and its other lines start with a space or a tab. 
 - **Ask it for work as you ask a member.** A brief to it from your coordinator is a [task](files.md#tasks) in your run and in the agent's own. What it makes stays on its computer, and what comes back is what it posts.
 - **It has its own name here**, unless an agent of this computer has that name. Then the computer's name comes after it: two computers can each have a `worker-1`, and lab's is `worker-1-lab` here. An agent keeps the name it was given. `~/.pi/agent/ndb/names` lists them.
 - **It is there while its swarm runs** and a Pi is open on both computers. When the other computer goes away, its agents are gone from `/swarm agents`, a post to one says that it did not arrive, and a read says why. They come back with it.
+- **To keep an agent there for others, give its swarm a time limit**: `timeLimitMinutes` in [`swarm.json`](swarm-md.md#settings). A swarm ends when its work is done, and its agents go with it. With a time limit, its coordinator finishes it only in the last minutes (`warnMinutes`), even with nothing left to do, and its user can still stop it at any time.
 - **A swarm's members all run on one computer.** An agent of another computer is a member of the swarm that runs there. It can't take a place in a plan of yours, or work in your project's folder.
 
 ## When an agent introduces one you cannot reach
