@@ -110,9 +110,9 @@ describe("a member whose model goes silent, in real Pi", () => {
 				if (id === "worker-1" && e.type === "message_update") pieces.push(e.type);
 			},
 			// No session here: an admitted coordinator turn settles at once.
-			onCoordinatorMention: (e, o) => {
+			onSessionPosts: (e, o) => {
 				mentions.push(...e);
-				if (o.triggerTurn) setTimeout(() => c.setCoordinatorBusy(false), 0);
+				if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
 			},
 			...extra,
 		});

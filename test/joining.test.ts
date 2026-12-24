@@ -135,9 +135,9 @@ async function run(
 		finishGraceMs: 0,
 		onNotice: (t) => notices.push(t),
 		// No session here: an admitted coordinator turn settles at once.
-		onCoordinatorMention: (e, o) => {
+		onSessionPosts: (e, o) => {
 			mentions.push(...e);
-			if (o.triggerTurn) setTimeout(() => c.setCoordinatorBusy(false), 0);
+			if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
 		},
 		...(screen
 			? {
@@ -466,7 +466,7 @@ describe("an agent that joins a run", () => {
 		await until(() => t.parked("docs") && t.parked("tests"), "both newcomers parked");
 		expect(t.turn("docs", 0)[0]!.system).toContain("@tests (worker)");
 		expect(t.turn("docs", 0)[0]!.system).toContain("Write DOCS.md in Portuguese");
-		expect(t.c.coordinatorPrompt()).toContain("@docs (worker)");
+		expect(t.c.sessionPrompt()).toContain("@docs (worker)");
 
 		await t.c.replace("docs");
 		await until(() => t.view("docs")!.wakes === 2 && t.parked("docs"), "docs's fresh session");
@@ -548,7 +548,7 @@ describe("an agent that joins a run", () => {
 		for (const id of ["worker-1", "verifier"]) await t.c.stopMember(id);
 		const asks = async (text: string) => {
 			t.c.post({ text });
-			return t.c.afterCoordinatorPost();
+			return t.c.afterSessionPost();
 		};
 		expect(await asks("Is anyone there?")).toBeUndefined();
 		t.asked[0]!.say({ add: true });

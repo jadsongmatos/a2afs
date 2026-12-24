@@ -203,7 +203,7 @@ export interface LiveSwarm extends SwarmSource {
 	 * and whether its turn ends (it has posted many times this turn with no reply, has no posts left,
 	 * or the run cannot go on and has ended). Undefined to go on.
 	 */
-	afterCoordinatorPost?(failed?: string): Promise<{ note: string; endTurn: boolean } | undefined>;
+	afterSessionPost?(failed?: string): Promise<{ note: string; endTurn: boolean } | undefined>;
 	read(since: number | undefined, limit?: number): { entries: BoardEntry[]; last: number };
 	postAsUser(text: string, to?: string[]): BoardEntry;
 	deliver(id: MemberId): Promise<string>;
@@ -216,17 +216,17 @@ export interface LiveSwarm extends SwarmSource {
 	 * with, which Pi's own retries did not get past, or the silence of its model that swarmfs ended it
 	 * for (silence.ts): the swarm resumes that turn later, with its posts.
 	 */
-	setCoordinatorBusy(busy: boolean, failed?: string): void;
-	recordCoordinatorUsage(delta: Usage): void;
+	setSessionBusy(busy: boolean, failed?: string): void;
+	recordSessionUsage(delta: Usage): void;
 	/** What the author of a post is to know about it: that it waits in someone's mailbox. */
 	noteOn?(seq: number): string | undefined;
 	/** The coordinator's whois: who a name on the board is, from the run and its contacts, and who has a skill. */
 	whois?(name: string): string;
 	whoCan?(skill: string): string;
 	/** The coordinator's SWARM.md prompt (team and board). Its soul comes in a section of its own. */
-	coordinatorPrompt?(): string;
+	sessionPrompt?(): string;
 	/** SWARM.md's `wake: coordinator` (the finish rule and the next action), sent with its board posts. */
-	coordinatorWake?(): string;
+	sessionWake?(): string;
 }
 
 export type SwarmFactory = (
@@ -235,14 +235,14 @@ export type SwarmFactory = (
 		| "cwd"
 		| "plan"
 		| "policy"
-		| "onCoordinatorMention"
+		| "onSessionPosts"
 		| "onAlert"
 		| "onUserPost"
 		| "onNotice"
 		| "onSuggestion"
 		| "onIntroduction"
 		| "onEnd"
-		| "coordinatorUsage"
+		| "sessionUsage"
 	>,
 ) => LiveSwarm;
 
@@ -346,7 +346,7 @@ const PLAN_ONLY =
  * calls that find nothing new, and bash commands that sleep. Members' posts reach it only once its
  * turn ends, so the last of these ends its turn.
  */
-export const COORDINATOR_WAITS_PER_TURN = 3;
+export const SESSION_WAITS_PER_TURN = 3;
 
 /** Words before a command that leave it the command bash runs: keywords, wrappers, assignments. */
 const BEFORE_COMMAND = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "{"]);
@@ -416,7 +416,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		let uiCtx: ExtensionContext | undefined;
 		// The user's session is the coordinator. Its activity is tracked whether or not a swarm runs,
 		// because swarm_plan starts the swarm in the middle of a coordinator turn.
-		let coordinatorActive = false;
+		let sessionActive = false;
 		let turnUsage: Usage = ZERO_USAGE;
 		// The coordinator session's usage when its current turn started: a run started mid-turn counts
 		// the turn from there.
@@ -434,7 +434,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// it; and how many of the turn's model replies have ended since.
 		let turnEnd: string | undefined;
 		let repliesSinceTurnEnd = 0;
-		// Waits for members' posts in the coordinator's current turn (see COORDINATOR_WAITS_PER_TURN).
+		// Waits for members' posts in the coordinator's current turn (see SESSION_WAITS_PER_TURN).
 		let waits = 0;
 		// Why its last suggest_agent in this turn was refused.
 		let refusedSuggestion: string | undefined;
@@ -455,7 +455,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						": members' posts reach you only once your turn ends, so waiting cannot bring them sooner",
 					]
 				: ["Do not poll the board to wait: the user sees what is written to them, and how the run ends.", ""];
-			if (waits < COORDINATOR_WAITS_PER_TURN) return { note: `${what} ${how} End your turn now.`, endTurn: false };
+			if (waits < SESSION_WAITS_PER_TURN) return { note: `${what} ${how} End your turn now.`, endTurn: false };
 			const note = `${what} That is ${waits} waits in this turn with nothing new${why}. Your turn ends here.`;
 			turnEnd ??= note;
 			return { note, endTurn: true };
@@ -674,7 +674,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		// The coordinator's own turns count toward the swarm's turn limit, and its cost toward the budget.
 		pi.on("agent_start", (_event, ctx) => {
-			coordinatorActive = true;
+			sessionActive = true;
 			turnEnd = undefined;
 			repliesSinceTurnEnd = 0;
 			waits = 0;
@@ -685,7 +685,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			// A run that ended while the coordinator was idle (its time limit, say) takes nothing from
 			// this turn: only a turn in flight when a run ends still counts toward it.
 			if (!running()) usageTarget = undefined;
-			usageTarget?.setCoordinatorBusy(true);
+			usageTarget?.setSessionBusy(true);
 		});
 		pi.on("message_end", (event) => {
 			silence.see(event);
@@ -697,16 +697,16 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (msg?.role !== "assistant" || !msg.usage) return;
 			const delta = fromPiUsage(msg.usage);
 			turnUsage = addUsage(turnUsage, delta);
-			usageTarget?.recordCoordinatorUsage(delta);
+			usageTarget?.recordSessionUsage(delta);
 		});
 		// Compaction is charged too (its usage is in the session, which results.json reads).
 		pi.on("session_compact", (event) => {
 			const delta = fromPiUsage((event.compactionEntry as { usage?: PiUsage }).usage);
 			turnUsage = addUsage(turnUsage, delta);
-			usageTarget?.recordCoordinatorUsage(delta);
+			usageTarget?.recordSessionUsage(delta);
 		});
 		pi.on("agent_settled", (event, ctx) => {
-			coordinatorActive = false;
+			sessionActive = false;
 			turnEnd = undefined;
 			repliesSinceTurnEnd = 0;
 			if (planning) {
@@ -728,12 +728,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				}
 			}
 			// The turn's entries are all in the session now: refresh a finished run's results.
-			usageTarget?.recordCoordinatorUsage(ZERO_USAGE);
+			usageTarget?.recordSessionUsage(ZERO_USAGE);
 			// A turn the user aborted is not resumed; one that swarmfs ended because its model went silent is.
 			const aborted = Boolean((event as { aborted?: boolean }).aborted);
 			const failed = silence.settled(aborted) ?? (aborted ? undefined : replyError);
 			replyError = undefined;
-			usageTarget?.setCoordinatorBusy(false, failed);
+			usageTarget?.setSessionBusy(false, failed);
 			if (!running()) usageTarget = undefined;
 			// The user's queued input that swarmfs took back when it aborted the turn: it starts the next turn.
 			if (requeue) {
@@ -857,7 +857,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const sendPosts = (entries: BoardEntry[], triggerTurn: boolean, resumed?: string) => {
 			const left = live?.timeLeftMs?.();
 			const clock = left === undefined ? "" : ` · about ${Math.round(left / 60_000)} minutes remain`;
-			const wake = live?.coordinatorWake ? live.coordinatorWake() : (live?.finishRule?.() ?? "");
+			const wake = live?.sessionWake ? live.sessionWake() : (live?.finishRule?.() ?? "");
 			const posts = entries.length
 				? [
 						`Board posts for you (@coordinator)${resumed ? ", that turn's again and any since" : ""}${clock}:`,
@@ -995,19 +995,19 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		/** Start a confirmed plan. Returns what this session's agent is told of it. */
 		const startLive = async (plan: SwarmPlan, cardId: string, ctx: ExtensionContext): Promise<string> => {
 			const coordinated = !plan.noCoordinator;
-			const runBase = coordinatorActive ? turnBase : sessionUsage(ctx.sessionManager.getEntries());
+			const runBase = sessionActive ? turnBase : sessionUsage(ctx.sessionManager.getEntries());
 			const swarm = factory({
 				cwd: ctx.cwd,
 				plan,
 				policy: { ...policy, coordinator: coordinated },
-				onCoordinatorMention: onMention,
+				onSessionPosts: onMention,
 				onAlert,
 				onUserPost: (e) => onUserPost(e, ctx.cwd),
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
 				...(ctx.hasUI ? { onSuggestion, onIntroduction } : {}),
 				onEnd,
 				...(coordinated
-					? { coordinatorUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1) }
+					? { sessionUsage: () => addUsage(sessionUsage(ctx.sessionManager.getEntries()), runBase, -1) }
 					: {}),
 			});
 			fixture.clear();
@@ -1015,8 +1015,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			swarm.subscribe(refresh);
 			// Reserve the coordinator's slot before members start, and charge the planning turn so far.
 			usageTarget = coordinated ? swarm : undefined;
-			usageTarget?.setCoordinatorBusy(coordinatorActive);
-			usageTarget?.recordCoordinatorUsage(turnUsage);
+			usageTarget?.setSessionBusy(sessionActive);
+			usageTarget?.recordSessionUsage(turnUsage);
 			await swarm.start();
 			coordinatorSelf = undefined;
 			try {
@@ -1049,7 +1049,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					`The user writes to an agent by its name, such as @${plan.members[0]!.id}.`,
 					...lacking,
 				].join(" ");
-			const prompt = swarm.coordinatorPrompt?.() ?? "";
+			const prompt = swarm.sessionPrompt?.() ?? "";
 			// One finish rule, from the controller: the coordinator's prompt ends with it, or it is stated
 			// here when a controller's prompt leaves it out.
 			const rule = swarm.finishRule?.() ?? "Call swarm_finish once @verifier has signed off.";
@@ -1209,7 +1209,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					said = failed;
 				}
 				// A refused post counts too: retrying cannot go on past the post limit or the budget.
-				const after = await swarm.afterCoordinatorPost?.(failed);
+				const after = await swarm.afterSessionPost?.(failed);
 				if (!after) {
 					if (failed) throw new Error(failed);
 					return { content: text(said), details: {} };
@@ -1720,7 +1720,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				return;
 			}
 			const r = await swarm.stop();
-			if (!coordinatorActive) usageTarget = undefined;
+			if (!sessionActive) usageTarget = undefined;
 			ctx.ui.setWidget(WIDGET, undefined);
 			refresh();
 			ctx.ui.notify(

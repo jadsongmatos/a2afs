@@ -7,8 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkS
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { COORDINATOR_POSTS_PER_TURN } from "../src/controller/controller.ts";
-import { COORDINATOR_WAITS_PER_TURN } from "../src/index.ts";
+import { SESSION_POSTS_PER_TURN } from "../src/controller/controller.ts";
+import { SESSION_WAITS_PER_TURN } from "../src/index.ts";
 import { type Script, StubModel, stubAgentEnv } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
@@ -376,23 +376,23 @@ describe("a coordinator that keeps calling tools in real Pi", () => {
 	it("has its turn ended at the post limit, alone or in a batch with other tools", async () => {
 		// One post per reply: the capped post ends the turn by itself.
 		const alone = await loop({ batch: [POST] }, {});
-		expect(alone.turn).toHaveLength(1 + COORDINATOR_POSTS_PER_TURN);
+		expect(alone.turn).toHaveLength(1 + SESSION_POSTS_PER_TURN);
 		expect(JSON.stringify(alone.turn[1]?.messages.at(-1))).toContain("swarm_finish refused");
 		expect(alone.settled).toBe(2);
 		// Post, then read: the read after the capped post is refused in the same batch.
 		const postRead = await loop({ batch: [POST, READ] }, {});
-		expect(postRead.turn).toHaveLength(1 + COORDINATOR_POSTS_PER_TURN);
+		expect(postRead.turn).toHaveLength(1 + SESSION_POSTS_PER_TURN);
 		expect(ended(postRead.results)).toHaveLength(1);
 		expect(postRead.settled).toBe(2);
 		// Read, then post: the read ran before the capped post, so one more reply is refused whole.
 		const readPost = await loop({ batch: [READ, POST] }, {});
-		expect(readPost.turn).toHaveLength(2 + COORDINATOR_POSTS_PER_TURN);
+		expect(readPost.turn).toHaveLength(2 + SESSION_POSTS_PER_TURN);
 		expect(ended(readPost.results)).toHaveLength(2);
 		expect(readPost.settled).toBe(2);
 		// A call Pi refuses itself (malformed arguments) never reaches the latch: the turn is aborted
 		// after the next reply instead.
 		const malformed = await loop({ batch: [POST, { tool: "read_board", args: { after: "invalid" } }] }, {});
-		expect(malformed.turn.length).toBeLessThanOrEqual(2 + COORDINATOR_POSTS_PER_TURN);
+		expect(malformed.turn.length).toBeLessThanOrEqual(2 + SESSION_POSTS_PER_TURN);
 		expect(malformed.settled).toBe(2);
 	}, 360_000);
 
@@ -404,10 +404,10 @@ describe("a coordinator that keeps calling tools in real Pi", () => {
 			results.filter(
 				(x) =>
 					!x.text.startsWith("Not run: your turn is over.") &&
-					x.text.includes(`That is ${COORDINATOR_WAITS_PER_TURN} waits in this turn with nothing new`),
+					x.text.includes(`That is ${SESSION_WAITS_PER_TURN} waits in this turn with nothing new`),
 			);
 		const reads = await loop({ batch: [READ] }, {});
-		expect(reads.turn).toHaveLength(1 + COORDINATOR_WAITS_PER_TURN);
+		expect(reads.turn).toHaveLength(1 + SESSION_WAITS_PER_TURN);
 		expect(reads.results.some((x) => x.text.includes("Do not poll the board or sleep to wait"))).toBe(true);
 		expect(waitsEnded(reads.results)).toHaveLength(1);
 		expect(reads.settled).toBe(2);

@@ -188,13 +188,13 @@ function fakeFactory(
 			compact: async (id) => `Compacted @${id}`,
 			replace: async (id) => `Replaced @${id}`,
 			recent: () => [],
-			setCoordinatorBusy: (b, failed) => {
+			setSessionBusy: (b, failed) => {
 				log.push(`busy ${b}${failed ? ` (${failed})` : ""}`);
 			},
-			recordCoordinatorUsage: (u) => {
+			recordSessionUsage: (u) => {
 				log.push(`usage ${u.costUsd}`);
 			},
-			...(seen.wake !== undefined ? { coordinatorWake: () => seen.wake! } : {}),
+			...(seen.wake !== undefined ? { sessionWake: () => seen.wake! } : {}),
 			userSocket: join(mkdtempSync(join(tmpdir(), "swarm-run-")), "user"),
 			mounted: undefined,
 			// Lists the folder beside the socket, as mountRun does for the guards.
@@ -611,7 +611,7 @@ describe("extension wiring", () => {
 		expect(started).toContain("This run has a time budget: about 12 minutes remain.");
 		expect(started).not.toMatch(/swarm_finish once @verifier has signed off/);
 		// Its wakes carry the clock.
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[{ seq: 9, ts: 0, from: "verifier", to: ["coordinator"], kind: "message", text: "@coordinator signed off" }],
 			{ triggerTurn: false },
 		);
@@ -630,7 +630,7 @@ describe("extension wiring", () => {
 		const f = fakePi();
 		const r = await f.swarmPlan();
 		expect(r.content[0]?.text).toContain("Call swarm_finish when @verifier has signed off.");
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[{ seq: 9, ts: 0, from: "verifier", to: ["coordinator"], kind: "message", text: "@coordinator signed off" }],
 			{ triggerTurn: false },
 		);
@@ -644,7 +644,7 @@ describe("extension wiring", () => {
 		f.seen.wake =
 			"Call swarm_finish when @verifier has signed off. If a post above is @verifier's sign-off, call swarm_finish now.";
 		await f.swarmPlan();
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[
 				{
 					seq: 9,
@@ -663,7 +663,7 @@ describe("extension wiring", () => {
 		expect(content.endsWith(`\n\n${f.seen.wake}`)).toBe(true);
 		// A project that switches the section off gets the posts alone.
 		f.seen.wake = "";
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[{ seq: 10, ts: 0, from: "worker-1", to: ["coordinator"], kind: "message", text: "@coordinator question" }],
 			{ triggerTurn: true },
 		);
@@ -708,12 +708,12 @@ describe("extension wiring", () => {
 			kind: "message",
 			text: "signed off",
 		};
-		f.seen.opts!.onCoordinatorMention!([post], { triggerTurn: true, resumed });
+		f.seen.opts!.onSessionPosts!([post], { triggerTurn: true, resumed });
 		expect(f.messages.at(-1)?.content).toMatch(
 			/^Your last turn stopped early .*\n\nBoard posts for you \(@coordinator\), that turn's again and any since:\n\n[\s\S]*signed off/,
 		);
 		// A failed turn the user started may have had no posts.
-		f.seen.opts!.onCoordinatorMention!([], { triggerTurn: true, resumed });
+		f.seen.opts!.onSessionPosts!([], { triggerTurn: true, resumed });
 		expect(f.messages.at(-1)?.content).toBe(resumed);
 	});
 
@@ -751,7 +751,7 @@ describe("extension wiring", () => {
 		f.session.push(msg(u(200, 1600, 0, 40, 0.2)));
 		f.session.push({ type: "compaction", usage: u(3000, 0, 0, 300, 0.3) });
 		f.session.push({ type: "message", message: { role: "user" } });
-		const usage = f.seen.opts!.coordinatorUsage!();
+		const usage = f.seen.opts!.sessionUsage!();
 		expect(usage).toMatchObject({ input: 3300, cacheRead: 2400, cacheWrite: 50, output: 360 });
 		expect(usage.costUsd).toBeCloseTo(0.6, 9);
 		// Compaction is charged to the running swarm as it happens.
@@ -1401,8 +1401,8 @@ describe("a run without a coordinator", () => {
 		f.handlers.get("agent_start")?.({}, f.ctx);
 		const r = await f.swarmPlan();
 		expect(f.selects.at(-1)).toContain("Coordinate it from this session");
-		const { plan, policy, coordinatorUsage } = f.seen.opts! as Parameters<SwarmFactory>[0] & {
-			coordinatorUsage?: unknown;
+		const { plan, policy, sessionUsage } = f.seen.opts! as Parameters<SwarmFactory>[0] & {
+			sessionUsage?: unknown;
 		};
 		expect(plan.noCoordinator).toBe(true);
 		expect(plan.members.map((m) => m.role)).toEqual(["worker", "worker", "verifier", "monitor"]);
@@ -1419,7 +1419,7 @@ describe("a run without a coordinator", () => {
 		f.handlers.get("agent_start")?.({}, f.ctx);
 		f.handlers.get("message_end")?.({ message: { role: "assistant", usage: mark() } }, f.ctx);
 		expect(f.handlers.get("tool_call")?.({ toolName: "bash", input: { command: "sleep 5" } }, f.ctx)).toBeUndefined();
-		expect(coordinatorUsage).toBeUndefined();
+		expect(sessionUsage).toBeUndefined();
 		expect(f.log).toEqual(["start gguf-peek"]);
 		// The board has nothing new: it is told to stop looking, and that the user is told by the run.
 		const poll = async () => (await f.tool("read_board", {})).content[0]!.text;

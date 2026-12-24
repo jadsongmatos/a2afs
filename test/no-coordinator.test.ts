@@ -108,7 +108,7 @@ function run(team: string[], { git = true, policy, monotonic }: Options = {}) {
 		...(monotonic ? { monotonic } : {}),
 		onNotice: (text) => notices.push(text),
 		onEnd: (r) => ends.push(r),
-		onCoordinatorMention: () => {
+		onSessionPosts: () => {
 			throw new Error("there is no coordinator");
 		},
 	});

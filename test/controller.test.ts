@@ -21,9 +21,9 @@ import type { BoardDraft } from "../src/board/store.ts";
 import { cardFromNdb } from "../src/card.ts";
 import { loadContacts, shortKey } from "../src/contacts.ts";
 import {
-	COORDINATOR_POSTS_PER_TURN,
 	type FinishRefusal,
 	type RunResults,
+	SESSION_POSTS_PER_TURN,
 	STUCK_WAKES,
 	SwarmController,
 } from "../src/controller/controller.ts";
@@ -271,7 +271,7 @@ function controller(
 	policy: Partial<SwarmPolicy> = {},
 	mentions: BoardEntry[] = [],
 	onMention?: (e: BoardEntry[], o: { triggerTurn: boolean }) => void,
-	coordinatorUsage?: () => Usage,
+	sessionUsage?: () => Usage,
 	extra: Partial<ConstructorParameters<typeof SwarmController>[0]> = {},
 ) {
 	const c: SwarmController = track(
@@ -284,12 +284,12 @@ function controller(
 			memberExtension: MEMBER_EXT,
 			env: { HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), HF_TOKEN: "stub-token", PI_OFFLINE: "1" },
 			monitorIntervalMs: 60_000,
-			coordinatorUsage,
-			onCoordinatorMention: (e, o) => {
+			sessionUsage,
+			onSessionPosts: (e, o) => {
 				mentions.push(...e);
 				if (onMention) onMention(e, o);
 				// No session here: without a custom handler, an admitted coordinator turn settles at once.
-				else if (o.triggerTurn) setTimeout(() => c.setCoordinatorBusy(false), 0);
+				else if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
 			},
 		}),
 	);
@@ -2548,13 +2548,13 @@ describe("SwarmController with real Pi children", () => {
 		const cwd = repo();
 		const c = controller(cwd, { maxActiveTurns: 1 });
 		const from = stub.requests.length;
-		c.setCoordinatorBusy(true);
+		c.setSessionBusy(true);
 		try {
 			await c.start();
 			await sleep(1500);
 			expect(stub.requests.length).toBe(from);
 			expect(c.snapshot().members.every((m) => m.wakes === 0)).toBe(true);
-			c.setCoordinatorBusy(false);
+			c.setSessionBusy(false);
 			await until(() => c.snapshot().members.find((m) => m.id === "worker-1")!.wakes === 1, 20_000, "wake");
 		} finally {
 			await c.stop();
@@ -2571,9 +2571,9 @@ describe("SwarmController with real Pi children", () => {
 		expect(held).toEqual([]);
 		expect(b.board.entries.some((e) => e.text.startsWith("budget:"))).toBe(true);
 		// Nor do posts that arrive while the coordinator is mid-turn, once that turn ends.
-		b.setCoordinatorBusy(true);
+		b.setSessionBusy(true);
 		memberPost(b, "verifier", { text: "@coordinator another" });
-		b.setCoordinatorBusy(false);
+		b.setSessionBusy(false);
 		await sleep(300);
 		expect(held).toEqual([]);
 		await b.stop();
@@ -2608,7 +2608,7 @@ describe("SwarmController with real Pi children", () => {
 			memberPost(c, "verifier", { text: "@worker-1 one more" });
 			await sleep(1000);
 			expect(c.snapshot().members.find((m) => m.id === "worker-1")!.wakes).toBe(wakes);
-			c.setCoordinatorBusy(false);
+			c.setSessionBusy(false);
 			await until(() => c!.snapshot().members.find((m) => m.id === "worker-1")!.wakes === wakes + 1, 20_000, "rewake");
 			// Posts that arrive while the coordinator is mid-turn wait for the turn to end, then are
 			// admitted like any wake: with one slot, a member queued behind them waits too.
@@ -2618,13 +2618,13 @@ describe("SwarmController with real Pi children", () => {
 				"idle",
 			);
 			const n = seen.length;
-			c.setCoordinatorBusy(true);
+			c.setSessionBusy(true);
 			memberPost(c, "verifier", { text: "@coordinator fyi" });
 			memberPost(c, "verifier", { text: "@worker-1 and another" });
 			await sleep(1000);
 			expect(seen.length).toBe(n);
 			const before = c.snapshot().members.find((m) => m.id === "worker-1")!.wakes;
-			c.setCoordinatorBusy(false);
+			c.setSessionBusy(false);
 			expect(seen.slice(n)).toEqual([{ trigger: true, busyChildren: 0 }]);
 			await sleep(1000);
 			expect(c.snapshot().members.find((m) => m.id === "worker-1")!.wakes).toBe(before);
@@ -2647,10 +2647,10 @@ describe("SwarmController with real Pi children", () => {
 			await c.stop("Time limit reached");
 			expect(recorded(c)).toBe(0.25);
 			// An unrelated turn afterwards grows the session and reports its responses.
-			c.setCoordinatorBusy(true);
+			c.setSessionBusy(true);
 			session.costUsd = 1.15;
-			c.recordCoordinatorUsage({ ...ZERO_USAGE, input: 900, costUsd: 0.9 });
-			c.setCoordinatorBusy(false);
+			c.recordSessionUsage({ ...ZERO_USAGE, input: 900, costUsd: 0.9 });
+			c.setSessionBusy(false);
 			expect(recorded(c)).toBe(0.25);
 			expect(c.results!.members.coordinator!.costUsd).toBe(0.25);
 			expect(c.spent()).toBe(0.25);
@@ -2660,15 +2660,15 @@ describe("SwarmController with real Pi children", () => {
 			session.costUsd = 0.25;
 			const c = controller(repo(), { budgetUsd: 0.000001 }, [], undefined, usage);
 			await c.start();
-			c.setCoordinatorBusy(true);
+			c.setSessionBusy(true);
 			await c.stop("Time limit reached");
 			session.costUsd = 0.5;
-			c.recordCoordinatorUsage({ ...ZERO_USAGE, costUsd: 0.25 });
+			c.recordSessionUsage({ ...ZERO_USAGE, costUsd: 0.25 });
 			expect(recorded(c)).toBe(0.5);
-			c.setCoordinatorBusy(false);
+			c.setSessionBusy(false);
 			session.costUsd = 1.4;
-			c.setCoordinatorBusy(true);
-			c.recordCoordinatorUsage({ ...ZERO_USAGE, costUsd: 0.9 });
+			c.setSessionBusy(true);
+			c.recordSessionUsage({ ...ZERO_USAGE, costUsd: 0.9 });
 			expect(recorded(c)).toBe(0.5);
 		}, 60_000);
 	});
@@ -2850,19 +2850,19 @@ describe("SwarmController with real Pi children", () => {
 		try {
 			await c.start();
 			// The coordinator is told the time left, and one finish rule: the old sign-off rule is gone.
-			const prompt = c.coordinatorPrompt();
+			const prompt = c.sessionPrompt();
 			expect(prompt).toContain("This run has a time budget: about 20 minutes remain.");
 			expect(prompt).toContain("Call swarm_finish only in the last 5 minutes");
 			expect(prompt).not.toContain("Call swarm_finish when");
 			// So do the board posts that wake it.
-			expect(c.coordinatorWake()).toContain("This run has a time budget: about 20 minutes remain.");
+			expect(c.sessionWake()).toContain("This run has a time budget: about 20 minutes remain.");
 			// Before the finish window, a sign-off is not a reason to finish yet.
-			expect(c.coordinatorWake()).toContain(
+			expect(c.sessionWake()).toContain(
 				"sign-off on the latest commit of `" +
 					c.branch +
 					"`, do not call swarm_finish yet: hand out the next improvement or end your turn, and finish in the last 5 minutes.",
 			);
-			expect(c.coordinatorWake()).not.toContain("call swarm_finish now");
+			expect(c.sessionWake()).not.toContain("call swarm_finish now");
 			expect(c.timeLeftMs()).toBe(20 * 60_000);
 			// A wall-clock step (NTP, suspend, a manual change) moves neither the deadline nor the window.
 			wall += 60 * 60_000;
@@ -2891,7 +2891,7 @@ describe("SwarmController with real Pi children", () => {
 
 			// In the last 5 minutes it is accepted, with no blocker, and the wake says to finish.
 			now += 8 * 60_000;
-			expect(c.coordinatorWake()).toContain(`sign-off on the latest commit of \`${c.branch}\`, call swarm_finish now.`);
+			expect(c.sessionWake()).toContain(`sign-off on the latest commit of \`${c.branch}\`, call swarm_finish now.`);
 			land(c, cwd);
 			const done = (await c.finish("Verified at abc123")) as RunResults;
 			expect(done.outcome).toBe("done");
@@ -2944,12 +2944,12 @@ describe("SwarmController with real Pi children", () => {
 			await c.start();
 			expect(c.timeLeftMs()).toBeUndefined();
 			// In kernels-pilot-3 the coordinator checked the shared branch out, and members' pushes to it were refused.
-			expect(c.coordinatorPrompt()).toContain("never checks it out where members push");
-			expect(c.coordinatorPrompt()).toContain(
+			expect(c.sessionPrompt()).toContain("never checks it out where members push");
+			expect(c.sessionPrompt()).toContain(
 				`Call swarm_finish when @verifier has signed off on a commit of \`${c.branch}\`, saying which commit.`,
 			);
 			// The posts that wake the coordinator carry the same rule and the next action.
-			const wake = c.coordinatorWake();
+			const wake = c.sessionWake();
 			expect(wake).toContain(
 				`Call swarm_finish when @verifier has signed off on a commit of \`${c.branch}\`, saying which commit.`,
 			);
@@ -2981,9 +2981,9 @@ describe("SwarmController with real Pi children", () => {
 				monitorIntervalMs: 300,
 				monotonic: () => performance.now() + skipped * 60_000,
 				onMemberEvent: (id, e) => events.push(`${id}:${e.type}`),
-				onCoordinatorMention: (e, o) => {
+				onSessionPosts: (e, o) => {
 					mentions.push(...e);
-					if (o.triggerTurn) setTimeout(() => c.setCoordinatorBusy(false), 0);
+					if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
 				},
 			}),
 		);
@@ -3162,7 +3162,7 @@ describe("SwarmController with real Pi children", () => {
 			expect(prompt).toContain(`your own folder at ${folder("worker-1")}`);
 			expect(prompt).not.toMatch(/git push|git rebase/);
 			// The coordinator's wake has the folder rule: no branch, no commit.
-			const wake = c.coordinatorWake();
+			const wake = c.sessionWake();
 			expect(wake).toContain("Call swarm_finish when @verifier has signed off on the workers' files as they are now.");
 			expect(wake).toContain(
 				"If a post above is @verifier's sign-off after the workers' last changes, call swarm_finish now.",
@@ -3415,13 +3415,13 @@ describe("SwarmController with real Pi children", () => {
 				writeFileSync(join(folder("worker-2"), "test_count.py"), "tests\n");
 				// The verifier signs off on copies it never made.
 				memberPost(c, "verifier", { text: "All pass. @coordinator signed off.", kind: "result" });
-				c.setCoordinatorBusy(true);
+				c.setSessionBusy(true);
 				const first = (await c.finish("Done")) as FinishRefusal;
 				expect(first.refused).toContain("@verifier did not check the workers' files as they are");
 				expect(((await c.finish("Done")) as FinishRefusal).endTurn).toBe(true);
 				const wakes = c.snapshot().members.find((m) => m.id === "verifier")!.wakes;
 				// The coordinator's turn ends, and nothing else is pending.
-				c.setCoordinatorBusy(false);
+				c.setSessionBusy(false);
 				return { c, notices, mentions, wakes };
 			}
 			/** Wait for `cond`, running the monitor's round (as its timer does every 30 s) meanwhile. */
@@ -3698,7 +3698,7 @@ describe("SwarmController with real Pi children", () => {
 				await c.start();
 				await until(() => allParked(c), 30_000, "members parked");
 				const head = land(c, cwd, false);
-				c.setCoordinatorBusy(true);
+				c.setSessionBusy(true);
 				const first = (await c.finish("Verified")) as FinishRefusal;
 				expect(first.refused).toMatch(/^swarm_finish refused: the work is not done yet/);
 				expect(c.snapshot().phase).toBe("running");
@@ -3706,7 +3706,7 @@ describe("SwarmController with real Pi children", () => {
 				session.costUsd = 0.999;
 				const wakes = c.snapshot().members.find((m) => m.id === "verifier")!.wakes;
 				c.post({ text: `@verifier please sign off on ${head.slice(0, 7)}` });
-				const after = await c.afterCoordinatorPost();
+				const after = await c.afterSessionPost();
 				expect(after?.endTurn).toBe(true);
 				const note = after!.note;
 				expect(note).toContain("The swarm stopped because it cannot go on: the budget is spent ($");
@@ -3733,7 +3733,7 @@ describe("SwarmController with real Pi children", () => {
 				expect(c.board.entries.some((e) => e.from === "system" && e.text.startsWith("The swarm stopped"))).toBe(true);
 				// Nobody was woken, and a further post or finish gets the same answer.
 				expect(c.snapshot().members.find((m) => m.id === "verifier")!.wakes).toBe(wakes);
-				expect((await c.afterCoordinatorPost())?.note).toBe(note);
+				expect((await c.afterSessionPost())?.note).toBe(note);
 			} finally {
 				hook = undefined;
 				await c.stop();
@@ -3761,14 +3761,14 @@ describe("SwarmController with real Pi children", () => {
 					await c.start();
 					await until(() => allParked(c), 30_000, "members parked");
 					land(c, cwd, false);
-					c.setCoordinatorBusy(true);
+					c.setSessionBusy(true);
 					session.costUsd = 0.999;
 					if (how === "finish") {
 						const r = (await c.finish("Verified")) as FinishRefusal;
 						expect(r.endTurn).toBe(true);
 						expect(r.refused).toContain("The swarm stopped because it cannot go on: the budget is spent");
 					} else {
-						c.setCoordinatorBusy(false);
+						c.setSessionBusy(false);
 						await until(() => c.snapshot().phase === "stopped", 10_000, "stopped");
 					}
 					expect(notices.at(-1)).toContain("Still missing for a finish:");
@@ -3790,7 +3790,7 @@ describe("SwarmController with real Pi children", () => {
 				// One refusal per coordinator turn, as when keep-going nudges wake it. Each turn begins before
 				// the last one is reported over, so the run is never idle and no stuck wake is sent.
 				const refuse = async () => {
-					c.setCoordinatorBusy(true);
+					c.setSessionBusy(true);
 					return (await c.finish("Verified")) as FinishRefusal;
 				};
 				expect((await refuse()).endTurn).toBeUndefined();
@@ -3814,38 +3814,37 @@ describe("SwarmController with real Pi children", () => {
 			}
 		}, 90_000);
 
-		it(`the coordinator's ${COORDINATOR_POSTS_PER_TURN}th post in a turn with no reply ends its turn`, async () => {
+		it(`the coordinator's ${SESSION_POSTS_PER_TURN}th post in a turn with no reply ends its turn`, async () => {
 			const cwd = repo();
 			const c = controller(cwd, { maxActiveTurns: 1 });
 			hook = (r) => (r.member === "coordinator" ? undefined : idle(r));
 			try {
 				await c.start();
 				await until(() => allParked(c), 30_000, "members parked");
-				c.setCoordinatorBusy(true);
+				c.setSessionBusy(true);
 				const post = async (text: string) => {
 					c.post({ text });
-					return c.afterCoordinatorPost();
+					return c.afterSessionPost();
 				};
-				for (let i = 1; i < COORDINATOR_POSTS_PER_TURN; i++) expect(await post(`Waiting... ${i}`)).toBeUndefined();
+				for (let i = 1; i < SESSION_POSTS_PER_TURN; i++) expect(await post(`Waiting... ${i}`)).toBeUndefined();
 				// A member's post starts the count again.
 				memberPost(c, "worker-1", { text: "@coordinator on it" });
-				for (let i = 1; i < COORDINATOR_POSTS_PER_TURN; i++)
-					expect(await post(`@verifier sign off ${i}`)).toBeUndefined();
+				for (let i = 1; i < SESSION_POSTS_PER_TURN; i++) expect(await post(`@verifier sign off ${i}`)).toBeUndefined();
 				const last = await post("@verifier please sign off now");
 				expect(last).toEqual({
-					note: `That is ${COORDINATOR_POSTS_PER_TURN} posts in this turn with no reply from a member: members read them only once your turn ends, and their replies wake you then. Your turn ends here.`,
+					note: `That is ${SESSION_POSTS_PER_TURN} posts in this turn with no reply from a member: members read them only once your turn ends, and their replies wake you then. Your turn ends here.`,
 					endTurn: true,
 				});
 				// The run goes on; a new turn starts a new count.
 				expect(c.snapshot().phase).toBe("running");
-				c.setCoordinatorBusy(false);
-				c.setCoordinatorBusy(true);
+				c.setSessionBusy(false);
+				c.setSessionBusy(true);
 				expect(await post("one more")).toBeUndefined();
 				// Posts the board refused count too, and the note says so.
-				for (let i = 2; i < COORDINATOR_POSTS_PER_TURN; i++)
-					expect(await c.afterCoordinatorPost("Post not sent: wait 3s")).toBeUndefined();
-				expect((await c.afterCoordinatorPost("Post not sent: wait 3s"))?.note).toContain(
-					`That is ${COORDINATOR_POSTS_PER_TURN} posts in this turn (${COORDINATOR_POSTS_PER_TURN - 1} of them refused by the board)`,
+				for (let i = 2; i < SESSION_POSTS_PER_TURN; i++)
+					expect(await c.afterSessionPost("Post not sent: wait 3s")).toBeUndefined();
+				expect((await c.afterSessionPost("Post not sent: wait 3s"))?.note).toContain(
+					`That is ${SESSION_POSTS_PER_TURN} posts in this turn (${SESSION_POSTS_PER_TURN - 1} of them refused by the board)`,
 				);
 			} finally {
 				hook = undefined;
@@ -3872,10 +3871,10 @@ describe("SwarmController with real Pi children", () => {
 			);
 			land(c, cwd);
 			const n = mentions.length;
-			c.setCoordinatorBusy(true);
+			c.setSessionBusy(true);
 			memberPost(c, "worker-1", { text: "@coordinator one more thing" });
 			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
-			c.setCoordinatorBusy(false);
+			c.setSessionBusy(false);
 			await sleep(300);
 			expect(mentions.slice(n).map((e) => e.text)).toEqual([]);
 		} finally {
@@ -4284,14 +4283,14 @@ describe("turns cut short, with real Pi children", () => {
 					if (n === 1) {
 						// A post comes while the turn runs; then the model's API cuts the turn short.
 						memberPost(c, "worker-1", { to: ["coordinator"], text: "One more thing for you" });
-						c.setCoordinatorBusy(false, ERROR_503);
+						c.setSessionBusy(false, ERROR_503);
 						waiting = c.snapshot().members.find((m) => m.id === "coordinator")!.activity;
 					} else if (n === 3) {
-						c.setCoordinatorBusy(false, ERROR_503);
+						c.setSessionBusy(false, ERROR_503);
 						// The user starts a turn of their own before the resume comes: it takes the resume's place.
-						c.setCoordinatorBusy(true);
-						c.setCoordinatorBusy(false);
-					} else c.setCoordinatorBusy(false);
+						c.setSessionBusy(true);
+						c.setSessionBusy(false);
+					} else c.setSessionBusy(false);
 				}, 0);
 			},
 		);
@@ -4747,11 +4746,11 @@ describe("turns cut short, with real Pi children", () => {
 			const joining = c.suggestions.add({ id: "luckless", ...HELPER });
 			await until(() => starts.includes("luckless"), 10_000, "its process");
 			// The coordinator wants to finish, and is told to wait for it.
-			c.setCoordinatorBusy(true);
+			c.setSessionBusy(true);
 			expect(await c.finish("Done")).toMatchObject({
 				refused: expect.stringContaining("@luckless is still working (it is joining the run)."),
 			});
-			c.setCoordinatorBusy(false);
+			c.setSessionBusy(false);
 			await joining;
 			expect(notices).toEqual(["luckless could not join the run: pi exited (7): Error: out of luck"]);
 			// Nothing of it waits for a time, a turn or an answer, so the coordinator is told at once.
