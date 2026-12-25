@@ -1894,6 +1894,7 @@ export class SwarmController implements SwarmSource {
 			asNow(this.sessionContacts, this.env),
 			here ? [] : registryCards(this.registry, id),
 			loadContacts(this.self, this.env),
+			this.self,
 		);
 	}
 

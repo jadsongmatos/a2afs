@@ -273,6 +273,7 @@ export function knownAs(
  * The whois answer: who `name` is to this run (`here`: its contact file, from the run's
  * contacts/<name>, which has its key), what the agent's contacts say, as they were `before` the run and
  * as they are `now`, and where else the host knows the name (`elsewhere`: cards from the host's registry).
+ * An agent that asks who it is itself (`self`) is told so: its contacts do not know it.
  */
 export function whoisText(
 	name: string,
@@ -280,6 +281,7 @@ export function whoisText(
 	before: readonly Contact[],
 	elsewhere: readonly string[] = [],
 	now: readonly Contact[] = before,
+	self?: string,
 ): string {
 	const entry = here && parseNdb(here.text)[0];
 	const pubkey = here?.pubkey ?? (entry && attrValue(entry, "pubkey"));
@@ -300,6 +302,12 @@ export function whoisText(
 				]
 			: []),
 	];
+	if (here && name === self)
+		return [
+			`@${name} is you, in this run.${pubkey ? ` Your posts are signed with your key ${shortKey(pubkey)}.` : ""}`,
+			...news,
+			here.text.trimEnd(),
+		].join("\n\n");
 	// An agent outside the run (board/outside.ts), of another run or of another computer: all the same.
 	if (here && entry && attrValue(entry, "outside") === "yes") {
 		out.push(

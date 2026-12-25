@@ -471,6 +471,7 @@ export class LocalBoard implements BoardBackend {
 		const only = draft.toOnly || draft.mentionsOnly;
 		const wake = draft.wake ?? (only ? this.members(entry.to) : this.wakeesFor(entry));
 		this.concern(entry, wake, this.work?.concerns(entry));
+		this.setTold(entry, named, !named.some((id) => id !== USER));
 		this.checkOutside(entry.to, text);
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry, named, work, draft);
 		return this.record(entry);
@@ -518,7 +519,20 @@ export class LocalBoard implements BoardBackend {
 		const named = new Set(tags.flatMap(([name, key]) => (name === "p" ? key : [])));
 		const wakes = this.members(to).filter((id) => !work?.told.includes(id) || named.has(this.keyOf(id)));
 		this.concern(entry, wakes, work);
+		const asked = [USER, ...entry.to].filter((id) => named.has(this.keyOf(id)));
+		this.setTold(entry, asked, ![...named].some((key) => key !== this.keyOf(USER)));
 		return this.record(entry);
+	}
+
+	/**
+	 * Say in a brief whom of To it does not ask: all but those its author `named` or, when that was no agent,
+	 * the first one (`first`). Its text says to whom the work goes next, and those took it for a brief of theirs.
+	 */
+	private setTold(entry: BoardEntry, named: readonly MemberId[], first: boolean): void {
+		if (entry.kind !== "brief") return;
+		const asked = [...named, ...(first ? entry.to.filter((id) => id !== USER).slice(0, 1) : [])];
+		const told = entry.to.filter((id) => !asked.includes(id));
+		if (told.length) entry.told = told;
 	}
 
 	private members(ids: readonly MemberId[]): MemberId[] {

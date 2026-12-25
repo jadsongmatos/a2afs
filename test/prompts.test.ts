@@ -110,6 +110,8 @@ describe("SWARM.md", () => {
 			"If the goal or your brief gives a command to check the work, run that command exactly as written, from the top of your workspace, never from a subfolder",
 		);
 		expect(v).toMatch(/Never rewrite them, or the code they test, in a script of your own/);
+		// A coordinator's guess at the output in its brief made a verifier call a right program faulty.
+		expect(v).toContain("Work out yourself, from the goal, what the output has to be.");
 		expect(v).toMatch(/Check each requirement in the goal on the real program.*run the tool on it/);
 		expect(v).toMatch(/If anything fails, do not sign off/);
 		expect(defaultSoul("worker")).toContain(

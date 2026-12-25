@@ -295,7 +295,7 @@ export class Reviews {
 		if (!files.size) return `there is no file of ${what} yet. Wait until whoever makes it has saved some.`;
 		const conflict = conflictIn(files);
 		if (conflict)
-			return `${conflict}, so there is no telling which one you checked. Ask whoever does not own the file to delete its copy.`;
+			return `${conflict.text}, so there is no telling which one you checked, and only they can change that. Tell them in a post now: whoever does not own the file deletes it from its folder, or puts its author's version there, and sends you a new copy. Check that, then post this again.`;
 		const here = m.verifier ? "your folder" : "$TMPDIR/review";
 		const gap = [had?.before, had?.after].map((x) => differs(files, new Map(Object.entries(x ?? {})), here));
 		if (!gap[0] && !gap[1]) return undefined;
@@ -369,7 +369,7 @@ export class Reviews {
 			new Map([...this.teamFiles()].filter(([, v]) => [...v.values()].flat().includes(e.from))),
 		);
 		if (!conflict) return undefined;
-		return `${conflict}, and nobody can sign off while the run would deliver more than one. Where the file is not yours, delete it from your folder, or put its author's version there, then send a new copy.`;
+		return `${conflict.text}, and nobody can sign off while the run would deliver more than one. Where the file is not yours, delete it from your folder, or put its author's version there, then send a new copy.`;
 	}
 
 	/** Whose work a check was to be of, and was not open to its author. */
@@ -472,7 +472,7 @@ export class Reviews {
 		const conflict = conflictIn(files);
 		if (conflict)
 			return {
-				text: `${conflict}, so the run would deliver more than one. The worker who does not own the file deletes its copy, then @${id} copies the files again and checks them.`,
+				text: `${conflict.text}, so the run would deliver more than one. The worker who does not own the file deletes its copy, then @${id} copies the files again and checks them.`,
 				who: [this.host.lead === USER ? id : this.host.lead],
 			};
 		const what = differs(files, folderFiles(verifier ? cwd : join(scratch, "review")), "its folder");
@@ -616,6 +616,7 @@ export class Reviews {
 		}
 		const owners = new Set([...now.files.values()].flatMap((versions) => [...versions.values()].flat()));
 		const [has, empty] = [true, false].map((x) => this.workers().filter((m) => owners.has(m.id) === x));
+		const split = conflictIn(now.files);
 		return {
 			kind: "folders",
 			head: now.head,
@@ -627,6 +628,7 @@ export class Reviews {
 				.members()
 				.filter((m) => m.verifier && m.runs)
 				.flatMap((m) => this.lacking(m.id, [...owners]).late.map((by) => ({ by, to: m.id }))),
+			...(split ? { split } : {}),
 		};
 	}
 
@@ -651,11 +653,17 @@ const filesOf = (files: TeamFiles, of: Check["of"]): TeamFiles =>
 		? files
 		: new Map([...files].filter(([, versions]) => [...versions.values()].flat().some((id) => of.includes(id))));
 
-/** At which paths the workers have different files, in words; undefined when they have none. */
-function conflictIn(files: TeamFiles): string | undefined {
-	const conflicts = [...files].filter(([, versions]) => versions.size > 1).slice(0, 3);
-	const said = conflicts.map(([path, v]) => `${names([...v.values()].flat())} have different versions of ${path}`);
-	return said.length ? said.join("; ") : undefined;
+/** At which paths the workers have different files, in words, and those workers; undefined when they have none. */
+function conflictIn(files: TeamFiles): { text: string; who: MemberId[] } | undefined {
+	const conflicts = [...files]
+		.filter(([, versions]) => versions.size > 1)
+		.slice(0, 3)
+		.map(([path, versions]) => ({ path, who: [...versions.values()].flat() }));
+	if (!conflicts.length) return undefined;
+	return {
+		text: conflicts.map(({ path, who }) => `${names(who)} have different versions of ${path}`).join("; "),
+		who: unique(conflicts.flatMap((c) => c.who)),
+	};
 }
 
 /** How a copy in `place` differs from the workers' files, in words; undefined when it has them all as they are. */

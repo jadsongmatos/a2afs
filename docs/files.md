@@ -357,7 +357,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), `Review` for a [review](#reviews), `Copy` and `Share` for [work that it opens](#what-an-agent-sees-of-anothers-work), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), `Review` for a [review](#reviews), `Copy` and `Share` for [work that it opens](#what-an-agent-sees-of-anothers-work), `Told` for those of `To` that a brief [does not ask](#whose-a-task-is-and-its-posts), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -434,7 +434,7 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 
 ### Whose a task is, and its posts
 
-- **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
+- **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work: the post's `Told` names it, and agents read `only told: @verifier` in the first line. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
 - **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers the tasks that its author has been told of and has not answered: those that someone it names asked for, else the coordinator's (yours, in [a run without one](swarm-md.md#a-run-without-a-coordinator)), else all of them. When there is none, it is one more result of the last one.
 - **An agent can do the task of another,** one that is gone, say. It posts a `result` whose `Ref` is the number of that brief. The result is in that task's `history/` and goes to whoever asked for it, and is no answer to its author's own tasks. The task's state still says how its own agent stands.
 - **A `reject` refuses the task when its `Ref` is the brief.** The corrected brief is a new task, whose `ref` leads back to the old one.

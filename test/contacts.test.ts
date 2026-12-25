@@ -118,6 +118,10 @@ describe("contacts", () => {
 				"From your contacts: You have worked with this @verifier, the same key, in 1 earlier run, on 2026-12-18.",
 			].join("\n\n"),
 		);
+		// One that asked who it is itself was told that it had never worked with that agent.
+		expect(whoisText("verifier", { text: card, pubkey: K("2") }, before, [], before, "verifier")).toBe(
+			`@verifier is you, in this run. Your posts are signed with your key ${shortKey(K("2"))}.\n\n${card.trimEnd()}`,
+		);
 		expect(whoisText("ghost", undefined, before)).toBe(
 			"No one is called @ghost in this run.\n\nYour contacts have no @ghost either.",
 		);

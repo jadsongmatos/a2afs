@@ -138,6 +138,8 @@ export interface BoardEntry {
 	copy?: string;
 	/** The space that it founds with those it is to, or agrees to use (ns.ts). */
 	share?: string;
+	/** Of a brief: those of `to` that it does not ask for the work. Its text only names them, or its work concerns them. */
+	told?: MemberId[];
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**

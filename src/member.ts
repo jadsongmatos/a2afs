@@ -127,19 +127,29 @@ export const asInWorkspace = <T extends { path: string }>(files: readonly T[], c
 		return path ? { ...f, path } : f;
 	});
 
+/** Whom a post is to, and apart from them those that a brief only tells of the work of others. */
+const readersOf = (e: BoardEntry) => {
+	const list = (ids: readonly string[]) => ids.map((id) => `@${id}`).join(", ");
+	return {
+		to: list(e.to.filter((id) => !e.told?.includes(id))),
+		told: e.told?.length ? [`only told: ${list(e.told)}`] : [],
+	};
+};
+
 /** A post, as an agent reads it: with its own namespace, the file `ns`, it says where what the post opens to it is. */
 export const formatEntry = (e: BoardEntry, ns?: string): string => {
-	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
+	const { to, told } = readersOf(e);
 	const introduces = e.introduces ? [`introduces @${e.introduces}`] : [];
-	const about = [...(e.ref ? [`re #${e.ref}`] : []), ...askedWords(e), ...openedWords(e, ns), ...introduces].join(", ");
-	return `#${e.seq} @${e.from}${to} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
+	const re = e.ref ? [`re #${e.ref}`] : [];
+	const about = [...re, ...askedWords(e), ...openedWords(e, ns), ...introduces, ...told].join(", ");
+	return `#${e.seq} @${e.from}${to && ` → ${to}`} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
 };
 
 /** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
 export const postedText = (e: BoardEntry): string => {
-	const to = e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : "";
+	const { to, told } = readersOf(e);
 	const copy = e.copy ? `, with a copy of your ${e.copy.startsWith("files") ? "files" : shortWhat(e.copy)}` : "";
-	return `Posted #${e.seq}${to}${copy}.${nextText(e)}`;
+	return `Posted #${e.seq}${to && ` to ${to}`}${told.length ? ` (${told[0]})` : ""}${copy}.${nextText(e)}`;
 };
 
 export const formatPage = (page: BoardPage, ns?: string): string =>
@@ -451,7 +461,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const contacts = asNow(await meet());
 			const here = await board.contact(name);
 			const cards = here ? [] : hostCards(name);
-			const answer = whoisText(name, here ? { text: here } : undefined, contacts, cards, loadContacts(member));
+			const known = here ? { text: here } : undefined;
+			const answer = whoisText(name, known, contacts, cards, loadContacts(member), member);
 			return { content: text(answer), details: {} };
 		},
 	});

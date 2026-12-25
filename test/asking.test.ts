@@ -52,6 +52,11 @@ describe("asking for work", () => {
 		expect(formatEntry(brief({ kind: "message" }))).toContain("[message] (re #2)");
 
 		expect(postedText(brief())).toBe("Posted #5 to @worker-2. The answer wakes you.");
+		const more = brief({ to: ["worker-2", "verifier", "user"], told: ["verifier", "user"] });
+		expect(formatEntry(more)).toBe(
+			"#5 @worker-1 → @worker-2 [brief] (re #2, only told: @verifier, @user)\nThe docs, please",
+		);
+		expect(postedText(more)).toBe("Posted #5 to @worker-2 (only told: @verifier, @user). The answer wakes you.");
 		expect(postedText(brief({ whole: true, to: ["user", "worker-2"] }))).toBe(
 			"Posted #5 to @user, @worker-2. That task is @worker-2's now: the result goes to whoever asked you for it. If @worker-2 refuses it, it is yours again, and you are woken.",
 		);

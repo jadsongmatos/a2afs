@@ -264,6 +264,27 @@ describe("what a run still lacks", () => {
 				who: ["verifier"],
 			},
 		]);
+		// Two workers with different files at one path: whatever a verifier finds, only they can change that.
+		const split = { text: "@worker-1 and @worker-2 have different versions of a.py", who: ["worker-1", "worker-2"] };
+		const both: TeamWork = { ...work, empty: [], makers: split.who, split };
+		const one = {
+			text: `${split.text}, and nobody can sign off while the run would deliver more than one. Whoever does not own the file deletes it from its folder, or puts its author's version there, then sends a new copy.`,
+			who: split.who,
+		};
+		expect(stillMissing(now({ work: both, checks: [] }))).toEqual([one]);
+		expect(stillMissing(now({ work: both, checks: [check({ at: "h2", of: "all" })] }))).toEqual([one]);
+		const fault = check({ seq: 12, found: "fault", at: "h1", of: ["worker-1"] });
+		expect(stillMissing(now({ work: both, checks: [fault] }))).toEqual([
+			one,
+			{
+				text: "@verifier found a fault in the work: see #12. There is new work since, to be checked once there is one version of each file.",
+				who: [],
+			},
+		]);
+		expect(who(now({ work: both, checks: [] }, ["worker-2"]))).toEqual([["worker-1"]]);
+		expect(who(now({ work: both, checks: [] }, split.who))).toEqual([["coordinator"]]);
+		// Nobody has to check the work of a plan without a verifier.
+		expect(stillMissing(now({ work: both, checks: [], members: now().members.slice(0, 3) }))).toEqual([]);
 		// A verifier checks what the workers send it, and they are the ones to send it.
 		const unsent = (...by: string[]) => {
 			const late = { ...work, empty: [], unsent: by.map((id) => ({ by: id, to: "verifier" })) };
@@ -837,8 +858,18 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		);
 		expect(await sends("worker-3")).toBeUndefined();
 		expect((await t.post("worker-2", { to: ["verifier"], text: "Which one do you need?" })).note).toBeUndefined();
+		expect((await t.reviews.facts()).work).toMatchObject({
+			split: { text: "@worker-1 and @worker-2 have different versions of table.py", who: ["worker-1", "worker-2"] },
+		});
+		// A verifier that is refused is told whom to tell: one that only heard of it went to sleep.
+		await expect(
+			t.post("verifier", { kind: "result", to: ["coordinator"], text: "All good", review: "good" }),
+		).rejects.toThrow(
+			"@worker-1 and @worker-2 have different versions of table.py, so there is no telling which one you checked, and only they can change that. Tell them in a post now:",
+		);
 		save("worker-2", "table.py", "real\n");
 		expect(await sends("worker-2")).toBeUndefined();
+		expect((await t.reviews.facts()).work).not.toHaveProperty("split");
 	});
 
 	it("without git, goes by the files that a reviewer ran something on", async () => {

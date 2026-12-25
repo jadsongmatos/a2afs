@@ -59,6 +59,8 @@ export type TeamWork =
 			empty: MemberId[];
 			/** The workers that have not sent their files, as they are now, to a verifier that is running. */
 			unsent: { by: MemberId; to: MemberId }[];
+			/** Workers have different files at one path: which, and those workers. No check can be of both. */
+			split?: { text: string; who: MemberId[] };
 	  }
 	/** The user's checkout, which the members share: who made what there is not known. */
 	| { kind: "checkout" };
@@ -145,11 +147,13 @@ export function stillMissing(run: RunNow): Unmet[] {
 	const faulty = faults(run);
 	// Nobody is asked to sign off on work that is still to be done, or to change.
 	const early = alone(run) && open.length > 0;
+	const versions = early ? [] : twoVersions(run, faulty.length > 0);
 	return [
 		...atWork(run),
 		...open,
 		...(early ? [] : unmade(run)),
-		...(early || faulty.length ? [] : unsigned(run)),
+		...versions,
+		...(early || faulty.length || versions.length ? [] : unsigned(run)),
 		...faulty,
 		...run.joining.map((id) => ({
 			text: `@${id} is still working (it is joining the run).`,
@@ -229,6 +233,20 @@ function unmade(run: RunNow): Unmet[] {
 			},
 		];
 	return work.kind === "folders" ? work.empty.map((id) => ({ text: `@${id}'s folder is empty.`, who: [id] })) : [];
+}
+
+/** Files that nobody can check, where a check is needed: only the workers that have them can change that. */
+function twoVersions(run: RunNow, faulty: boolean): Unmet[] {
+	const { work, lead } = run;
+	if (work.kind !== "folders" || !work.split || !(faulty || ofRole(run, "verifier").length)) return [];
+	const { text, who } = work.split;
+	const up = who.filter((id) => runs(run, id));
+	return [
+		{
+			text: `${text}, and nobody can sign off while the run would deliver more than one. Whoever does not own the file deletes it from its folder, or puts its author's version there, then sends a new copy.`,
+			who: up.length || alone(run) ? up : [lead],
+		},
+	];
 }
 
 /** Whether there is work to sign off. In a checkout that the members share, no one can tell. */
@@ -420,6 +438,11 @@ function faults(run: RunNow): Unmet[] {
 			const fix = who[0] === lead ? "It is to be fixed" : `${names(who)} can fix it`;
 			return { text: `${found} ${fix}, and then it needs a new review that finds it good: ${ask}.`, who };
 		}
+		if (work.kind === "folders" && work.split)
+			return {
+				text: `${found} There is new work since, to be checked once there is one version of each file.`,
+				who: [],
+			};
 		const next = [f.by, ...ofRole(run, "verifier").map((v) => v.id)].find((id) => runs(run, id));
 		return next
 			? {
