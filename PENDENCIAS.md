@@ -42,10 +42,8 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 ### Nunca testado
 
 - Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
-- Com um modelo de verdade, o aviso ao verificador de que ainda não há o que conferir: ele veio depois dessas execuções.
 - Entre duas máquinas de verdade, e no macOS.
-- Com um modelo de verdade, revogar e trocar chaves, e um agente rever o trabalho de outro.
-- Que os testes da execução sem coordenador falham quando se desfaz uma regra que ficou no controlador: quando pedir de novo e quando esperar por você. Isso foi conferido nas regras das tarefas (11 de 11) e nas da revisão e do fim (27 de 27).
+- Que os testes da execução sem coordenador falham quando se desfaz uma regra que ficou no controlador: quando pedir de novo e quando esperar por você. Isso foi conferido nas regras das tarefas (11 de 11) e nas da revisão e do fim (48 de 48).
 
 ### Decisões suas
 
@@ -136,7 +134,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 968 testes. Na última suíte completa, em 24 de dezembro, 966 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 978 testes. Na última suíte completa, em 25 de dezembro, 976 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -391,6 +389,24 @@ Em 24 de dezembro de 2026, quatro execuções testaram o que veio depois: tarefa
   - O verificador deu o aval a um arquivo que ninguém tinha commitado. Agora a resposta ao aval diz o que só existe no checkout dele.
   - Antes do primeiro commit, o verificador era mandado conferir um projeto vazio e dar o aval. Agora fica sabendo que ainda não há nada para conferir.
 
+Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o enxame sem digitar `/swarm`, o `@all`, a revisão, a chave revogada e o `pi --agent`. O modelo foi outro, também pequeno, da API da NVIDIA. A API recusou cerca de metade dos pedidos (503 ou 429), e as novas tentativas do Pi resolveram.
+
+- **Um trabalho pedido em palavras, com coordenador:** 11 de 12 conferências passaram, em 21 min.
+  - Uma pergunta não gerou plano, e o trabalho gerou, sem comando nenhum. Nada foi escrito no projeto antes do seu sim.
+  - O `@all` foi um post só, para os quatro agentes.
+  - Os dois programas chegaram ao mesmo número, que é o de referência, o verificador deu o aval e o `swarm_finish` foi aceito.
+  - Depois, um trabalho pequeno também gerou plano, e a opção "Do it in this session, without a swarm" o deixou na sessão.
+  - O que falhou foi a revisão entre os dois workers (abaixo).
+- **`pi --agent ana`, sem coordenador:** 14 de 15 conferências passaram, em 9 min. A outra era um erro do próprio teste, que esperava um SOUL.md na pasta da @ana.
+  - O Pi criou a @ana depois do sim, e o modelo sabia que era ela. A nota foi para o memory.md dela.
+  - A chave do `worker-2` foi revogada no meio. Ele parou, o `worker-1` assumiu a parte dele, e a execução terminou sozinha.
+  - Depois, o `worker-2` ganhou uma chave nova, e o Pi abriu como `worker-1` em outra pasta.
+- **Assinaturas:** 42 dos 43 posts conferem com a chave de quem escreveu. O outro é do `worker-2`, assinado com a chave que foi revogada depois.
+- **Três defeitos apareceram, já corrigidos:**
+  - O modelo da sessão punha os workers no seu checkout por conta própria. Agora só você escolhe isso, no menu do plano ou num arquivo de plano.
+  - Com o checkout dividido, o verificador era mandado conferir o commit de antes da execução.
+  - Os dois workers conferiram o trabalho um do outro, e a resposta formal era recusada, porque o pedido tinha sido feito em palavras. Agora [ninguém precisa pedir](#revisão-e-conclusão-como-tarefas).
+
 ## Agentes: SOUL.md e memory.md
 
 Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O SWARM.md ficou só com o roteiro da execução: equipe, quadro, acordar, avisos de tempo e ferramentas.
@@ -575,7 +591,8 @@ Escolhas que fiz (dá para mudar):
 Feita em 24 de dezembro de 2026. É a peça 6 do plano das fases. Referência: [docs/files.md](docs/files.md#reviews) e [docs/swarm-md.md](docs/swarm-md.md#when-a-run-may-end).
 
 - **Uma revisão é uma tarefa.** Qualquer agente pede a outro que confira um trabalho, com um cabeçalho a mais no post. No pedido, `Review:` diz o que conferir: `all` (o trabalho da equipe), o número de uma tarefa ou um commit. Na resposta, diz o que foi achado: `good` ou `fault`.
-- **Ninguém aprova o próprio trabalho.** O pedido só vai para quem não fez nada do que será conferido, e a recusa diz quem pode. Quem fez um commit nos mesmos arquivos também é autor.
+- **Ninguém precisa pedir.** Desde 25 de dezembro de 2026, um agente também pode conferir por conta própria um trabalho que não fez. Ele responde com `good` ou `fault` e diz em `Ref:` de qual tarefa é. As regras são as mesmas, e quem tem a tarefa é avisado. Sem dizer de qual trabalho é, o post é recusado com a lista das tarefas: o swarmfs não adivinha, porque o modelo pode estar falando do próprio trabalho.
+- **Ninguém aprova o próprio trabalho.** O pedido só vai para quem não fez nada do que será conferido, e a recusa diz quem pode. Quem fez um commit nos mesmos arquivos também é autor. A revisão de um commit não vale para o que o revisor fez antes dele.
 - **Um `good` só vale para o que o revisor rodou.** Quem diz isso é o processo dele, não o modelo: o commit em que a pasta estava quando o último comando terminou ou, sem git, os arquivos como estavam.
 - **Uma falha segura o fim da execução** até uma nova revisão achar o mesmo trabalho bom.
 - **Se o verificador sai, a execução não trava mais.** Outro agente, que não fez o trabalho, pode rever tudo no lugar dele, e a mensagem diz quem.
@@ -583,9 +600,9 @@ Feita em 24 de dezembro de 2026. É a peça 6 do plano das fases. Referência: [
 
 Conferido:
 
-- `test/review.test.ts`, com 8 testes, `test/ending.test.ts`, com 19, e `test/ran.test.ts`, com 4.
-- Três testes com o Pi de verdade e um modelo falso: o verificador sai, outro agente acha uma falha, o autor conserta e a nova revisão libera o fim, com e sem coordenador; e um aval só em palavras não basta sem coordenador.
-- 27 defeitos postos de propósito nas regras, um de cada vez: os testes notaram todos.
+- `test/review.test.ts`, com 10 testes, `test/ending.test.ts`, com 23, e `test/ran.test.ts`, com 4.
+- Quatro testes com o Pi de verdade e um modelo falso: o verificador sai, outro agente acha uma falha, o autor conserta e a nova revisão libera o fim, com e sem coordenador; um aval só em palavras não basta sem coordenador; e a revisão que ninguém pediu serve de aval quando o verificador sai.
+- 48 defeitos postos de propósito nas regras, um de cada vez: os testes notaram todos.
 
 Consertado no caminho: um segundo parecer sem o número da revisão ia para a que foi pedida por último, e não para a que o agente respondeu por último.
 
@@ -593,6 +610,7 @@ Limites:
 
 - **Não prova que a conferência foi boa.** Prova em que commit o último comando rodou, e não que ele testou o que devia.
 - **Quando os membros dividem a sua pasta,** não dá para saber quem fez o quê, e só um verificador revisa.
+- **Uma tarefa dada a dois agentes juntos** não pode ser conferida por um deles, nem na parte do outro. O remédio é dar uma tarefa a cada um, ou pedir a revisão de um commit.
 
 Escolhas que fiz (dá para mudar):
 
