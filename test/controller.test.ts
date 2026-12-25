@@ -2124,17 +2124,22 @@ describe("SwarmController with real Pi children", () => {
 				const card = (c as unknown as { signedHere(id: string): string }).signedHere("coordinator");
 				c.board.postSync("user", { to: ["worker-1"], text: "it plans the work", introduces: "coordinator", card });
 				raced = true;
-				return { tool: "swarm_wait" };
+				return { tool: "post_message", args: { text: "@coordinator which byte order?" } };
 			}
 			return { tool: "swarm_wait" };
 		};
 		try {
 			await c.start();
 			await until(() => raced, 30_000, "race");
-			await until(() => mine().some((r) => r.member === "worker-1" && r.step === 2), 20_000, "second park");
+			await until(() => mine().some((r) => r.member === "worker-1" && r.step === 3), 20_000, "second park");
 			await until(() => c.snapshot().members.every((m) => m.state !== "working" && m.state !== "tool"), 20_000, "park");
 			await sleep(500);
-			const handed = mine().find((r) => r.member === "worker-1" && r.step === 2)!;
+			// The answer to its own post, made before it read them, names them.
+			const posted = mine().find((r) => r.member === "worker-1" && r.step === 2)!;
+			expect(JSON.stringify(posted.messages.at(-1))).toMatch(
+				/Posted #\d+ to @coordinator\.\\n\\nFor you, and not read yet: #\d+ from @coordinator, #\d+ from @user\. Call read_board now/,
+			);
+			const handed = mine().find((r) => r.member === "worker-1" && r.step === 3)!;
 			const toolText = JSON.stringify(handed.messages.at(-1));
 			expect(toolText).toContain("not parked");
 			expect(toolText).toContain("late note");

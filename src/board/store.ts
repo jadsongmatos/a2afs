@@ -631,6 +631,19 @@ export class LocalBoard implements BoardBackend {
 		return this.entries.filter((e) => e.seq > cursor && (e.wake ?? e.to).includes(member)).map((e) => e.seq);
 	}
 
+	/**
+	 * What to tell an agent that posts while posts for it wait unread: which they are. Agents at work ask for
+	 * what they were sent already, and answer twice. They are named and not handed over with the answer, which
+	 * can be the last thing of a turn: whoever goes to wait then still gets them.
+	 */
+	unreadText(member: MemberId): string | undefined {
+		const unread = this.unreadFor(member);
+		if (!unread.length) return undefined;
+		const from = unread.slice(0, 5).map((seq) => `#${seq} from @${this.entries[seq - 1]!.from}`);
+		const more = unread.length > from.length ? ` and ${unread.length - from.length} more` : "";
+		return `For you, and not read yet: ${from.join(", ")}${more}. Call read_board now: they may answer or change what you just posted.`;
+	}
+
 	async status(): Promise<BoardStatus> {
 		return {
 			posts: this.entries.length,

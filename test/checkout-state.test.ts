@@ -1,10 +1,17 @@
 // The end-of-run check of the user's checkout: what it sees change.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkoutChanges, checkoutState, fewPaths, uncommitted } from "../src/controller/git.ts";
+import {
+	addScratchWorktree,
+	checkoutChanges,
+	checkoutState,
+	cleanupWorktrees,
+	fewPaths,
+	uncommitted,
+} from "../src/controller/git.ts";
 
 const env = {
 	...process.env,
@@ -64,6 +71,48 @@ describe("uncommitted", () => {
 		]);
 		expect(fewPaths(["1", "2", "3", "4", "5"])).toBe("1, 2, 3, 4, 5");
 		expect(fewPaths(["1", "2", "3", "4", "5", "6", "7"])).toBe("1, 2, 3, 4, 5 and 2 more");
+	});
+});
+
+describe("cleanupWorktrees", () => {
+	it("removes a worktree with nothing but caches in it, and keeps one with anything else", async () => {
+		const base = realpathSync(mkdtempSync(join(tmpdir(), "swarm-cleanup-")));
+		const root = join(base, "repo");
+		mkdirSync(join(root, "node_modules"), { recursive: true });
+		git(root, "init", "-q", "-b", "main");
+		for (const f of ["a.py", "node_modules/kept.js"]) writeFileSync(join(root, f), "1\n");
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "init");
+		const tree = async (member: string, leave: (path: string) => void) => {
+			const wt = await addScratchWorktree(root, base, member, "main");
+			leave(wt.path);
+			return wt;
+		};
+		const cache = (path: string) => {
+			mkdirSync(join(path, "__pycache__"));
+			for (const f of ["__pycache__/a.pyc", "b.pyc"]) writeFileSync(join(path, f), "3\n");
+		};
+		const trees = [
+			await tree("clean", () => {}),
+			await tree("ran", cache),
+			await tree("wrote", (path) => {
+				cache(path);
+				writeFileSync(join(path, "report.md"), "found\n");
+			}),
+			await tree("edited", (path) => appendFileSync(join(path, "a.py"), "2\n")),
+			// A file that the project itself keeps in such a folder, edited, is work.
+			await tree("patched", (path) => appendFileSync(join(path, "node_modules/kept.js"), "2\n")),
+			// So is a link of that name, which leads elsewhere.
+			await tree("linked", (path) => symlinkSync(root, join(path, ".venv"))),
+		];
+		const { removed, kept } = await cleanupWorktrees(root, trees);
+		expect(removed.map((t) => t.member)).toEqual(["clean", "ran"]);
+		expect(kept.map((k) => [k.worktree.member, k.reason])).toEqual(
+			["wrote", "edited", "patched", "linked"].map((member) => [member, "uncommitted changes"]),
+		);
+		expect(existsSync(join(base, "worktrees", "ran"))).toBe(false);
+		expect(existsSync(join(base, "worktrees", "wrote", "__pycache__", "a.pyc"))).toBe(true);
+		expect(existsSync(join(root, "a.py"))).toBe(true);
 	});
 });
 

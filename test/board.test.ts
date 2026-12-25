@@ -192,6 +192,24 @@ describe("LocalBoard", () => {
 		expect(board.unreadFor("worker-1")).toEqual([late.seq]);
 	});
 
+	it("names to a poster the posts for it that it has not read", () => {
+		const board = new LocalBoard(tmp(), ROSTER, () => 1000);
+		board.postSync("worker-1", { to: ["verifier"], text: "Here is my copy" });
+		board.postSync("worker-2", { to: ["worker-1"], text: "Not for the verifier" });
+		board.postSync("verifier", { to: ["worker-1"], text: "Where is your copy?" });
+		expect(board.unreadText("verifier")).toBe(
+			"For you, and not read yet: #1 from @worker-1. Call read_board now: they may answer or change what you just posted.",
+		);
+		for (let i = 0; i < 6; i++) board.postSync("coordinator", { to: ["verifier"], text: `Note ${i}` });
+		expect(board.unreadText("verifier")).toMatch(
+			/^For you, and not read yet: #1 .*, #4 .*, #7 from @coordinator and 2 more\. /,
+		);
+		// To name them is not to hand them over: it still gets them when it goes to wait.
+		expect(board.unreadFor("verifier")).toHaveLength(7);
+		board.readSync(0, "verifier");
+		expect(board.unreadText("verifier")).toBeUndefined();
+	});
+
 	it("sends a refusal to whoever made the request it refuses, whatever their role", () => {
 		const board = new LocalBoard(tmp(), ROSTER);
 		const brief = board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Do the thing" });

@@ -1718,10 +1718,14 @@ export class SwarmController implements SwarmSource {
 		return withCard(draft, (id) => this.files.signed(id));
 	}
 
-	/** What the author of a post is to know about it: what it opened, and that it waits in the mailbox of an agent that is not up. */
+	/**
+	 * What the author of a post is to know about it: what it opened, that it waits in the mailbox of an agent
+	 * that is not up, and which posts for its author came before it and are unread.
+	 */
 	noteOn(seq: number): string | undefined {
 		const e = this.board.entries[seq - 1];
-		return [e && this.sharing.note(e), this.outside?.note(seq)].filter(Boolean).join("\n\n") || undefined;
+		const unread = e && e.from !== USER ? this.board.unreadText(e.from) : undefined;
+		return [e && this.sharing.note(e), this.outside?.note(seq), unread].filter(Boolean).join("\n\n") || undefined;
 	}
 
 	private onPost(e: BoardEntry): void {
