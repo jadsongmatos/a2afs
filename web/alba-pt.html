@@ -15,7 +15,8 @@ treinado só em inglês. Aqui o microfone nunca fecha e quem decide a vez são a
 
 Um modelo, três papéis, porque o chat de voz direto do LFM3-Audio só fala inglês:
   fala -> texto   "Perform ASR in Portuguese."
-  texto -> texto  a resposta, com <think></think> já fechado
+  texto -> texto  a resposta; antes dela pode haver um pensamento (<think>), que só vai para a tela: nunca para a voz,
+                  nem para a memória da conversa
   texto -> fala   "Perform TTS in Portuguese using a female voice."
 
 Parâmetros da URL: ?pesos=<url>/  pasta local com os arquivos do modelo (mesma árvore do repositório)
@@ -47,6 +48,9 @@ canvas{width:100%;height:120px;display:block;background:var(--card);border:1px s
 #log div{padding-left:12px;border-left:3px solid var(--alba);overflow-wrap:anywhere}
 #log div.you{border-color:var(--you)}
 #log div.cut{opacity:.75}
+#log .thought{color:var(--mut);font-size:.875rem;border-color:var(--line)}
+#log .thought details{border:0;padding:0}
+#log .thought p{white-space:pre-wrap}
 form{display:flex;gap:8px}
 form input{flex:1;min-width:0}
 details{border-top:1px solid var(--line);padding-top:12px}
@@ -79,6 +83,8 @@ label.in{display:flex;gap:8px;align-items:center;margin:12px 0}
 <summary>Ajustes</summary>
 <label for="voice">Voz</label>
 <select id="voice"><option value="female">Feminina</option><option value="male">Masculina</option></select>
+<label for="think">Pensar antes de responder (aparece só na tela, nunca é falado)</label>
+<select id="think"><option value="0">Não: responde mais rápido</option><option value="200" selected>Um pouco</option><option value="600">Bastante: demora mais</option></select>
 <label class="in"><input id="phones" type="checkbox"> Estou de fones: interromper fica mais fácil</label>
 <label class="in"><input id="aham" type="checkbox"> Dizer "aham" baixinho enquanto eu falo</label>
 <label for="sys">Quem é a assistente (vale a partir da próxima conversa)</label>
@@ -161,7 +167,7 @@ onmessage=async({data:d})=>{
 
 <!-- ============ cérebro: os quatro grafos do LFM3-Audio, na GPU ============ -->
 <script type="text/plain" id="src-brain">
-const S={},ID={bos:124894,end:124900,think:124902,audio:125031,frame:125032,audioStart:125012,textEnd:125014,mixed:125015};
+const S={},ID={bos:124894,end:124900,think:124901,thinkEnd:124902,audio:125031,frame:125032,audioStart:125012,textEnd:125014,mixed:125015};
 const EOS=2016,Q=12,V=2017,CTX=20; // CTX: quadros de contexto com que o codec em blocos dá o mesmo som que inteiro
 let tok,half,job=null,queue=Promise.resolve(),bank128=melBank(128);
 const ch=new MessageChannel(),wait=[];ch.port1.onmessage=()=>wait.shift()();
@@ -197,14 +203,15 @@ async function upTo(ids,o){ // memória exatamente em ids
   const r=await prefill(ids.slice(best?best.ids.length:0),best?best.c:blank(),o);r.c.keep=true;
   snaps.push({ids,c:r.c});while(snaps.length>8)drop(snaps.shift().c);return r.c}
 
-async function write(j,first,c,max,onText){ // texto guloso; onText(texto até aqui) é esperado
-  const ids=[];let r=await prefill(first,c.c,c.o);
+async function write(j,first,c,max,onText,keep){ // texto guloso; onText(texto até aqui) é esperado; keep: devolve também a memória
+  const ids=[];let r=await prefill(first,c.c,c.o),ok=false;
   try{for(;;){await alive(j);
-    const l=r.v;l[ID.mixed]=l[ID.audioStart]=-1e9;let b=0;for(let i=1;i<l.length;i++)if(l[i]>l[b])b=i;
-    if(b===ID.end||b===ID.textEnd||b===ID.think||ids.length>=max)break;
+    const l=r.v;l[ID.mixed]=l[ID.audioStart]=l[ID.think]=-1e9;let b=0;for(let i=1;i<l.length;i++)if(l[i]>l[b])b=i;
+    if(b===ID.end||b===ID.textEnd||b===ID.thinkEnd||ids.length>=max)break;
     ids.push(b);if(onText)await onText(dec(ids));r=await step([b],r.c)}
-  }finally{drop(r.c)}
-  return dec(ids)}
+    ok=true
+  }finally{if(!ok||!keep)drop(r.c)}
+  return keep?{text:dec(ids),c:r.c}:dec(ids)}
 
 async function transcribe(j,pcm){
   let out='';const head=await upTo([ID.bos,...enc('<|im_start|>system\nPerform ASR in Portuguese.<|im_end|>\n<|im_start|>user\n')]);
@@ -258,6 +265,22 @@ async function speak(j,text,voice,onPcm){
   return{ms:performance.now()-t0,s:k.all.length*.08}}
 
 const clean=t=>t.replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu,'').replace(/[*_#`]+/g,'').replace(/\s+/g,' ').trim();
+// a voz tropeça em algarismos: por extenso só para falar, a tela mostra como foi escrito
+const N1='zero um dois três quatro cinco seis sete oito nove dez onze doze treze quatorze quinze dezesseis dezessete dezoito dezenove'.split(' '),
+  N10='  vinte trinta quarenta cinquenta sessenta setenta oitenta noventa'.split(' '),N100=' cento duzentos trezentos quatrocentos quinhentos seiscentos setecentos oitocentos novecentos'.split(' ');
+function words(n){
+  if(n<20)return N1[n];if(n<100)return N10[n/10|0]+(n%10?' e '+N1[n%10]:'');if(n===100)return'cem';
+  if(n<1000)return N100[n/100|0]+(n%100?' e '+words(n%100):'');
+  for(const[v,one,many]of[[1e9,'um bilhão','bilhões'],[1e6,'um milhão','milhões'],[1e3,'mil','mil']])if(n>=v){
+    const q=Math.floor(n/v),m=n%v;return(q===1?one:words(q)+' '+many)+(m?(m<=100||(m<1000&&m%100===0)?' e ':' ')+words(m):'')}}
+const digits=x=>[...x].map(c=>N1[c]).join(' ');
+const number=x=>{const[a,b]=x.replace(/\.(?=\d{3})/g,'').split(','),i=a.length>12||(a.length>1&&a[0]==='0')?digits(a):words(+a);
+  return b?i+' vírgula '+(b[0]==='0'||b.length>3?digits(b):words(+b)):i};
+const spoken=t=>t
+  .replace(/R\$\s?(\d[\d.]*)(?:,(\d\d))?(?!\d)/g,(_,a,c)=>{const d=/\.$/.test(a),v=a.replace(/\./g,'');return number(v)+(+v===1?' real':' reais')+(+c?` e ${words(+c)} centavos`:'')+(d?'.':'')})
+  .replace(/\b(\d{1,2})(?::|h)([0-5]\d)\b/g,(_,h,m)=>words(+h)+(+m?' e '+words(+m):' horas'))
+  .replace(/\d+(?:\.\d{3})*(?:,\d+)?/g,x=>number(x)).replace(/\s?%/g,' por cento').replace(/\s?°\s?C?\b/g,' graus')
+  .replace(/\s×\s/g,' vezes ').replace(/\s=\s/g,' é igual a ').replace(/\s\+\s/g,' mais ');
 function piece(t){ // primeira frase completa de t, ou um trecho até a vírgula se for comprida
   const m=/^[\s\S]*?[.!?…]+["”)]?(?=\s)/.exec(t)||(t.length>120&&/^[\s\S]{60,}?[,;:](?=\s)/.exec(t));return m?m[0].length:0}
 async function reply(j){
@@ -270,12 +293,16 @@ async function reply(j){
   const ids=[ID.bos,...enc(turn('system',j.system))];
   for(const m of j.history)ids.push(...(m.role==='user'?enc(turn('user',m.text)+'<|im_start|>assistant\n'):[...enc(m.text),...enc('<|im_end|>\n')]));
   ids.push(...enc(turn('user',text)+'<|im_start|>assistant\n'));
-  const c=await upTo(ids);let at=0,n=0,cost=0,secs=0;const said=new Set();
+  let c=await upTo(ids),open='<think></think>';
+  if(j.think){ // passado o limite, o pensamento é fechado à força
+    const t=performance.now(),h=await write(j,[ID.think],{c},j.think,null,true);c=h.c;open='</think>';
+    postMessage({t:'thought',id:j.id,text:h.text.trim(),ms:performance.now()-t})}
+  let at=0,n=0,cost=0,secs=0;const said=new Set();
   const voice=async raw=>{const s=clean(raw);if(!/[\p{L}\p{N}]/u.test(s)||said.has(s))return;said.add(s);const i=n++;
     postMessage({t:'line',id:j.id,i,text:s});
-    const r=await speak(j,s,j.voice,pcm=>{if(!j.dead)postMessage({t:'pcm',id:j.id,i,pcm},[pcm.buffer])});
+    const r=await speak(j,spoken(s),j.voice,pcm=>{if(!j.dead)postMessage({t:'pcm',id:j.id,i,pcm},[pcm.buffer])});
     cost+=r.ms;secs+=r.s;postMessage({t:'spoke',id:j.id,i,rtf:cost/1000/Math.max(secs,.08)})};
-  const all=await write(j,enc('<think></think>'),{c},120,async t=>{const k=piece(t.slice(at));if(k){const s=t.slice(at,at+k);at+=k;await voice(s)}});
+  const all=await write(j,enc(open),{c},120,async t=>{const k=piece(t.slice(at));if(k){const s=t.slice(at,at+k);at+=k;await voice(s)}});
   await voice(all.slice(at));postMessage({t:'end',id:j.id})}
 
 onmessage=({data:d})=>{
@@ -368,7 +395,7 @@ function begin(input){                               // escreve e fala a respost
   reply={id:++jobs,lines:[],pcm:[],secs:0,queued:0,played:0,out:false,ended:false,heard:null,t0:now(),typed:!!input.text};
   const hist=log.length>24?log.slice(log.length-12+(log[log.length-12].role==='user'?0:1)):log;
   if(hist!==log)log.splice(0,log.length-hist.length);
-  post(brain,{t:'reply',id:reply.id,...input,history:hist.slice(),system,voice:$('voice').value})}
+  post(brain,{t:'reply',id:reply.id,...input,history:hist.slice(),system,voice:$('voice').value,think:+$('think').value})}
 function cancel(){post(brain,{t:'cancel'});reply=null}
 function release(){                                  // começa a tocar
   const r=reply;if(!r||r.out||r.heard===null)return;
@@ -378,7 +405,7 @@ function release(){                                  // começa a tocar
   const est=(r.lines[0]?.text.length||40)*.065,need=r.ended?0:Math.max(.24,(rtf-.9)*est+.24);
   if(!r.pcm.length||r.secs<need)return;
   r.out=true;r.start=now();r.lag=r.typed?r.start-r.t0:silence;post(out.port,{t:'new'});for(const p of r.pcm)post(out.port,{t:'pcm',pcm:p});r.pcm=[];
-  log.push({role:'user',text:r.heard});show('you',r.heard);r.el=show('alba','');draw_text(r);
+  log.push({role:'user',text:r.heard});show('you',r.heard);if(r.thought&&r.thought.text)showThought(r.thought);r.el=show('alba','');draw_text(r);
   $('perf').textContent=`Resposta ${r.lag.toFixed(2)} s depois de você parar. Gerar 1 s de voz leva ${rtf.toFixed(2)} s.`;newTurn();ducked=false;recent=[];overFrom=burstFrom=null;burst=-9}
 function heardText(r){                               // o que deu tempo de ouvir da resposta
   let left=r.played,o=[];for(const l of r.lines){const len=l.done?l.n:Math.max(l.n,l.text.length*.065*24000);
@@ -429,6 +456,7 @@ function onBrain(d){
   const r=reply;if(!r||d.id!==r.id)return;
   if(d.t==='err'){if(!r.out){reply=null;newTurn()}else r.ended=true}
   if(d.t==='heard')r.heard=d.text;
+  if(d.t==='thought')r.thought=d;
   if(d.t==='line'){r.lines[d.i]={text:d.text,n:0,done:false};draw_text(r)}
   if(d.t==='pcm'){r.lines[d.i].n+=d.pcm.length;r.secs+=d.pcm.length/24000;r.queued+=d.pcm.length;if(r.out)post(out.port,{t:'pcm',pcm:d.pcm});else r.pcm.push(d.pcm)}
   if(d.t==='spoke'){r.lines[d.i].done=true;rtf=d.rtf}
@@ -441,6 +469,8 @@ function onOut(d){lane(d.rms,1);const r=reply;if(!r||!r.out||d.end)return;if(d.q
 const draw_text=r=>{if(r.el)r.el.textContent=r.lines.map(l=>l.text).join(' ')};
 function show(who,text){const e=document.createElement('div');e.className=who==='you'?'you':'';e.textContent=text;$('log').append(e);while($('log').children.length>40)$('log').firstChild.remove();
   e.scrollIntoView({block:'nearest'});return e}
+function showThought(t){const e=show('alba',''),d=document.createElement('details'),h=document.createElement('summary'),p=document.createElement('p');
+  e.className='thought';h.textContent=`Pensou por ${(t.ms/1000).toFixed(1).replace('.',',')} s`;p.textContent=t.text;d.append(h,p);e.append(d)}
 function state(){const s=!live?'Parada':reply&&reply.out?(on?'Falando, e ouvindo você':'Falando'):on?'Ouvindo você':reply?'Pensando':'Pode falar';if($('state').textContent!==s)$('state').textContent=s}
 function fail(m){console.error(m);$('err').textContent=m}
 const L=[new Float32Array(300),new Float32Array(300)];let acc=[0,0],lt=0;
