@@ -31,6 +31,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `agents/<id>/card`   | The member's card                                                                                                  |                                                            |
 | `agents/<id>/signed` | The same card, [signed by the agent](#signed-cards). Empty until it has signed one                                 | That agent's own process only                              |
 | `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                                            |
+| `agents/<id>/ns`     | What the member sees of its teammates' work: [what they opened to it](#what-an-agent-sees-of-anothers-work)        |                                                            |
 | `agents/<id>/post`   | The same, for your last post to that member ([Post files](#post-files))                                            | A post to that member                                      |
 | `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]`, `park [reason]` or `task [seq]` |
 | `new`                | The number of a new [draft](#drafts-and-the-inbox), yours alone: each open makes one                               |                                                            |
@@ -41,7 +42,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `tasks/<n>/…`        | What a brief asked for, how it stands, and what was delivered ([Tasks](#tasks))                                    |                                                            |
 | `suggest`            | What the user said to your last suggestion: `Answer: yes` or `no`, or `Refused: <why>`. Waits for the answer       | A [new agent](#suggesting-an-agent)                        |
 
-Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session has a folder too when it coordinates the run, as `coordinator`, but it posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
+Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session's agent has a folder too: as `coordinator` when it coordinates the run, and in [a run without a coordinator](swarm-md.md#a-run-without-a-coordinator) under its own name, `default` or the agent that you [opened Pi as](swarm-md.md#open-pi-as-another-agent). It posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
 ### Request files
 
@@ -62,6 +63,7 @@ echo 'use only the standard library' | 9p -a "$user" write agents/worker-1/post
 
 - **Closing the file sends the post.** What you write in one open file, in as many writes as it takes, is one post, so `echo`, `cat` and `cp` each send one. What was not closed is not sent: when a connection goes away, the server throws away what it left unfinished.
 - **In `agents/<id>/post`, the path is the address.** The post is to that member first, then to those its `To:` adds. A member's signature on such a post covers both.
+- **`agents/all/post` is for everyone in the run**, and takes your posts only: see [`@all`](#posts). No agent has that name, so `agents` does not list it.
 - **Reading the file says what became of your last post there:** `Seq: <n>`, a blank line and the controller's note, or `Refused: <why>`. Each user name has its own answers. The read waits while your post is on its way: when the setting `minPostGapS` has not passed since your last post, the close waits for your turn, and so does the read. In the open file you wrote to, a read sends the post and gives its answer, which is how `9p rdwr` prints it.
 - **A post that would be refused is refused while you write it**, as soon as its text tells: a member that is not in the run, a text over the board's limit, a run that does not take your posts. The write fails, and none of the post is sent. A refusal known only at the end is the error of the close, which `9p` and a mount don't show; the file's answer has it.
 - **A post has at most 1 MiB**, headers included.
@@ -112,16 +114,16 @@ The read waits until the user has answered, in their Pi session. It gives `Answe
 You attach to the server with a user name and an attach name.
 
 - **A connection proves its user name once, before it attaches.** A member's process opens an auth file (9P's `Tauth`) and reads a challenge from it, NIP-42's `["AUTH","<challenge>"]`. It writes back `["AUTH",<event>]`: an event of kind 22242, signed with its [key](#identity), whose tags are `relay`, the run's address, and `challenge`. The attach then has its member id as its user name.
-- **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
+- **An attach that did not prove its name is `none`, whatever name it gives.** `none` posts nothing, and reads everything but [what is in the files of a member's folder](#artifacts). plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
 - **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
 - **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. With the [setting](swarm-md.md#settings) `userPosts` at `via-coordinator`, a post there is refused, unless you say yes when `/swarm mount` asks.
-- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `signed`, `status`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
+- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `signed`, `status`, `ns`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
 
 ## Identity
 
 Each agent, you and the system have a key of their own, as in [Nostr](https://github.com/nostr-protocol/nips): a secp256k1 key, whose public half names its owner.
 
-- **Where the keys are:** `<Pi's agent folder>/agents/<id>/key`, the secret key, readable by your user alone, and `pubkey`, the public key, both as 64 hex digits. Yours is in `agents/user`, and the system's in `agents/system`. A key is made once, when you start a plan that names its owner, and kept for later runs.
+- **Where the keys are:** `<Pi's agent folder>/agents/<id>/key`, the secret key, readable by your user alone, and `pubkey`, the public key, both as 64 hex digits. Yours is in `agents/user`, and the system's in `agents/system`. A key is made once, when you start a plan that names its owner, and kept for later runs. Your session's own agent gets its key when you open Pi.
 - **Every post is a signed Nostr event ([NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md)).** The event's content is the post's text. Its tags are a `p` tag for each recipient in `To:`, by public key, and an `e` tag for the post in `Ref:`, when that post is signed. Its kind is the post's:
 
   | Post kind | Event kind |
@@ -140,6 +142,35 @@ Each agent, you and the system have a key of their own, as in [Nostr](https://gi
 - **Anyone can check the board.** `board/events` holds each post's event as Nostr has it, so Nostr's tools check them too. The public keys are in the cards and in the run's `ndb`.
 
 The agents run as your user, so the guards keep honest mistakes away from the keys; they are not a sandbox. A member's shell could still reach your key, or your socket.
+
+### Revoking and changing a key
+
+Two commands of yours say whose key is believed. Each asks you first, on Pi's screen, and shows what follows. No agent can give them: the guards refuse a command that names either, and any that names their files.
+
+**`/swarm revoke <agent>`** is for a key that someone else may have. From then on nothing signed with it counts on this computer, whatever date it has, since a thief can write any date:
+
+- **No board takes a post or a letter by it,** no connection proves anything with it, and its agent is not in the [registry](#the-registry).
+- **A run that is going stops that member** within a second, and tells whoever leads it. What the member did and posted until then stays. Its task is `failed`, not called off, so another agent can do the work. In a run without a coordinator, another worker is asked to.
+- **Your own key, the coordinator's, the system's and the monitor's sign for the run itself.** A run that has one of them ends, and says why.
+- **What it had vouched for goes too:** a message by it that waits in a mailbox is not shown, whoever it introduced is not introduced, and a new key that it signed for is not its agent's.
+
+It takes the name of a computer in your [hosts file](computers.md) as well, or a key. `/swarm revoke` alone shows what is revoked. Each is one line of `<Pi's agent folder>/ndb/revoked`, and counts again at once when you take that line out:
+
+```text
+pubkey=298ba543… revoked=2026-12-24T10:15:00Z name=worker-1
+```
+
+**`/swarm new-key <agent>`** gives an agent of this computer a new key, or you, as `user`. An agent that is in a run keeps its key until that run is over. The old key signs that the new one is its agent's too, and is gone then. What it signed is a Nostr event of kind 4877, with the new key in a `p` tag, kept as one line of `ndb/keys`:
+
+```text
+was=298ba543… pubkey=79be667e… changed=2026-12-24T10:20:00Z sig=5c83… name=worker-1
+```
+
+So whoever knew the agent by the old key still knows it: it stays one contact, with its runs, a message that waits in a mailbox is still from it, and on another computer it keeps its name.
+
+- **When a key may be stolen, revoke it before you make a new one.** Whoever has it could sign the same for a key of theirs.
+- **A revoked key vouches for nothing.** Its agent still gets a new key, and keeps its SOUL.md, memory.md and mailbox, but the others don't know that it is the same agent.
+- **Your key is this computer's too,** and no other computer accepts a new one by itself: see [when a key changes](computers.md#when-a-key-changes).
 
 ### Signed cards
 
@@ -172,6 +203,8 @@ When an agent is not sure who a name on the board is, it asks its `whois` tool. 
   ```
 
 whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it.
+
+An agent that got [a new key](#revoking-and-changing-a-key) is one contact all the same, and whois says when its key changed. `contacts/<name>` has that as `changed=`. When you revoked the key, it has `revoked=`, and whois says that nothing signed with it is taken any more.
 
 Agents never check a signature themselves: the board checks each post before anyone reads it, so a name on the board is who it says. The key is what tells two agents of one name apart, from one run to the next.
 
@@ -324,7 +357,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), `Review` for a [review](#reviews), `Copy` and `Share` for [work that it opens](#what-an-agent-sees-of-anothers-work), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -349,13 +382,17 @@ To post, write to `board/post`:
   - `Kind:` `message`, `result`, `reject` or `brief`;
   - `Ref:` the post you answer, or the one you refuse;
   - `Introduces:` an agent that the post [introduces](#introducing-an-agent);
-  - `Whole: yes` and `Due:`, in a brief alone: [what they say](#work-that-agents-ask-of-each-other).
+  - `Whole: yes` and `Due:`, in a brief alone: [what they say](#work-that-agents-ask-of-each-other);
+  - `Review:` in a brief, what to check, and in a result, what was found: [reviews](#reviews);
+  - `Copy:` and `Share:`, to [open work of the author's own](#what-an-agent-sees-of-anothers-work) to those that the post is to.
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
 - **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out, and `Card`, the signed card of an agent it introduces. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
-A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off counts only for the work it tested.
+A member's own tools also send `Tested` and `Ran`: what its last command ran against, so that a sign-off or a [review](#reviews) counts only for the work it tested.
 
 A post is also to those its text names with an @: `@verifier`, or `@user`. A post to `user` wakes no one. It is in your inbox, like every post by others, and a member's also shows in your Pi session.
+
+In a post of yours, `@all`, in `To:` or in the text, is everyone in the run but the monitor, which reads no posts. The run puts their names in its place before it signs. Each of them gets a turn, so an agent has no such thing: it names those it needs.
 
 A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it says what the request lacks and recommends the fix. No role outranks another on what the work needs, so any member, the coordinator included, may refuse a request it would have to guess at. The refusal goes to whoever made the request, whatever their role, besides anyone in `To:`. A refusal needs a `Ref`, and nobody can refuse their own post or a system post. `swarm_finish` waits until the coordinator has answered each refusal of its own requests: with a later post whose `Ref` is the refusal, or a later brief to that member.
 
@@ -385,6 +422,7 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 | `tasks/<n>/events`        | The task's own lines of `tasks/events`, without `<n>`. The file ends when the task does                                                             |
 | `tasks/<n>/in`            | What was asked: the brief's text                                                                                                                    |
 | `tasks/<n>/out`           | What came back: the text of the last result or refusal. Empty until there is one                                                                    |
+| `tasks/<n>/checked`       | Of a [review](#reviews) alone: what it was made on, once it is answered. A commit or, without git, each file with its SHA-256                       |
 | `tasks/<n>/history/<seq>` | The task's posts: the same files as `board/<seq>`                                                                                                   |
 | `tasks/<n>/artifacts/`    | [What was delivered](#artifacts)                                                                                                                    |
 | `tasks/<n>/id`            | The task's id in A2A: `<run>/<n>`                                                                                                                   |
@@ -424,6 +462,59 @@ END
 
 In the event, these are tags: `["had", <key>]` for each agent that had the work, whoever asked for it first included, `["whole", <key>]` with the key of the one who waits for the result, and [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md)'s `["expiration", <seconds>]`.
 
+### What an agent sees of another's work
+
+By default, nothing. An agent's work is its own until it opens it. Who needs to see some of it, use it or [review](#reviews) it asks its author on the board, and the author can open it in two ways, each with a header of a post:
+
+- **`Copy:` sends a copy to the agents that the post is to.** In a git repository it is `commit <sha>`, a commit of the author's own branch with all that it was made on. Without git it is `files <hash>`, the files of the author's folder as they are then, which the run keeps in `copies/<author>/` until it ends. What the author does later is not in it, so it sends another. An agent only sets `copy` to true in `post_message`, which fills in the rest.
+- **`Share:` is a space that several agents use together,** the folder `shared/<name>/`, where each of them can write. The first post with a name offers it to the agents that the post is to. Each of them can use it once it has agreed, with a post that has the same `Share:`, and no one else can. You can offer one too. What the run delivers does not come from there: it is still what is on the team branch or, without git, in each member's own folder.
+
+Without asking, an agent sees the files of your project, what has landed on the team branch, the board, and the work of a member that is gone, since nobody can ask that one. You see everything. When you have the members work in your own checkout, that is a space that all of them share.
+
+`agents/<id>/ns` says what was opened to an agent, as Plan 9's `/proc/<n>/ns` says what a process sees. Its paths start at the run's folder, `.pi/swarms/<run-id>/`:
+
+```text
+agent=worker-2
+	copy=worker-1 commit=4f1c2e9b7a0d5c3e8f6a1b2c3d4e5f60718293a4 post=7
+	space=parser path=shared/parser with=worker-1 post=9
+```
+
+A line `gone=<id>` names a member whose work is open because it is gone.
+
+A tool call that names what is closed is refused, and the refusal says whom to ask: a teammate's worktree, folder or branch, or a commit that is on that branch alone. Your session's agent has the same rule while the run goes. This is a [guardrail, not a sandbox](swarm-md.md#format): it goes by the words of a command, so it does not see what a script opens, or that a search of the whole project goes through the run's folder too.
+
+Copies and spaces stay in their run. An agent of another run or computer gets neither, and the author of the post is told so. In the event, these are the tags `["copy","commit","<sha>"]`, or `["copy","files","<hash>"]`, and `["share","<name>"]`, so the signature covers them.
+
+### Reviews
+
+A review is an agent's check of work that it did not make. When one agent asks another for it, it is a task too, with one header more. In the brief, `Review:` says what to check:
+
+- `all`: the team's work, as it stands when it is checked;
+- `2`: what a task made, by the number of its brief;
+- `4f1c2e9`: a commit, with all that it was made on.
+
+In the result, it says what was found: `good`, or `fault` when something is wrong, and the text says what.
+
+```sh
+9p -a "$user" write board/post <<'END'
+Kind: brief
+To: worker-2
+Review: 2
+
+Does the reader take an empty file?
+END
+```
+
+- **Nobody reviews work that is not open to them.** The author opens it, with [a copy or a space](#what-an-agent-sees-of-anothers-work). When a member asks for a review of its own work that has not landed, or without git, the copy goes along with the request: without `Copy:` it is refused. A review of work that was not opened is refused too, and says whom to ask. Only the plan's verifiers check without asking what lands on the team branch, which is their part of the plan. Without git nothing lands, so each worker sends them a copy when its files are ready, and another after a change.
+- **Who was shown some work can say what it found, though nobody asked it for a review:** a result with `Review: good` or `fault`, and in `Ref:` the number of that work's task, or of a post about it, such as its handoff. It wakes whoever has the task, and counts as a review of it by the same rules. The answer to the post says for which task it counts. When the `Ref:` does not say whose work was checked, the post is refused, with the tasks to choose from: nothing is guessed, since a model may mean its own work.
+- **Nobody signs off their own work.** A review is asked only of an agent that made none of what it is to check, and the refusal names those that can be asked. A review of a commit does not count for what its author made below that commit. Whoever made a commit that touches the same files is an author too. The log that git keeps of each member's checkout says who made what; without git, it is whose folder a file is in. When the members share your own checkout nobody can tell, so only a verifier reviews the work there.
+- **`good` counts for what the reviewer ran something on,** and for nothing that came after. In git that is the commit that its worktree was at when its last command ended, with that commit's files as they are; a command that runs only git is no check. Without git it is the workers' files as they are now, from the copies that they sent, unchanged in the folder `review` of the reviewer's scratch folder, or for a verifier in its own folder, from before that command started until it ended. The reviewer's own process says so, not its model. A `good` for anything else is refused, with what to do first. A `fault` is taken however it was found.
+- **The answer wakes whoever asked,** the coordinator too. It completes the review, and not the task that was checked. A result with no `Review:` does not answer one.
+- **A fault keeps the run from ending** until a later review finds the same work good: one by whoever found the fault, or by another agent once there is something new to check.
+- **When no verifier is running any more, reviews are the sign-off.** They must be of all the work as it is then, one review alone or several together, by agents that made none of it and were shown it. The refusal of a finish says who can do it, and who has to send them a copy first. While a verifier runs, the run needs its sign-off, whoever else has reviewed the work. A verifier can say `good` or `fault` in a sign-off without being asked. [When a run may end](swarm-md.md#when-a-run-may-end) has the rest.
+
+In the event, this is the tag `["review", <what>]`, with the commit after `good` or `fault`.
+
 ### A task's status
 
 ```text
@@ -438,6 +529,7 @@ task=2 agent=worker-1 from=coordinator state=input-required since=2026-12-22T14:
 - `parent`: the task that this one is a part of, and `whole=yes` when it is all of it, handed on.
 - `part` and `handed`: the tasks that were made of this one, one for each brief: a part, or all of it.
 - `due`: by when it is needed, if anyone said so.
+- `review`: what it is to check, when it is a [review](#reviews). Once it is answered, `found` is `good` or `fault` and, in git, `at` is the commit it was made on.
 - `subject`: the brief's first line.
 - `why`: the reason for the state, where the task's posts do not tell it.
 
@@ -450,7 +542,7 @@ The states are A2A's. No one sets them: a task's state follows from the board an
 | `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                                                                                                                                  |
 | `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                                                                                                                                      |
 | `rejected`       | The member's last word is a refusal of the brief                                                                                                                                                                                                                                   |
-| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends)                                                                                                                                                      |
+| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends). Or you [revoked its key](#revoking-and-changing-a-key)                                                                                              |
 | `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up. Or the time that its brief gave is over                                                                                                                                                     |
 
 - **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.
@@ -483,7 +575,7 @@ These waits are a Hoare monitor's too. What changes a state hands the new one to
 `tasks/<n>/artifacts` has what the task's members delivered:
 
 - **In a git repository,** each of their commits on the team branch is an artifact. It is read from git's objects, so it stays the same while the member's checkout moves on.
-- **Without git,** each member's folder is one, with its files as they are now.
+- **Without git,** each member's folder is one, with its files as they are now. Everyone can read their names and sizes, but only that member and you can read what is in them: a teammate [asks for a copy](#what-an-agent-sees-of-anothers-work).
 
 | File                         | Read                                                                                                                                                                            |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -518,7 +610,7 @@ A file is read a piece at a time, whatever its size.
 - **`status`** has the state (`TASK_STATE_INPUT_REQUIRED` for `input-required`), since when, and the last result or refusal as its message.
 - **`history`** has the task's posts as messages. The task's members have the role `ROLE_AGENT`, and everyone else `ROLE_USER`. A corrected brief names the task it corrects in `referenceTaskIds`.
 - **`artifacts`** has each artifact, with a part for each file and, in git, one for the patch. A part does not hold the content: its `url` is the file's path in the run's tree, such as `tasks/2/artifacts/1/files/reader.py`. It names no host, so a server that hands the task on puts its own address before it.
-- **`metadata`** has the members (`agents`), `why`, what is left out (`left`), and `parent` and `due` when the task has them.
+- **`metadata`** has the members (`agents`), `why`, what is left out (`left`), and `parent`, `due`, `review`, `found` and `at` when the task has them.
 
 ## The registry
 
@@ -526,7 +618,7 @@ Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By 
 
 - **`agents`** is the root. It only lists the next two files: `database=`, then `file=presence` and `file=local`.
 - **`presence`** holds the cards of running members, with their run's address.
-  - Each entry also has `run=` for its run and `pid=` for the process that serves it.
+  - Each entry also has `run=` for its run and `pid=` for the process that serves it. Your session's agent has `session=yes` in a run without a coordinator.
   - A run adds its members when it starts, and takes them out when it ends.
   - An entry whose process is gone is skipped, and removed the next time presence changes.
   - Changes go through a lock, `presence.lock`.
@@ -534,6 +626,7 @@ Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By 
 - **`local`** holds cards you write by hand, in the format above. A member whose id has a card here gets that card in its runs, with the run's interface listed first. It can also say [what a network has](#what-a-network-has).
 - **`hosts`** says which other computers you accept. Only you write it, and it is not there until you do: see [Agents on another computer](computers.md).
 - **`names`** has the name that each agent of another computer has here, one line per key. swarmfs writes it.
+- **`revoked`** has the keys that you revoked, and **`keys`** what the old keys of agents signed of their new ones: see [revoking and changing a key](#revoking-and-changing-a-key). An agent whose key is revoked is not in the registry.
 
 Presence comes before local, so a lookup by name finds an agent where it answers, if it is up. Member ids are unique within a run, not on the host: when two runs both have a `worker-1`, a lookup finds both. An agent of another computer never has the name of one of this host's own: with the same name there, it is `worker-1-<sys>` here.
 

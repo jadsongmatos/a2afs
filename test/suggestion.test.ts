@@ -57,6 +57,10 @@ describe("a member of a plan", () => {
 			expect(() => buildPlan({ id: "x", goal: "g", members: [{ ...docs, id }] }, MODEL)).toThrow("uses itself");
 		}
 		for (const id of ["", "!!", "—"]) expect(() => planMember({ ...docs, id }, team)).toThrow("letters or digits");
+		// Pi may be open as an agent (`pi --agent docs`): that one has its own part in the run.
+		expect(() => planMember({ ...docs, id: "Docs" }, team, { session: "docs" })).toThrow(
+			"@docs is the agent of the user's own session: give the member another id",
+		);
 		expect(() => planMember({ ...docs, brief: " \n" }, team)).toThrow("@docs needs a brief");
 	});
 

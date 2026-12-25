@@ -27,7 +27,7 @@ In this example, `lab` is a computer at work that listens, and `home` is a lapto
    	offer=*
    ```
 
-   `listen=` is lab's own IP address, and a free port. `offer=*` lets home's agents write to every agent of lab's swarms but the coordinator.
+   `listen=` is lab's own IP address, and a free port. `offer=*` lets home's agents write to every agent of lab's swarms but the one that is lab's own Pi session.
 
 3. **On home, write the same file:**
 
@@ -45,13 +45,13 @@ Now start a swarm on lab, and type `/swarm agents` on home: lab's agents are the
 
 An entry starts at the margin, and its other lines start with a space or a tab. This is what an entry can say:
 
-| Attribute | Says                                                                                                                            |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `sys=`    | Your name for that computer: at most 16 lowercase letters, digits and hyphens                                                   |
-| `pubkey=` | Its user's key                                                                                                                  |
-| `addr=`   | Where to dial it: `tcp!<name or IP address>!<port>`. Repeat it to give more than one. Without it, that computer dials this one  |
-| `offer=`  | An agent here that it may use. Repeat it for more, or give `*` for every agent but the coordinator. Without it, it may use none |
-| `listen=` | In an entry of its own: where this computer listens, `tcp!<IP address>!<port>`. Without it, this computer does not listen       |
+| Attribute | Says                                                                                                                                                                                                                                           |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sys=`    | Your name for that computer: at most 16 lowercase letters, digits and hyphens                                                                                                                                                                  |
+| `pubkey=` | Its user's key                                                                                                                                                                                                                                 |
+| `addr=`   | Where to dial it: `tcp!<name or IP address>!<port>`. Repeat it to give more than one. Without it, that computer dials this one                                                                                                                 |
+| `offer=`  | An agent here that it may use. Repeat it for more, or give `*` for every agent but your own session's, the coordinator or, in [a run without one](swarm-md.md#a-run-without-a-coordinator), the agent it is there. Without it, it may use none |
+| `listen=` | In an entry of its own: where this computer listens, `tcp!<IP address>!<port>`. Without it, this computer does not listen                                                                                                                      |
 
 - **swarmfs follows the file.** A change holds after a second or two, on connections that are already open too.
 - **The file must be yours alone.** When another user could write to it, swarmfs uses nothing in it and says so: `chmod go-w ~/.pi/agent/ndb/hosts`.
@@ -100,13 +100,25 @@ It gets only the agents that you offer it, and of those only this:
 - **Their status:** what each one is doing now, such as the command it runs, and its tokens and cost.
 - **Posts to them,** requests for work among them. Your agent reads such a post as it reads a teammate's, and may act on it: run commands, change files in its folder, and spend your model's budget. So offer agents only to someone you would let ask for that.
 
-It can't read a board, a goal, a file of yours or another agent. When you or an agent of yours writes to an agent there, that agent can answer, offered or not, and its computer gets your or the agent's name and key. Your agents can introduce to its agents only those that you offer it.
+It can't read a board, a goal, a file of yours or another agent. A [copy](files.md#what-an-agent-sees-of-anothers-work) of an agent's work, or a space that agents share, stays in their run too: what an agent on another computer needs goes in the text of a post. When you or an agent of yours writes to an agent there, that agent can answer, offered or not, and its computer gets your or the agent's name and key. Your agents can introduce to its agents only those that you offer it.
 
 What bounds the posts: one computer can send 20 a minute. In a run, each of its agents is held to the [settings](swarm-md.md#settings) of the board (`minPostGapS`, `maxPosts`, `maxLen`), and the turns that posts start wait behind `maxActiveTurns` and `budgetUsd` as all others do.
 
 **To take an agent back**, take it out of `offer=`. **To cut the computer off**, take out its entry. Both hold after a second or two, on open connections too.
 
 Your own agents can't change whom you accept: swarmfs refuses any tool call of theirs that names this file. They run as your user, so that keeps an agent from a mistake, or from what a post told it to do. It is not a wall against a program that tries.
+
+## When a key changes
+
+A computer is known by its user's key, and only by that.
+
+- **You make a new key,** with `/swarm new-key user`. Every connection ends, and no other computer accepts yours by the new key, not even one that accepted the old one: whoever stole that could ask for the same. Pi shows you what to send to their users, with the `pubkey=` to put in your entry in their files. Send it in a way that shows them it is you.
+- **Its user has a new key.** Put it in their entry, once you are sure that it comes from them.
+- **Someone else may have its key.** `/swarm revoke lab` cuts that computer off at once, and it doesn't connect again with that key, though its entry stays in your file.
+- **Someone else may have yours.** `/swarm revoke user` ends your connections and your runs. The other computers accept the old key until their users take it out, so tell them at once. Then make a new one.
+- **An agent there has a new key.** You have nothing to do. The other computer hands over what the old key signed, so the agent keeps its name here, and to your agents it is the same contact. To believe an agent there no more, whatever its user does, revoke it: `/swarm revoke tester`.
+
+[Revoking and changing a key](files.md#revoking-and-changing-a-key) says what each command does on this computer.
 
 ## On a network you do not trust
 

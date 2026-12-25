@@ -6,7 +6,17 @@ export type MemberId = string;
 /** The user's name on the board: they post and are posted to, like a member, but no post wakes them. */
 export const USER = "user";
 
-export type MemberRole = "coordinator" | "worker" | "verifier" | "monitor";
+/** What the user calls everyone in a run at once, as in `@all`. No agent has this name. */
+export const ALL = "all";
+
+/** The agent of the folder that Pi is open in, which the user's session is unless Pi was opened as another (default-agent.ts). */
+export const DEFAULT_AGENT = "default";
+
+/**
+ * `coordinator` and `session` are the agent of the user's own Pi session: it leads the run or, in a run
+ * without a coordinator, takes part in it as any other agent does.
+ */
+export type MemberRole = "coordinator" | "session" | "worker" | "verifier" | "monitor";
 
 /**
  * Member lifecycle: working during inference or tools, waiting once settled and
@@ -122,6 +132,12 @@ export interface BoardEntry {
 	whole?: true;
 	/** Of a brief: by when it is needed, in ms. */
 	due?: number;
+	/** Of a brief that asks for a review: what to check. Of a result that answers one: what was found (board/review.ts). */
+	review?: string;
+	/** The copy of its author's work that it sends to those it is to: "commit <sha>" or, without git, "files <hash>" (ns.ts). */
+	copy?: string;
+	/** The space that it founds with those it is to, or agrees to use (ns.ts). */
+	share?: string;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**
@@ -211,9 +227,12 @@ export interface SwarmPlan {
 	/**
 	 * No agent coordinates the run, and the plan has no coordinator among its members. Its briefs are
 	 * the user's, who starts it; the members share the work out among themselves; and it ends by itself
-	 * once that is done and checked. The user's session is no part of it, and reads its board.
+	 * once that is done and checked. The agent of the user's session is among its members then, with the
+	 * role `session`. The run neither needs it nor waits for it.
 	 */
 	noCoordinator?: boolean;
+	/** Whose session the run is started from, when Pi was opened as another agent than DEFAULT_AGENT. */
+	session?: MemberId;
 }
 
 export interface SwarmSnapshot {

@@ -54,6 +54,19 @@ describe("the agents a text names first", () => {
 });
 
 describe("a text typed to agents without a run", () => {
+	it("goes to no one once the user has revoked their own key, and says so", async () => {
+		const h = host("tester");
+		await run(h, ["ana"]);
+		h.registry.revoked.add(publicKeyOf("user", h.env)!, { name: "user" }, Date.parse("2026-12-23T10:15:00Z"));
+		expect(await send(h, "@ana @tester stop", ["ana", "tester"])).toEqual({
+			failed: ["ana", "tester"],
+			notes: [
+				"@ana, @tester did not get it: you revoked your own key on 23 December 2026, so nobody takes it as yours. /swarm new-key user makes a new one",
+			],
+		});
+		expect(waiting("tester", h.env)).toEqual([]);
+	});
+
 	it("is on the board of each one that is up, once per board, and in the mailbox of each that is not", async () => {
 		const h = host("tester");
 		const a = await run(h, ["ana", "bruno"]);
@@ -72,6 +85,16 @@ describe("a text typed to agents without a run", () => {
 		expect(waiting("tester", h.env)).toMatchObject([
 			{ message: { from: "user", text, folder: "/home/me/proj", nostr: { pubkey: publicKeyOf("user", h.env) } } },
 		]);
+	});
+
+	it("says once for all of them that it waits in the mailboxes of those that are not up", async () => {
+		const h = host("ana", "bruno", "carla");
+		const { notes, failed } = await send(h, "@all o prazo é sexta", ["ana", "bruno", "carla"]);
+		expect([notes, failed]).toEqual([
+			["@ana, @bruno, @carla are not up now: this waits in their mailboxes until they next join a run."],
+			[],
+		]);
+		for (const id of ["ana", "bruno", "carla"]) expect(waiting(id, h.env)).toHaveLength(1);
 	});
 
 	it("does not go around a board that takes no posts of the user's", async () => {

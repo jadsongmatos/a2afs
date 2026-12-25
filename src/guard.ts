@@ -35,8 +35,12 @@ export interface GuardContext {
 	home?: string;
 	/** The top of the user's checkout or project folder, whose files have their place in the workspace too. */
 	project?: string;
-	/** Why a path is another agent's alone (home.ts othersFiles); no command may name one. */
+	/** Why a path is another agent's alone (home.ts othersFiles, ns.ts closedWork); no command may name one. */
 	others?: (abs: string) => string | undefined;
+	/** Why a git command, its subcommand first, shows work that a teammate has not opened (ns.ts closedCommits). */
+	commits?: (words: readonly string[]) => string | undefined;
+	/** The folders of the spaces that it shares with teammates, where it may also write (ns.ts). */
+	spaces?: readonly string[];
 }
 
 /**
@@ -335,17 +339,41 @@ function othersIn(
 	return undefined;
 }
 
+const said = (words: Word[]): string[] => words.filter((w) => !w.dynamic).map((w) => w.text);
+
+/** The subcommand of a git command and what follows it; undefined when no word of the command is git. */
+function gitWords(words: Word[]): string[] | undefined {
+	let k = words.findIndex((w) => /^(.*\/)?git$/.test(w.text)) + 1;
+	if (!k) return undefined;
+	while (words[k]?.text.startsWith("-"))
+		k += /^(-C|-c|--git-dir|--work-tree|--namespace)$/.test(words[k]!.text) ? 2 : 1;
+	return said(words.slice(k));
+}
+
+/** The user's commands about keys (keys/session.ts), as a command that starts a Pi of its own could give them. */
+const KEY_COMMANDS = /\/swarm[\s\\'"]+(?:revoke|new-key)\b/;
+
+/** Why a command names what only the user does, whichever agent runs it, or undefined. */
+const usersCommand = (command: string): string | undefined =>
+	KEY_COMMANDS.test(command)
+		? "Refused: /swarm revoke and /swarm new-key are the user's: only they say whose key is believed, in their own session, and no agent's command names them."
+		: undefined;
+
 /**
  * For a session that is not a member's, such as the coordinator's: why a bash command names
- * another agent's private files (home.ts othersFiles), or undefined. Like bashRefusal, it reads the
- * command's words: a script or program it runs is not checked.
+ * another agent's private files (home.ts othersFiles) or work that it has not opened (ns.ts), or a
+ * command that is the user's, or undefined.
+ * Like bashRefusal, it reads the command's words: a script or program it runs is not checked.
  */
 export function othersRefusal(
 	command: string,
 	cwd: string,
 	others: (abs: string) => string | undefined,
 	env: NodeJS.ProcessEnv = process.env,
+	commits?: GuardContext["commits"],
 ): string | undefined {
+	const usersOnly = usersCommand(command);
+	if (usersOnly) return usersOnly;
 	const home = env.HOME ?? homedir();
 	const vars = { HOME: home, TMPDIR: env.TMPDIR, TMP: env.TMP, TEMP: env.TEMP, PWD: cwd };
 	const pathOf = (w: Word): string | undefined => {
@@ -359,10 +387,13 @@ export function othersRefusal(
 	for (const s of parseBash(command, vars)) {
 		const why = othersIn([...s.words, ...s.writes], pathOf, others);
 		if (why) return why;
+		const git = commits && gitWords(s.words);
+		const closed = git && commits(git);
+		if (closed) return `Refused: ${closed}`;
 		const name = s.words[0]?.text.replace(/^.*\//, "");
 		const k = s.words.findIndex((a) => a.text === "-c" || /^-\w*c$/.test(a.text));
 		const script = name && SHELLS.has(name) && k > 0 ? s.words[k + 1]?.text : undefined;
-		const inner = script === undefined ? undefined : othersRefusal(script, cwd, others, env);
+		const inner = script === undefined ? undefined : othersRefusal(script, cwd, others, env, commits);
 		if (inner) return inner;
 	}
 	return undefined;
@@ -391,14 +422,15 @@ const operands = (words: Word[]) => {
  * nothing.
  */
 export function bashRefusal(command: string, ctx: GuardContext): string | undefined {
+	const usersOnly = usersCommand(command);
+	if (usersOnly) return usersOnly;
 	const env = ctx.env ?? process.env;
 	const home = env.HOME ?? homedir();
-	const roots = [ctx.cwd, ...(ctx.scratch ? [ctx.scratch] : []), ...(ctx.home ? [ctx.home] : [])].map(
+	const spaces = ctx.spaces ?? [];
+	const roots = [ctx.cwd, ...(ctx.scratch ? [ctx.scratch] : []), ...(ctx.home ? [ctx.home] : []), ...spaces].map(
 		(r) => landsAt(r) ?? r,
 	);
-	const where = ctx.scratch
-		? `your workspace (${ctx.cwd}) or your scratch folder ($TMPDIR, ${ctx.scratch})`
-		: `your workspace (${ctx.cwd})`;
+	const where = `your workspace (${ctx.cwd})${ctx.scratch ? ` or your scratch folder ($TMPDIR, ${ctx.scratch})` : ""}${spaces.length ? ` or a space you share (${spaces.join(", ")})` : ""}`;
 	const isBranch =
 		ctx.isBranch ??
 		((name: string) => {
@@ -672,6 +704,8 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 		// In a repository nested in the workspace (a submodule, a test's own repository), git works on
 		// that repository, not the run's: its branches and config are not the ones these rules keep.
 		if (dir !== undefined && nested(dir)) return undefined;
+		const closed = ctx.commits?.(said(all.slice(k)));
+		if (closed) return `Refused: ${closed}`;
 		const ops = operands(args).map((w) => w.text);
 		const has = (...flags: string[]) =>
 			args.some((a) => flags.includes(a.text) || flags.some((f) => f.endsWith("=") && a.text.startsWith(f)));

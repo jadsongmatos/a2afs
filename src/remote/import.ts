@@ -91,6 +91,7 @@ export class Import {
 		this.board.keys = {
 			pubkeyOf: (id) => (id === USER ? user.pubkey : this.keys.get(id)),
 			signer: (id) => (id === USER ? user : id === "system" ? o.system : undefined),
+			refused: registry.revoked.why,
 		};
 		this.board.subscribe((e) => void this.pass(e));
 		const mayPost = (who: string) => {
@@ -136,7 +137,8 @@ export class Import {
 				return {
 					challenge: authMessage(challenge),
 					answer: (text) => {
-						const bad = checkAuthAnswer(text, { pubkey: user.pubkey, relay: this.addr, challenge });
+						const refused = registry.revoked.why;
+						const bad = checkAuthAnswer(text, { pubkey: user.pubkey, relay: this.addr, challenge, refused });
 						if (bad) throw new Error(`@${uname} is not authenticated: ${bad}`);
 					},
 				};

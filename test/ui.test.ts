@@ -107,6 +107,9 @@ describe("screen text", () => {
 		const shared = toggleWorkspaces(plan);
 		expect(startChoices(shared)[0]).not.toContain("worktrees");
 		expect(startChoices(shared)[2]).toBe("Use a git worktree per editing worker");
+		const card = (p: SwarmPlan) => plain(planLines(plainKit, p, policy, { expanded: true, started: false }, 148));
+		expect(card(shared)).toContain("your checkout, shared by all workers, who commit on its branch");
+		expect(card(plan)).toContain("git worktree per member, your checkout untouched");
 		expect(toggleWorkspaces(shared).members).toEqual(plan.members);
 	});
 
@@ -124,7 +127,9 @@ describe("screen text", () => {
 		const change = (p: SwarmPlan, words: string) => planChanges(p).find(([w]) => w === words)![1];
 		const alone = change(plan, without);
 		expect(alone.noCoordinator).toBe(true);
-		expect(alone.members.map((m) => m.id)).toEqual(plan.members.slice(1).map((m) => m.id));
+		// This session's agent takes part, under its own name.
+		expect(alone.members.map((m) => m.id)).toEqual(["default", ...plan.members.slice(1).map((m) => m.id)]);
+		expect(alone.members[0]!.role).toBe("session");
 		expect(startChoices(alone)[0]).toContain("spawns 3 Pi members");
 		expect(startChoices(alone)[3]).toBe(back);
 		const text = plain(planLines(plainKit, alone, policy, { expanded: true, started: false }, 148));

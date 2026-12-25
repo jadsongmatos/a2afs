@@ -94,7 +94,9 @@ export function planLines(
 		plan.noGit
 			? label("workspace") + t.fg("warning", NO_GIT_NOTICE) + t.fg("muted", ` · board ${plan.boardPath}`)
 			: label("workspace") +
-					(shared ? "your checkout, shared by all workers" : "git worktree per member, your checkout untouched") +
+					(shared
+						? t.fg("warning", "your checkout, shared by all workers, who commit on its branch")
+						: "git worktree per member, your checkout untouched") +
 					t.fg("muted", ` · board ${plan.boardPath}`),
 	);
 	if (plan.snapshot) lines.push(" ".repeat(11) + t.fg("warning", SNAPSHOT_NOTICE));
@@ -137,9 +139,10 @@ export function planLines(
 
 /**
  * The plan dialog's choices; the first, Start, is the user's go-ahead. `newAgents` are the plan's
- * agents that do not exist on this host yet: Start makes them (home.ts), so it names them.
+ * agents that do not exist on this host yet: Start makes them (home.ts), so it names them. `here`:
+ * this session's agent can do the work instead.
  */
-export function startChoices(plan: SwarmPlan, newAgents: readonly string[] = []): string[] {
+export function startChoices(plan: SwarmPlan, newAgents: readonly string[] = [], here = false): string[] {
 	const spawned = plan.members.filter((m) => m.role === "worker" || m.role === "verifier").length;
 	const worktrees = plan.members.filter((m) => m.workspace.kind === "worktree").length;
 	const agents = newAgents.length
@@ -149,11 +152,13 @@ export function startChoices(plan: SwarmPlan, newAgents: readonly string[] = [])
 		`Start  · spawns ${spawned} Pi members (pi --mode rpc) on ${fullModelId(plan.model)}${worktrees ? `, creates ${worktrees} worktrees` : ""}${agents}`,
 		EDIT_BRIEF,
 		...planChanges(plan).map(([words]) => words),
+		...(here ? [DO_HERE] : []),
 		"Cancel",
 	];
 }
 
 export const EDIT_BRIEF = "Edit a brief";
+export const DO_HERE = "Do it in this session, without a swarm";
 
 /** What the dialog can change about a plan in one step: each choice's words, and the plan it leads to. */
 export function planChanges(plan: SwarmPlan): [words: string, plan: SwarmPlan][] {

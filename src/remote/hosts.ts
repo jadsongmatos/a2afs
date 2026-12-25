@@ -20,7 +20,9 @@ import { appendFileSync, mkdirSync, readFileSync, type Stats, statSync } from "n
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { isAgentId } from "../a2a.ts";
+import { onDay, RevokedKeys } from "../keys/revoked.ts";
 import { attrValue, attrValues, type Entry, formatEntry, parseNdb } from "../ndb.ts";
+import { AUTHORS } from "../plan.ts";
 
 /** The file, in Pi's agent folder. */
 export const hostsPath = (agentDir: string): string => join(agentDir, "ndb", "hosts");
@@ -112,9 +114,12 @@ export function parseHosts(text: string, self?: string): Hosts {
 	return out;
 }
 
-/** Whether `host` may use this host's agent `id`. The coordinator is the user's own session: * does not mean it. */
-export const offers = (host: Pick<Host, "offer">, id: string): boolean =>
-	host.offer.includes(id) || (host.offer.includes("*") && id !== "coordinator");
+/**
+ * Whether `host` may use this host's agent `a`. The agent of the user's own Pi session, whether it
+ * coordinates its run or not, is not what `*` means: only its name offers it.
+ */
+export const offers = (host: Pick<Host, "offer">, a: { id: string; session?: boolean }): boolean =>
+	host.offer.includes(a.id) || (host.offer.includes("*") && !a.session && !AUTHORS.has(a.id));
 
 /** The text of the hosts file at `path`, if there is one, or why the file is not used at all. */
 function textOf(path: string): { text?: string; bad?: string } {
@@ -133,14 +138,35 @@ function textOf(path: string): { text?: string; bad?: string } {
 	return { text };
 }
 
+/** The keys that the user has revoked, in the file next to the hosts file at `path`. */
+const revokedBeside = (path: string): RevokedKeys => RevokedKeys.at(join(dirname(path), "revoked"));
+
 /**
  * The hosts file at `path` now, or undefined when there is none. A file that another user could
- * write is not used at all: whoever writes it says whom this computer trusts.
+ * write is not used at all: whoever writes it says whom this computer trusts. Nor is an entry whose
+ * key the user has revoked, and nothing in it once that is this computer's own.
  */
 export function readHosts(path: string, self?: string): Hosts | undefined {
 	const { text, bad } = textOf(path);
 	if (bad) return { hosts: [], problems: [bad], entries: [] };
-	return text === undefined ? undefined : parseHosts(text, self);
+	if (text === undefined) return undefined;
+	const all = parseHosts(text, self);
+	const revoked = revokedBeside(path);
+	const own = self ? revoked.of(self) : undefined;
+	const none =
+		revoked.unread ??
+		(own &&
+			`this computer's own key was revoked${onDay(own.at)}, so it connects with no other: /swarm new-key user makes a new one`);
+	if (none) return { hosts: [], problems: [...all.problems, none], entries: all.entries };
+	const hosts = all.hosts.filter((h) => {
+		const r = revoked.of(h.pubkey);
+		if (r)
+			all.problems.push(
+				`sys=${h.sys} is not accepted: its key was revoked${onDay(r.at)}. Put the new key of its user in its entry, or take the entry out`,
+			);
+		return !r;
+	});
+	return { ...all, hosts };
 }
 
 /** What is wrong with `sys` as the name of one more computer beside `hosts`, if anything. */
@@ -165,6 +191,8 @@ export function acceptHost(
 ): string {
 	const { text = "", bad } = textOf(path);
 	if (bad) throw new Error(`${path}: ${bad}`);
+	const why = revokedBeside(path).why(pubkey);
+	if (why) throw new Error(why);
 	const { hosts } = parseHosts(text, self);
 	const had = hosts.find((h) => h.pubkey === pubkey);
 	if (had) return had.sys;

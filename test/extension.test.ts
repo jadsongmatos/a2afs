@@ -18,12 +18,14 @@ import {
 	type SlashCommand,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TSchema } from "typebox";
+import { Check } from "typebox/value";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { memberCard } from "../src/card.ts";
 import type { ComputerAsk } from "../src/controller/introductions.ts";
 import { Suggestions } from "../src/controller/suggestions.ts";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
-import { makeHome } from "../src/home.ts";
+import { homeOf, makeHome } from "../src/home.ts";
 import { makeKey, postTemplate, publicKeyOf, signerOf } from "../src/identity.ts";
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
 import { MAILBOX_MAX, waiting } from "../src/mail/maildir.ts";
@@ -70,6 +72,7 @@ type Lines = { render(width: number): string[] };
 interface Tool {
 	name: string;
 	defaultActive?: boolean;
+	parameters: TSchema;
 	execute: (
 		id: string,
 		params: unknown,
@@ -97,6 +100,8 @@ function fakeFactory(
 		suggestions?: Suggestions;
 		/** What the coordinator posted, as the board got it. */
 		drafts?: Parameters<LiveSwarm["post"]>[0][];
+		/** The work that the coordinator's teammates have not opened to it. */
+		closed?: ReturnType<NonNullable<LiveSwarm["closed"]>>;
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -172,7 +177,8 @@ function fakeFactory(
 				log.push(`post ${d.text}${"card" in d ? ` with ${d.card}` : ""}`);
 				return e;
 			},
-			withCard: async (d) => ({ ...d, card: `the card of ${d.introduces}` }),
+			closed: () => seen.closed ?? { work: () => undefined, commits: () => undefined },
+			withCard: async (d) => (d.introduces ? { ...d, card: `the card of ${d.introduces}` } : d),
 			// Like the board: posts after `after` (all of them by default), at most `limit`.
 			read: (after = 0, limit?: number) => {
 				const entries = posts.filter((e) => e.seq > after).slice(0, limit);
@@ -180,20 +186,21 @@ function fakeFactory(
 			},
 			postAsUser: (t, to) => {
 				log.push(`the user posts${to ? ` to ${to.join(", ")}` : ""}`);
-				return swarm.post({ text: t, ...(to ? { to } : {}) });
+				const team = opts.plan.members.filter((m) => m.role !== "monitor").map((m) => m.id);
+				return swarm.post({ text: t, ...(to ? { to: to.includes("all") ? team : to } : {}) });
 			},
 			deliver: async (id) => `Delivered to @${id}`,
 			nudge: (id) => `Nudged @${id}`,
 			compact: async (id) => `Compacted @${id}`,
 			replace: async (id) => `Replaced @${id}`,
 			recent: () => [],
-			setCoordinatorBusy: (b, failed) => {
+			setSessionBusy: (b, failed) => {
 				log.push(`busy ${b}${failed ? ` (${failed})` : ""}`);
 			},
-			recordCoordinatorUsage: (u) => {
+			recordSessionUsage: (u) => {
 				log.push(`usage ${u.costUsd}`);
 			},
-			...(seen.wake !== undefined ? { coordinatorWake: () => seen.wake! } : {}),
+			...(seen.wake !== undefined ? { sessionWake: () => seen.wake! } : {}),
 			userSocket: join(mkdtempSync(join(tmpdir(), "swarm-run-")), "user"),
 			mounted: undefined,
 			// Lists the folder beside the socket, as mountRun does for the guards.
@@ -234,7 +241,8 @@ function renderTool(t: Tool, args: unknown, r: ToolResult | undefined, isPartial
 }
 
 // A recording stand-in for Pi's ExtensionAPI and context: enough to drive commands and tools.
-function fakePi(policy?: Partial<SwarmPolicy>) {
+// `flags`: what Pi was started with, such as { agent: "worker-1" } for `pi --agent worker-1`.
+function fakePi(policy?: Partial<SwarmPolicy>, flags: Record<string, string> = {}) {
 	const log: string[] = [];
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const shortcuts = new Map<string, unknown>();
@@ -273,9 +281,12 @@ function fakePi(policy?: Partial<SwarmPolicy>) {
 			tools.set(t.name, t);
 			if (t.defaultActive !== false) activeTools.push(t.name);
 		},
+		registerFlag: () => {},
+		getFlag: (name: string) => flags[name],
 		getActiveTools: () => [...activeTools],
 		setActiveTools: (names: string[]) => {
-			activeTools = names;
+			// `pi --tools read,write` has no other tool, whatever an extension asks for.
+			activeTools = names.filter((n) => !flags.tools || flags.tools.split(",").includes(n));
 		},
 		registerMessageRenderer: (type: string, fn: Renderer) => {
 			renderers.add(type);
@@ -356,7 +367,7 @@ function fakePi(policy?: Partial<SwarmPolicy>) {
 	};
 	const ext = createSwarmExtension(fakeFactory(log, seen));
 	ext(pi as never);
-	handlers.get("session_start")?.({}, ctx);
+	handlers.get("session_start")?.({ reason: "startup" }, ctx);
 	const plan = fixturePlan("Build gguf-peek");
 	const planArgs = (goal = "Build gguf-peek") => ({
 		id: "gguf-peek",
@@ -410,7 +421,29 @@ function fakePi(policy?: Partial<SwarmPolicy>) {
 	};
 }
 
+/** `pi --agent <id>`, with an agent of this computer that is there for this test alone. */
+const openedAs = (id: string) => {
+	const home = makeHome(id, { PI_CODING_AGENT_DIR: agentFolder });
+	onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+	return fakePi(undefined, { agent: id });
+};
+
+/** The start dialog's answers: the choices that begin with these words, in turn. */
+const choose = (f: ReturnType<typeof fakePi>, ...words: string[]) =>
+	f.answer((choices) => choices.find((c) => c.startsWith(words[0]!) && words.shift()));
+
 describe("extension wiring", () => {
+	it("a plan of the model's puts no member in the user's own checkout: that is for the user to choose", () => {
+		const { parameters } = fakePi().tools.get("swarm_plan")!;
+		const plan = (workspace?: string) => ({
+			id: "x",
+			goal: "Build it",
+			members: [{ id: "worker-1", role: "worker", brief: "Write a.py", ...(workspace && { workspace }) }],
+		});
+		for (const ws of [undefined, "worktree", "readonly"]) expect(Check(parameters, plan(ws)), ws).toBe(true);
+		expect(Check(parameters, plan("shared"))).toBe(false);
+	});
+
 	it("registers /swarm, its shortcuts, renderers and inactive coordinator tools", () => {
 		const f = fakePi();
 		expect([...f.commands.keys()]).toEqual(["swarm"]);
@@ -423,6 +456,7 @@ describe("extension wiring", () => {
 				"swarm-agents",
 				"swarm-hosts",
 				"swarm-runs",
+				"swarm-keys",
 				"swarm-mail",
 				"swarm-typed",
 			]),
@@ -436,7 +470,8 @@ describe("extension wiring", () => {
 			"swarm_plan",
 			"whois",
 		]);
-		expect(f.active()).toEqual(["read", "bash"]);
+		// The session's agent can plan a swarm from the start (always.ts). The rest is for a run.
+		expect(f.active()).toEqual(["read", "bash", "swarm_plan"]);
 	});
 
 	// Pi's own editor and autocomplete, with the command as the extension registers it.
@@ -609,7 +644,7 @@ describe("extension wiring", () => {
 		expect(started).toContain("This run has a time budget: about 12 minutes remain.");
 		expect(started).not.toMatch(/swarm_finish once @verifier has signed off/);
 		// Its wakes carry the clock.
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[{ seq: 9, ts: 0, from: "verifier", to: ["coordinator"], kind: "message", text: "@coordinator signed off" }],
 			{ triggerTurn: false },
 		);
@@ -628,7 +663,7 @@ describe("extension wiring", () => {
 		const f = fakePi();
 		const r = await f.swarmPlan();
 		expect(r.content[0]?.text).toContain("Call swarm_finish when @verifier has signed off.");
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[{ seq: 9, ts: 0, from: "verifier", to: ["coordinator"], kind: "message", text: "@coordinator signed off" }],
 			{ triggerTurn: false },
 		);
@@ -642,7 +677,7 @@ describe("extension wiring", () => {
 		f.seen.wake =
 			"Call swarm_finish when @verifier has signed off. If a post above is @verifier's sign-off, call swarm_finish now.";
 		await f.swarmPlan();
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[
 				{
 					seq: 9,
@@ -661,7 +696,7 @@ describe("extension wiring", () => {
 		expect(content.endsWith(`\n\n${f.seen.wake}`)).toBe(true);
 		// A project that switches the section off gets the posts alone.
 		f.seen.wake = "";
-		f.seen.opts!.onCoordinatorMention!(
+		f.seen.opts!.onSessionPosts!(
 			[{ seq: 10, ts: 0, from: "worker-1", to: ["coordinator"], kind: "message", text: "@coordinator question" }],
 			{ triggerTurn: true },
 		);
@@ -706,12 +741,12 @@ describe("extension wiring", () => {
 			kind: "message",
 			text: "signed off",
 		};
-		f.seen.opts!.onCoordinatorMention!([post], { triggerTurn: true, resumed });
+		f.seen.opts!.onSessionPosts!([post], { triggerTurn: true, resumed });
 		expect(f.messages.at(-1)?.content).toMatch(
 			/^Your last turn stopped early .*\n\nBoard posts for you \(@coordinator\), that turn's again and any since:\n\n[\s\S]*signed off/,
 		);
 		// A failed turn the user started may have had no posts.
-		f.seen.opts!.onCoordinatorMention!([], { triggerTurn: true, resumed });
+		f.seen.opts!.onSessionPosts!([], { triggerTurn: true, resumed });
 		expect(f.messages.at(-1)?.content).toBe(resumed);
 	});
 
@@ -749,7 +784,7 @@ describe("extension wiring", () => {
 		f.session.push(msg(u(200, 1600, 0, 40, 0.2)));
 		f.session.push({ type: "compaction", usage: u(3000, 0, 0, 300, 0.3) });
 		f.session.push({ type: "message", message: { role: "user" } });
-		const usage = f.seen.opts!.coordinatorUsage!();
+		const usage = f.seen.opts!.sessionUsage!();
 		expect(usage).toMatchObject({ input: 3300, cacheRead: 2400, cacheWrite: 50, output: 360 });
 		expect(usage.costUsd).toBeCloseTo(0.6, 9);
 		// Compaction is charged to the running swarm as it happens.
@@ -822,6 +857,8 @@ describe("extension wiring", () => {
 		await f.commands.get("swarm")?.handler("plan plan.json", f.ctx);
 		expect(cards).toEqual([1, 2]);
 		expect(f.updates).toEqual([]);
+		// No agent waits with the work, so there is none to do it here instead.
+		expect(f.selects.flat().filter((c) => c.startsWith("Do it in this session"))).toEqual([]);
 	});
 
 	it("a second plan opens pending and expanded; the first card stays started", async () => {
@@ -954,6 +991,37 @@ describe("loads in real Pi", () => {
 		child.kill("SIGTERM");
 		expect(names).toContain("swarm");
 	}, 40_000);
+});
+
+describe("the work of the session's teammates", () => {
+	it("is closed to its agent as to any other, while the swarm runs", async () => {
+		const f = fakePi();
+		const read = (toolName: string, input: Record<string, unknown>) =>
+			(f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as { reason?: string } | undefined)?.reason;
+		const theirs = "/run/worktrees/worker-1/a.py";
+		expect(read("read", { path: theirs })).toBeUndefined();
+		await f.swarmPlan();
+		f.seen.closed = {
+			work: (abs) => (abs.startsWith("/run/worktrees/worker-1") ? `${abs} is @worker-1's work` : undefined),
+			commits: (words) => (words.includes("swarm/run/worker-1") ? "that is @worker-1's work alone" : undefined),
+		};
+		f.handlers.get("agent_start")?.({}, f.ctx);
+		expect(read("read", { path: theirs })).toBe(`Refused: ${theirs} is @worker-1's work`);
+		expect(read("grep", { pattern: "x", path: "/run/worktrees/worker-1" })).toContain("is @worker-1's work");
+		expect(read("bash", { command: `cat ${theirs}` })).toBe(`Refused: ${theirs} is @worker-1's work`);
+		expect(read("bash", { command: "git show swarm/run/worker-1" })).toBe("Refused: that is @worker-1's work alone");
+		for (const command of ["git log --oneline -3", "cat README.md"]) expect(read("bash", { command })).toBeUndefined();
+		// Once the run is over, nobody can be asked for a copy any more.
+		await f.tool("swarm_finish", { summary: "merged" });
+		expect(read("read", { path: theirs })).toBeUndefined();
+	});
+
+	it("is said where to find once it was sent, and shared by the agent's own post", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		await f.tool("post_message", { text: "@worker-1 let us work there", share: "docs" });
+		expect(f.seen.drafts?.at(-1)).toEqual({ text: "@worker-1 let us work there", share: "docs" });
+	});
 });
 
 describe("a coordinator waiting for members", () => {
@@ -1163,7 +1231,7 @@ describe("the turn-end abort and the user's queued input", () => {
 		expect(f.userMessages).toHaveLength(before);
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.userMessages.slice(before)).toEqual(["@worker-1 also add a README\n\nand a LICENSE"]);
-		expect(f.notes.at(-1)).toBe("swarmfs ended the coordinator's turn; your queued message is sent now.");
+		expect(f.notes.at(-1)).toBe("swarmfs ended that turn; your queued message is sent now.");
 		// Only once.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.userMessages).toHaveLength(before + 1);
@@ -1333,7 +1401,7 @@ describe("finishing and planning", () => {
 	});
 
 	it("the turn that plans a swarm writes no file: the members start from the last commit, without it", async () => {
-		const f = fakePi();
+		const f = fakePi({ always: false });
 		const call = (toolName: string) =>
 			f.handlers.get("tool_call")!({ toolName, input: { path: "answer.txt" } }, f.ctx) as unknown as
 				| { block: boolean; reason: string }
@@ -1388,41 +1456,45 @@ describe("finishing and planning", () => {
 });
 
 describe("a run without a coordinator", () => {
-	/** The start dialog's answers: the choices that begin with these words, in turn. */
-	const choose = (f: ReturnType<typeof fakePi>, ...words: string[]) =>
-		f.answer((choices) => choices.find((c) => c.startsWith(words[0]!) && words.shift()));
-	const mark = () => ({ costUsd: 0.25, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
-
-	it("is a choice when it starts, and leaves this session's agent a reader of its board", async () => {
+	it("is a choice when it starts, and this session's agent takes part in it under its own name", async () => {
 		const f = fakePi();
 		choose(f, "Run it without a coordinator", "Start");
 		f.handlers.get("agent_start")?.({}, f.ctx);
 		const r = await f.swarmPlan();
 		expect(f.selects.at(-1)).toContain("Coordinate it from this session");
-		const { plan, policy, coordinatorUsage } = f.seen.opts! as Parameters<SwarmFactory>[0] & {
-			coordinatorUsage?: unknown;
+		const { plan, policy, sessionUsage } = f.seen.opts! as Parameters<SwarmFactory>[0] & {
+			sessionUsage?: unknown;
 		};
 		expect(plan.noCoordinator).toBe(true);
-		expect(plan.members.map((m) => m.role)).toEqual(["worker", "worker", "verifier", "monitor"]);
+		expect(plan.members.map((m) => m.role)).toEqual(["session", "worker", "worker", "verifier", "monitor"]);
+		expect(plan.members[0]!.id).toBe("default");
 		expect(policy.coordinator).toBe(false);
+		// It is no new agent for Start to make: Pi is open as it already.
+		expect(f.selects.at(-1)![0]).toContain("spawns 3 Pi members");
+		expect(f.selects.at(-1)![0]).not.toContain("@default");
 		expect(r.content[0]!.text).toMatch(
 			/^Started swarm gguf-peek \(gguf-peek-run\) without a coordinator\. Its briefs are the user's/,
 		);
+		expect(r.content[0]!.text).toContain("You are @default on their board");
 		expect(r.content[0]!.text).toContain("The user writes to an agent by its name, such as @worker-1.");
-		expect(r.content[0]!.text).not.toMatch(/swarm_finish|post_message|You are the coordinator/);
-		// It reads the board, and has no other tool of a coordinator's.
-		expect(f.active().filter((t) => !["read", "bash", "swarm_plan"].includes(t))).toEqual(["read_board"]);
-		// Its turns, their cost and what it runs are its own, as in any session.
+		expect(r.content[0]!.text).not.toMatch(/swarm_finish|You are the coordinator/);
+		// It has what any agent has on the board, and no other tool of a coordinator's.
+		const tools = f.active().filter((t) => !["read", "bash", "swarm_plan"].includes(t));
+		expect(tools.sort()).toEqual(["post_message", "read_board", "suggest_agent", "whois"]);
+		// The run hears of its turns, and tells which are its own (controller.ts sessionAtWork). What the turn
+		// runs is this session's, as in any other.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		f.handlers.get("agent_start")?.({}, f.ctx);
-		f.handlers.get("message_end")?.({ message: { role: "assistant", usage: mark() } }, f.ctx);
+		const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0.25 } };
+		f.handlers.get("message_end")?.({ message: { role: "assistant", usage } }, f.ctx);
 		expect(f.handlers.get("tool_call")?.({ toolName: "bash", input: { command: "sleep 5" } }, f.ctx)).toBeUndefined();
-		expect(coordinatorUsage).toBeUndefined();
-		expect(f.log).toEqual(["start gguf-peek"]);
-		// The board has nothing new: it is told to stop looking, and that the user is told by the run.
+		expect(sessionUsage).toBeUndefined();
+		const started = ["busy true", "usage 0", "start gguf-peek"];
+		expect(f.log).toEqual([...started, "usage 0", "busy false", "busy true", "usage 0.25"]);
+		// The board has nothing new: it is told to stop looking, since what is for it wakes it.
 		const poll = async () => (await f.tool("read_board", {})).content[0]!.text;
 		expect(await poll()).toContain(
-			"Do not poll the board to wait: the user sees what is written to them, and how the run ends. End your turn now.",
+			"Do not poll the board to wait: what is written to you there starts a new turn here, once this one ends. End your turn now.",
 		);
 		await poll();
 		expect(await poll()).toMatch(/That is 3 waits in this turn with nothing new\. Your turn ends here\.$/);
@@ -1463,8 +1535,51 @@ describe("a run without a coordinator", () => {
 		f.answer((choices) => choices[0]);
 		await f.swarmPlan();
 		expect(f.seen.opts!.plan.noCoordinator).toBe(true);
-		expect(f.active()).toContain("read_board");
-		for (const t of ["post_message", "swarm_finish", "whois", "suggest_agent"]) expect(f.active()).not.toContain(t);
+		for (const t of ["post_message", "read_board", "whois"]) expect(f.active()).toContain(t);
+		expect(f.active()).not.toContain("swarm_finish");
+	});
+
+	it("brings this session's agent what is written to it, and posts and suggests in its name", async () => {
+		const f = fakePi();
+		f.seen.wake = "Do your part, then end your turn.";
+		choose(f, "Run it without a coordinator", "Start");
+		await f.swarmPlan();
+		const post = {
+			seq: 5,
+			ts: 0,
+			from: "worker-1",
+			to: ["default"],
+			kind: "message",
+			text: "@default tabs?",
+		} as BoardEntry;
+		f.seen.opts!.onSessionPosts!([post], { triggerTurn: true });
+		const sent = f.messages.at(-1)!.content;
+		expect(sent).toMatch(/^Board posts for you \(@default\):\n\n.*@worker-1.*tabs\?/s);
+		expect(sent).toMatch(/\n\nDo your part, then end your turn\.$/);
+		await f.tool("post_message", { text: "@worker-1 tabs" });
+		expect(f.log.at(-1)).toBe("post @worker-1 tabs");
+		f.answer((choices) => choices[0]);
+		const by: unknown[] = [];
+		f.seen.suggestions!.suggest = (id) => {
+			by.push(id);
+			return "asked" as never;
+		};
+		await f.tool("suggest_agent", { id: "docs", role: "worker", brief: "Write the README", why: "nobody does" });
+		expect(by).toEqual(["default"]);
+	});
+
+	it("takes part as the agent that Pi was opened as, whose name no member may have", async () => {
+		const f = openedAs("eva");
+		await f.commands.get("swarm")!.handler("Build it", f.ctx);
+		expect(f.userMessages.at(-1)).toContain("You are @eva yourself, in this session, so no member may have that id.");
+		const args = f.planArgs();
+		await expect(
+			f.tool("swarm_plan", { ...args, members: args.members.map((m, i) => (i ? m : { ...m, id: "Eva" })) }),
+		).rejects.toThrow("@eva is the agent of the user's own session: give the member another id");
+		choose(f, "Run it without a coordinator", "Start");
+		await f.swarmPlan();
+		const { plan } = f.seen.opts!;
+		expect([plan.session, plan.members[0]!.id, plan.members[0]!.role]).toEqual(["eva", "eva", "session"]);
 	});
 
 	it("starts again from its plan.json as it was, and that starts no turn of this session's", async () => {
@@ -1608,9 +1723,10 @@ describe("a new agent for a run that is going", () => {
 			new Promise((r) => {
 				post = r;
 			});
-		const board = swarm("board");
-		suggestions.suggest("worker-1", DOCS);
 		const quiet = () => new Promise((r) => setTimeout(r, 20));
+		const board = swarm("board");
+		await quiet();
+		suggestions.suggest("worker-1", DOCS);
 		await quiet();
 		closeBoard({ type: "post" });
 		await quiet();
@@ -1766,9 +1882,11 @@ describe("/swarm runs", () => {
 			})) as never;
 		const title = () => screen!.render(80)[0]!;
 		const waits = () => until(() => title().includes("a question waits for you: esc"));
+		const opens = () => new Promise((r) => setTimeout(r, 0));
 
 		// The model's plan comes while the user reads: Enter opens a run here, and starts nothing there.
 		let reading = swarm("runs");
+		await opens();
 		expect(title()).toMatch(/^ Swarm runs · none up · none finished +read only $/);
 		const planned = f.swarmPlan();
 		await waits();
@@ -1780,6 +1898,7 @@ describe("/swarm runs", () => {
 
 		// An agent's suggestion, and triage, which this setting opens on a stall.
 		reading = swarm("runs");
+		await opens();
 		f.answer((choices) => choices.find((c) => c.startsWith("Decide later")));
 		f.seen.suggestions!.suggest("worker-1", {
 			id: "docs",
@@ -1795,6 +1914,7 @@ describe("/swarm runs", () => {
 		await until(() => f.titles.length === 2 && f.notes.some((n) => n.startsWith("No stall right now")));
 
 		reading = swarm("runs");
+		await opens();
 		await (f.handlers.get("session_shutdown")!({}, f.ctx) as unknown as Promise<void>);
 		await reading;
 	});
@@ -1803,6 +1923,198 @@ describe("/swarm runs", () => {
 		const f = fakePi();
 		await f.commands.get("swarm")!.handler("runs of a marathon as a table", f.ctx);
 		expect(f.userMessages.at(-1)).toContain("runs of a marathon as a table");
+	});
+});
+
+describe("work that the user asks for without /swarm", () => {
+	const WRITES = ["write", "edit"];
+	const call = (f: ReturnType<typeof fakePi>, toolName: string, path: string, cwd = f.ctx.cwd) =>
+		(
+			f.handlers.get("tool_call")!({ toolName, input: { path } }, { ...f.ctx, cwd }) as unknown as
+				| { block: boolean; reason: string }
+				| undefined
+		)?.reason;
+	/** What the session's agent is told of swarms when a turn starts. */
+	const told = async (f: ReturnType<typeof fakePi>, ctx: object = {}): Promise<string | undefined> => {
+		const systemPromptOptions = { sections: {} as Record<string, string> };
+		await f.handlers.get("before_agent_start")!({ systemPromptOptions }, { ...f.ctx, ...ctx });
+		return systemPromptOptions.sections.swarm;
+	};
+	const settle = (f: ReturnType<typeof fakePi>) => f.handlers.get("agent_settled")!({}, f.ctx);
+
+	it("is planned as a swarm's: the session's agent has the tool, and is told so while none runs", async () => {
+		const f = fakePi();
+		expect(f.active()).toContain("swarm_plan");
+		const text = await told(f);
+		expect(text).toContain("They do not have\nto ask for one.");
+		expect(text).toContain("Then your reply must be one swarm_plan\ntool call");
+		expect(text).toContain('Example arguments: {"id":');
+		expect(text).not.toMatch(/no coordinator|You are @|not a git repository|chose to have/);
+		await f.swarmPlan();
+		// The run's own prompt is what says how it goes on.
+		expect(await told(f)).toBeUndefined();
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		expect(await told(f)).toBe(text);
+
+		const alone = fakePi({ coordinator: false });
+		expect(await told(alone)).toContain("The run will have no coordinator");
+		const eva = openedAs("eva");
+		// A turn starts with a text, which waits until the session is that agent's.
+		await eva.handlers.get("input")!({ text: "Build it", source: "interactive" }, eva.ctx);
+		expect(await told(eva)).toContain("You are @eva yourself, in this session");
+		const cwd = mkdtempSync(join(tmpdir(), "swarm-no-git-"));
+		expect(await told(alone, { cwd })).toContain("This folder is not a git repository");
+	});
+
+	it("is the session's own where the user wants it so, in `pi -p`, where nobody can start a swarm, and with no tool to plan one", async () => {
+		const f = fakePi({ always: false });
+		expect(f.active()).not.toContain("swarm_plan");
+		for (const [x, ctx] of [
+			[f, {}],
+			[fakePi(), { hasUI: false }],
+			[fakePi({}, { tools: "read,write" }), {}],
+		] as const) {
+			expect(await told(x, ctx)).toBeUndefined();
+			const write = { toolName: "write", input: { path: "src/a.py" } };
+			expect(x.handlers.get("tool_call")!(write, { ...x.ctx, ...ctx })).toBeUndefined();
+		}
+	});
+
+	it("is not done here: the project's files are the members' to write, and those that are for agents are not", async () => {
+		const f = fakePi();
+		const sub = join(f.ctx.cwd, "docs", "deep");
+		mkdirSync(sub, { recursive: true });
+		for (const tool of WRITES) {
+			expect(call(f, tool, "src/a.py")).toMatch(
+				/^Refused: a swarm does the work on this project's files, .* Call swarm_plan now\./,
+			);
+			expect(call(f, tool, join(f.ctx.cwd, "a.py"))).toBeDefined();
+			// Pi may be open in a folder of the project.
+			expect(call(f, tool, "../../a.py", sub)).toBeDefined();
+			for (const own of ["AGENTS.md", "docs/AGENTS.md", "SWARM.md", ".pi/swarm.json"])
+				expect(call(f, tool, own), own).toBeUndefined();
+			expect(call(f, tool, ".pi/swarm.json", sub)).toBeUndefined();
+			expect(call(f, tool, join(tmpdir(), "notes.txt"))).toBeUndefined();
+		}
+		expect(call(f, "read", "src/a.py")).toBeUndefined();
+		await f.swarmPlan();
+		expect(call(f, "write", "src/a.py")).toBeUndefined();
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		expect(call(f, "write", "src/a.py")).toBeDefined();
+	});
+
+	it("gets one reminder when the session's agent tried to do it and planned nothing, and then the user is told", () => {
+		const f = fakePi();
+		// A turn that needed no swarm.
+		settle(f);
+		expect(f.userMessages).toEqual([]);
+		call(f, "write", "a.py");
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+		expect(f.userMessages[0]).toMatch(/call the swarm_plan tool now/);
+		expect(call(f, "write", "a.py")).toMatch(/^Refused: a swarm does the work/);
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+		expect(f.notes.at(-1)).toBe(
+			"The model did not propose a plan (no swarm_plan call), so no swarm was started. Ask for it again, or try a stronger model.",
+		);
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+	});
+
+	it("waits for the user when the session's agent asks them something first", async () => {
+		const f = fakePi();
+		const replies = (text: string, stopReason = "stop") => {
+			const message = { role: "assistant", stopReason, content: [{ type: "text", text }] };
+			f.handlers.get("message_end")!({ message }, f.ctx);
+		};
+		call(f, "write", "a.py");
+		replies("Which one do you want: tabs, or **spaces?**");
+		settle(f);
+		expect(f.userMessages).toEqual([]);
+		// Not in the turn of /swarm <goal>, which is for the plan alone, nor when there is no question at the end.
+		call(f, "write", "a.py");
+		replies("Tabs? No: I will use spaces.");
+		settle(f);
+		expect(f.userMessages).toHaveLength(1);
+		await f.swarmPlan();
+		settle(f);
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		// Nor is it one when the model's API failed in the middle.
+		call(f, "write", "a.py");
+		replies("Do you want tabs?", "error");
+		settle(f);
+		expect(f.userMessages).toHaveLength(2);
+		await f.commands.get("swarm")!.handler("Build it", f.ctx);
+		replies("Shall I plan it?");
+		settle(f);
+		expect(f.userMessages).toHaveLength(4);
+		expect(f.userMessages[3]).toMatch(/call the swarm_plan tool now/);
+	});
+
+	it("goes to the run that no agent coordinates, while there is one", async () => {
+		for (const always of [true, false]) {
+			const f = fakePi({ always, coordinator: false });
+			const { content } = await f.swarmPlan();
+			const more = "ask one of them for it: a post of kind brief makes it a task of the run.";
+			expect(content[0]!.text.includes(more)).toBe(always);
+		}
+	});
+
+	it("is done here once the user chooses so in the plan's dialog, until the next plan", async () => {
+		const f = fakePi();
+		choose(f, "Do it in this session", "Cancel", "Do it in this session", "Do it in this session");
+		call(f, "write", "a.py");
+		const r = await f.swarmPlan();
+		expect(f.selects[0]!.slice(-2)).toEqual(["Do it in this session, without a swarm", "Cancel"]);
+		expect(r.content[0]!.text).toBe(
+			"The user wants this work done in this session, without a swarm. Do it yourself now, in this folder.",
+		);
+		// Its turn goes on, with the work.
+		expect(r).not.toHaveProperty("terminate");
+		expect(renderTool(f.tools.get("swarm_plan")!, f.planArgs(), r, false).at(-1)).toBe(
+			"Done in this session, without a swarm",
+		);
+		expect(f.log).not.toContain("start gguf-peek");
+		expect(f.notes.some((n) => n.includes("cancelled"))).toBe(false);
+		for (const tool of WRITES) expect(call(f, tool, "a.py")).toBeUndefined();
+		settle(f);
+		expect(f.userMessages).toEqual([]);
+		// What the user asks of that work next is no new one.
+		expect(call(f, "edit", "a.py")).toBeUndefined();
+		expect(await told(f)).toContain("The user chose to have the last work done here, without a swarm.");
+
+		await f.swarmPlan();
+		expect(f.notes.at(-1)).toBe("Swarm gguf-peek cancelled");
+		expect(call(f, "write", "a.py")).toBeDefined();
+		expect(await told(f)).not.toContain("The user chose to have");
+		await f.swarmPlan();
+		expect(call(f, "write", "a.py")).toBeUndefined();
+		// Another session in the folder starts anew.
+		f.handlers.get("session_start")!({ reason: "new" }, f.ctx);
+		expect(call(f, "write", "a.py")).toBeDefined();
+		await f.swarmPlan();
+		expect(call(f, "write", "a.py")).toBeUndefined();
+		// With /swarm they ask for a swarm again.
+		await f.commands.get("swarm")!.handler("Build it", f.ctx);
+		expect(call(f, "write", "a.py")).toMatch(/^Refused: this turn only plans the swarm/);
+		expect(await told(f)).not.toContain("The user chose to have");
+	});
+
+	it("says how to get a swarm where one is needed: /swarm, only when it is not always used", async () => {
+		for (const [policy, how] of [
+			[undefined, "Say what you want done, and your session plans one"],
+			[{ always: false }, "Start one with /swarm <goal>"],
+		] as const) {
+			const f = fakePi(policy);
+			for (const args of ["status", "mount", "add-agent eva worker Draw the charts"])
+				await f.commands.get("swarm")!.handler(args, f.ctx);
+			expect(f.notes.slice(-3)).toEqual([
+				`No swarm is running. ${how}, or load a fixture with /swarm demo running.`,
+				`No swarm is running, so there are no files to mount. ${how}.`,
+				`No swarm is running, so there is none to add an agent to. ${how}.`,
+			]);
+		}
 	});
 });
 
@@ -1874,7 +2186,7 @@ describe("/swarm hosts", () => {
 	});
 
 	it("is not for `pi -p`, and no tool of the session's changes the file, with a swarm or without", async () => {
-		const f = fakePi();
+		const f = fakePi({ always: false });
 		const file = join(agentFolder, "ndb", "hosts");
 		mkdirSync(dirname(file), { recursive: true });
 		const call = (toolName: string, input: object) =>
@@ -1901,6 +2213,63 @@ describe("/swarm hosts", () => {
 		} finally {
 			rmSync(file);
 		}
+	});
+});
+
+describe("/swarm revoke and /swarm new-key", () => {
+	it("are the user's, who answers first, and no tool of the session's does the same", async () => {
+		const f = fakePi();
+		const swarm = (args: string) => f.commands.get("swarm")!.handler(args, f.ctx);
+		const [revoked, keys] = ["revoked", "keys"].map((n) => join(agentFolder, "ndb", n)) as [string, string];
+		const ada = join(agentFolder, "agents", "ada");
+		const call = (toolName: string, input: object) =>
+			f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as { reason?: string } | undefined;
+		makeHome("ada");
+		const first = makeKey("ada");
+		try {
+			// The first answer changes nothing.
+			await swarm("revoke ada");
+			await swarm("new-key @ada");
+			expect(f.titles.map((t) => t.split("\n")[0])).toEqual(["Revoke the key of @ada?", "Give @ada a new key?"]);
+			expect(f.selects.map((s) => s[0])).toEqual(["No, leave it as it is", "No, leave it as it is"]);
+			expect([publicKeyOf("ada"), existsSync(revoked), existsSync(keys)]).toEqual([first, false, false]);
+
+			f.answer((choices) => choices.find((c) => c.startsWith("Yes")));
+			await swarm("new-key ada");
+			const second = publicKeyOf("ada")!;
+			expect(second).not.toBe(first);
+			expect(readFileSync(keys, "utf8")).toMatch(new RegExp(`^was=${first} pubkey=${second} `));
+			await swarm("revoke ada");
+			expect(readFileSync(revoked, "utf8")).toMatch(new RegExp(`^pubkey=${second} revoked=\\S+ name=ada\n$`));
+			await swarm("revoke");
+			expect(f.drawEntry("swarm-keys").join("\n")).toContain("- The key of @ada on ");
+
+			// The session's own agent can neither write the files nor give the commands, with a swarm or without.
+			const refused = () => {
+				for (const [tool, input] of [
+					["bash", { command: `sed -i 1d ${revoked}` }],
+					["bash", { command: "pi -p '/swarm revoke user'" }],
+					["bash", { command: "tmux send-keys -t pi '/swarm new-key ada' Enter" }],
+					["write", { path: keys, content: "" }],
+				] as const)
+					expect(call(tool, input)?.reason, JSON.stringify(input)).toMatch(/^Refused: /);
+				expect(call("bash", { command: "grep -rn 'swarm revoke' docs" })).toBeUndefined();
+			};
+			refused();
+			await f.swarmPlan();
+			refused();
+		} finally {
+			for (const at of [ada, revoked, keys]) rmSync(at, { recursive: true, force: true });
+		}
+	});
+
+	it("take one word: a goal that starts with one of them is a goal", async () => {
+		const f = fakePi();
+		for (const goal of ["revoke old tokens in the API", "new-key rotation for the server"]) {
+			await f.commands.get("swarm")!.handler(goal, f.ctx);
+			expect(f.userMessages.at(-1)).toContain(goal);
+		}
+		expect(f.titles).toEqual([]);
 	});
 });
 
@@ -1948,11 +2317,98 @@ describe("what the user types, and the user's mail", () => {
 		expect(f.log).toEqual([]);
 	});
 
+	it("goes to everyone in the run with @all, which says who they are", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		f.log.length = 0;
+		expect(await type(f, "@all use only the standard library")).toBe("handled");
+		expect(f.log).toEqual(["the user posts to all", "post @all use only the standard library"]);
+		expect(f.drawEntry("swarm-typed")).toEqual([
+			"you → @all",
+			"@all use only the standard library",
+			"#1 on this run's board, for @coordinator, @worker-1, @worker-2, @verifier.",
+		]);
+	});
+
+	it("waits, as /swarm does, while Pi asks whether to make the agent that it is opened as", async () => {
+		const f = fakePi(undefined, { agent: "nova" });
+		onTestFinished(() => rmSync(homeOf("nova", host), { recursive: true, force: true }));
+		const { session_start } = Object.fromEntries(f.handlers);
+		let say = (_: string | undefined) => {};
+		f.answer(
+			() =>
+				new Promise((r) => {
+					say = r;
+				}),
+		);
+		// Pi takes the answer over RPC only once session_start is over, and what is typed may come before it.
+		await session_start!({ reason: "startup" }, { ...f.ctx, mode: "rpc" });
+		const done: string[] = [];
+		const typed = type(f, "@nova are you there?").then((r) => done.push(`typed ${r}`));
+		const goal = f.commands
+			.get("swarm")!
+			.handler("Build it", f.ctx)
+			.then(() => done.push("planned"));
+		await new Promise((r) => setTimeout(r, 30));
+		expect([done, f.userMessages]).toEqual([[], []]);
+		say("Yes, make @nova");
+		await Promise.all([typed, goal]);
+		expect(done.sort()).toEqual(["planned", "typed undefined"]);
+		expect(f.userMessages[0]).toContain("You are @nova yourself, in this session");
+	});
+
+	it("stays here when it names this session's own agent alone, and with others goes to them too", async () => {
+		const f = openedAs("eva");
+		expect(await type(f, "@eva how is it going?")).toBeUndefined();
+		choose(f, "Run it without a coordinator", "Start");
+		await f.swarmPlan();
+		f.log.length = 0;
+		expect(await type(f, "@eva how is it going?")).toBeUndefined();
+		expect(f.log).toEqual([]);
+		// In a run, both have it from the board.
+		expect(await type(f, "@eva @worker-1 tabs, please")).toBe("handled");
+		expect(f.log).toEqual(["the user posts to eva, worker-1", "post @eva @worker-1 tabs, please"]);
+
+		// There it is @coordinator, when it coordinates.
+		const lead = openedAs("eva");
+		await lead.swarmPlan();
+		lead.log.length = 0;
+		expect(await type(lead, "@eva @worker-1 tabs, please")).toBe("handled");
+		expect(lead.log[0]).toBe("the user posts to coordinator, worker-1");
+	});
+
+	it("goes with @all to every agent when no swarm runs, and to this session's own", async () => {
+		const f = fakePi();
+		// With no other agent there is none to send it to: it is this session's, as anything else.
+		expect(await type(f, "@all o prazo é sexta")).toBeUndefined();
+		expect(f.entries).not.toContain("swarm-typed");
+		for (const id of ["ana", "bruno"]) makeHome(id, host);
+		expect(await type(f, "@All, o prazo é sexta")).toBeUndefined();
+		for (const id of ["ana", "bruno"])
+			expect(waiting(id, host).map((m) => m.message)).toMatchObject([
+				{ from: "user", to: ["ana", "bruno"], text: "@All, o prazo é sexta" },
+			]);
+		expect(f.drawEntry("swarm-typed")).toEqual([
+			"you → @all",
+			"@All, o prazo é sexta",
+			"@ana, @bruno are not up now: this waits in their mailboxes until they next join a run.",
+		]);
+		// When it reached no other agent, it is not to be typed again: this session's own has it.
+		for (const id of ["ana", "bruno"]) {
+			mkdirSync(box(id), { recursive: true });
+			for (let i = 0; i < MAILBOX_MAX; i++) writeFileSync(join(box(id), `x${i}`), "");
+		}
+		expect(await type(f, "@all one more")).toBeUndefined();
+		expect(f.notes.at(-1)).toMatch(/^@ana did not get it: its mailbox is full.*\n@bruno did not get it: /);
+		expect(f.editor()).toBe("");
+	});
+
 	it("goes through the coordinator when the user has set that", async () => {
 		const f = fakePi({ userPosts: "via-coordinator" });
 		await f.swarmPlan();
-		expect(await type(f, "@worker-1 use only the standard library")).toBeUndefined();
-		expect(f.log).not.toContain("the user posts to worker-1");
+		for (const text of ["@worker-1 use only the standard library", "@all use only the standard library"])
+			expect(await type(f, text)).toBeUndefined();
+		expect(f.log.filter((l) => l.startsWith("the user posts"))).toEqual([]);
 	});
 
 	it("waits in an agent's mailbox when no swarm runs and it is not up", async () => {
@@ -1998,13 +2454,15 @@ describe("what the user types, and the user's mail", () => {
 		const suggest = async (...lines: string[]) =>
 			provider.getSuggestions(lines, lines.length - 1, lines.at(-1)!.length, { signal: new AbortController().signal });
 		const ana = { value: "@ana", label: "@ana", description: "agent, not up: it goes to its mailbox" };
-		expect(await suggest("@a")).toEqual({ prefix: "@a", items: [ana, ...files.items] });
-		expect(await suggest("@bob, @a")).toEqual({ prefix: "@a", items: [ana, ...files.items] });
+		const all = { value: "@all", label: "@all", description: "every agent" };
+		expect(await suggest("@a")).toEqual({ prefix: "@a", items: [ana, all, ...files.items] });
+		expect(await suggest("@bob, @a")).toEqual({ prefix: "@a", items: [ana, all, ...files.items] });
 		expect(await suggest("@an")).toEqual({ prefix: "@an", items: [ana] });
 		// Anywhere else, an @ names a file: what begins there goes to no agent.
 		for (const lines of [["look at @a"], ["@a", "@a"], ["@a.t"], ["a"]]) expect(await suggest(...lines)).toBe(files);
 		await f.swarmPlan();
 		expect((await suggest("@worker-1"))!.items[0]).toMatchObject({ value: "@worker-1", description: "agent" });
+		expect(await suggest("@al")).toEqual({ prefix: "@al", items: [{ ...all, description: "everyone in this run" }] });
 	});
 
 	it("keeps what agents wrote to the user until they have seen it", async () => {

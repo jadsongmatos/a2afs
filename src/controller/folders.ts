@@ -61,12 +61,13 @@ export function folderFiles(dir: string): Map<string, string> {
 	return out;
 }
 
-/** One hash of the files under `dir`, by relative path and content, whatever folder holds them. */
-export function filesState(dir: string): string {
+/** One hash of a folder's files (folderFiles), by relative path and content, whatever folder holds them. */
+export function stateOf(files: ReadonlyMap<string, string>): string {
 	const hash = createHash("sha256");
-	for (const [rel, h] of folderFiles(dir)) hash.update(`${rel}\0${h}\0`);
+	for (const [rel, h] of files) hash.update(`${rel}\0${h}\0`);
 	return hash.digest("hex");
 }
+export const filesState = (dir: string): string => stateOf(folderFiles(dir));
 
 /** One hash of every file's path and content under these folders: it changes with any edit. */
 export function folderState(dirs: string[]): string {

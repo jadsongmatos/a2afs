@@ -1,5 +1,6 @@
 // 7c: the full-screen board overlay with roster, posts and the selected message.
 import { matchesKey } from "@earendil-works/pi-tui";
+import { isSession } from "../plan.ts";
 import type { SwarmPolicy } from "../policy.ts";
 import { type BoardEntry, fullModelId, type MemberView, promptTokens, type SwarmSnapshot, USER } from "../types.ts";
 import {
@@ -256,8 +257,7 @@ export class BoardView {
 			const ctx = m.role === "monitor" ? t.fg("dim", lpad("–", 6)) : lpad(tokens(m.contextTokens), 6);
 			const read = `#${m.readCursor}`;
 			const post = m.lastPost !== undefined ? `#${m.lastPost}` : "–";
-			const activity =
-				m.role === "coordinator" ? `this session · ${m.activity.replace(/^this session · /, "")}` : m.activity;
+			const activity = isSession(m) ? `this session · ${m.activity.replace(/^this session · /, "")}` : m.activity;
 			const now = m.flagged ? t.fg("error", activity) : t.fg("muted", activity);
 			let line: string;
 			if (narrow) {

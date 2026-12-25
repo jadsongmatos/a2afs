@@ -25,7 +25,9 @@
 //
 // Its author's process, or the board that took it, has signed it (../identity.ts), and whoever reads it
 // checks that against the key this host has for the author. A file that does not check, one written by
-// hand for instance, is nobody's word: it is set aside, and not shown as from anyone.
+// hand for instance, is nobody's word: it is set aside, and not shown as from anyone. Nor is one signed
+// with a key that the user has revoked by the time it is read (../keys/revoked.ts), whatever its date: a
+// thief can write any date. One whose author has a new key meanwhile is still its author's.
 //
 // Agents that are up get a post on their board. A brief goes to no mailbox: it asks for work in a run
 // that is going on. A message that introduces an agent (../introduction.ts) has the header Introduces, and
@@ -38,7 +40,9 @@ import { isAgentId } from "../a2a.ts";
 import { type Introduced, keepIntroduced } from "../contacts.ts";
 import { hasHome, mailboxOf } from "../home.ts";
 import { eventOf, makeKey, POST_KINDS, publicKeyOf, verifyEvent } from "../identity.ts";
-import { introducedTo } from "../introduction.ts";
+import { introducedTo, postRefused } from "../introduction.ts";
+import { latestKey } from "../keys/changes.ts";
+import { RevokedKeys } from "../keys/revoked.ts";
 import { namesIn, shownText, signatureIn, signatureLines, splitMessage } from "../message.ts";
 import { RESERVED } from "../plan.ts";
 import { agentDir } from "../registry.ts";
@@ -110,10 +114,16 @@ export function parseMail(text: string): Message {
 	};
 }
 
-/** Whether `pubkey` is the key of `name` here: an author of this host, or another computer's agent that has that name here. */
+/**
+ * Whether `pubkey` is the key of `name` here, or was until it changed it (../keys/changes.ts): an author of
+ * this host, or another computer's agent that has that name here.
+ */
 function isKeyOf(name: string, pubkey: string, env: NodeJS.ProcessEnv): boolean {
+	const keys = [pubkey, latestKey(pubkey, env)];
 	const own = publicKeyOf(name, env);
-	return own ? own === pubkey : new Names(namesPath(agentDir(env)), () => false).of(pubkey)?.name === name;
+	if (own) return keys.includes(own);
+	const names = new Names(namesPath(agentDir(env)), () => false);
+	return keys.some((k) => names.of(k)?.name === name);
 }
 
 /** Whom the message introduces to `id`, for its contacts, if anyone. */
@@ -125,6 +135,8 @@ function check(id: string, m: Message, env: NodeJS.ProcessEnv): void {
 	if (!e) throw new Error("it is not signed");
 	const bad = verifyEvent(e);
 	if (bad) throw new Error(`its signature does not check, since ${bad}`);
+	const why = postRefused(e, RevokedKeys.forAgentDir(agentDir(env)).why);
+	if (why) throw new Error(why);
 	if (!isKeyOf(m.from, e.pubkey, env)) throw new Error(`the key that signed it is not ${m.from}'s`);
 	const who = introducedBy(id, m);
 	if (who && !isKeyOf(who.name, who.pubkey, env)) throw new Error(`the card in it is not ${who.name}'s`);
@@ -206,17 +218,31 @@ function given(m: Message): string {
 function notShown(odd: Mail[], cur: string): string {
 	const files = odd.map((m) => `${basename(m.file)} (${m.bad})`).join(", ");
 	return odd.length === 1
-		? `A file in your mailbox is not shown, since it did not come from who it says: ${files}. The user finds it in ${cur}.`
-		: `${odd.length} files in your mailbox are not shown, since they did not come from who they say: ${files}. The user finds them in ${cur}.`;
+		? `A file in your mailbox is not shown, since nothing shows that it came from who it says: ${files}. The user finds it in ${cur}.`
+		: `${odd.length} files in your mailbox are not shown, since nothing shows that they came from who they say: ${files}. The user finds them in ${cur}.`;
 }
+
+/** What a member of a run is told before `many`, the messages in its mailbox. */
+const toMember = (many: string): string =>
+	`From your mailbox: ${many} written to you while you were in no run. Do what the user asks of you there, where it applies to this run. To answer an author, name them in \`to\` of a post: one that is not up now gets it in its mailbox.`;
+
+/** What the agent of the user's own session is told before them (session-agent.ts), with a board to answer on or without. */
+const toSession = (many: string, onBoard: boolean): string =>
+	`From your mailbox: ${many} written to you before this turn. What the user typed here now comes first. Then do what the user asks of you there, where it applies here, and tell them in a line what else has come. ${
+		onBoard
+			? "To answer another agent, name it in `to` of a post."
+			: "You have no board now, so if another agent needs an answer, tell the user what you would say."
+	}`;
 
 /**
  * What `id` is given of its mailbox when it starts a turn: the oldest messages, as many as fit, and how
- * to say that it has them. What does not fit waits for its next turn.
+ * to say that it has them. What does not fit waits for its next turn. `session`: it is the agent of the
+ * user's own session, and no member of a run.
  */
 export function mailFor(
 	id: string,
 	env: NodeJS.ProcessEnv = process.env,
+	session?: { onBoard: boolean },
 ): { text: string; taken: () => void } | undefined {
 	const all = waiting(id, env);
 	const now: Mail[] = [];
@@ -234,12 +260,7 @@ export function mailFor(
 	const left = all.length - now.length;
 	const many = texts.length === 1 ? "a message" : `${texts.length} messages, the oldest first,`;
 	const parts = [
-		...(texts.length
-			? [
-					`From your mailbox: ${many} written to you while you were in no run. Do what the user asks of you there, where it applies to this run. To answer an author, name them in \`to\` of a post: one that is not up now gets it in its mailbox.`,
-					...texts,
-				]
-			: []),
+		...(texts.length ? [session ? toSession(many, session.onBoard) : toMember(many), ...texts] : []),
 		...(odd.length ? [notShown(odd, join(mailboxOf(id, env), "cur"))] : []),
 		...(left
 			? [

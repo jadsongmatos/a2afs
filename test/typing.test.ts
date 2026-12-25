@@ -117,6 +117,13 @@ describe("what the user types while a swarm runs, in real Pi", () => {
 				/^Date: .*\nFrom: worker-1\nTo: user\nKind: message\nFolder: .*\n\n@user utf-8, always\n$/s,
 			);
 			expect({ verifier: of("verifier").length }).toEqual({ verifier: before.verifier });
+
+			// @all is one post, and a turn for each: the members and the session's own agent.
+			const everyone = ["coordinator", "worker-1", "verifier"];
+			type("@all the spec is final");
+			const has = (id: string) => JSON.stringify(of(id).at(-1)!.messages).includes("the spec is final");
+			await until(() => everyone.every(has), "a turn with the text for everyone");
+			expect(byUser().slice(1)).toMatchObject([{ to: everyone, text: "@all the spec is final" }]);
 		} finally {
 			child.stdin.end();
 			child.kill("SIGTERM");

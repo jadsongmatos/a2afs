@@ -5,7 +5,7 @@ import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { isTaskState, isTerminal } from "../a2a.ts";
 import type { FinishedMember, FinishedRun, Leftover, Outcome } from "../runs/finished.ts";
 import { type Agent, type Computer, LATEST, type Run, type Standing, type Task } from "../runs/watch.ts";
-import type { BoardEntry, MemberState } from "../types.ts";
+import { type BoardEntry, DEFAULT_AGENT, type MemberState } from "../types.ts";
 import {
 	ago,
 	cell,
@@ -650,7 +650,11 @@ function membersPane({ agents: all, endedAt }: Run): Pane {
 }
 
 function finishedMembersPane(members: readonly FinishedMember[], leftover: Leftover | undefined): Pane {
-	const roleOf = (id: string) => leftover?.roles.get(id) ?? (id === "coordinator" ? id : "");
+	const known = new Map([
+		["coordinator", "coordinator"],
+		[DEFAULT_AGENT, "session"],
+	]);
+	const roleOf = (id: string) => leftover?.roles.get(id) ?? known.get(id) ?? "";
 	const said = ({ cost, posts }: FinishedMember) => [
 		...(cost === undefined ? [] : [usd(cost)]),
 		...(posts === undefined ? [] : [many(posts, "post")]),

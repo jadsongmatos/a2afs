@@ -27,8 +27,10 @@ import {
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAgentId } from "./a2a.ts";
+import { changesPath, revokedPath } from "./keys/revoked.ts";
 import { foldersOf } from "./mount.ts";
 import { inside, landsAt } from "./paths.ts";
+import { AUTHORS } from "./plan.ts";
 import { agentDir } from "./registry.ts";
 import { hostsPath, namesPath } from "./remote/hosts.ts";
 import { type MemberId, type MemberRole, USER } from "./types.ts";
@@ -205,7 +207,7 @@ export interface OthersOpts {
 	 * the folder it is mounted in (mount.ts), is the user's.
 	 */
 	userSocket?: string;
-	/** For the session's agent: its own folder as the default agent of the folder that Pi is open in (defaultHome). */
+	/** Its folder as the default agent of the folder that Pi is open in (defaultHome), if it is that one. */
 	defaultHome?: string;
 }
 
@@ -219,6 +221,7 @@ const USERS_SOCKET = /\/swarmfs-[^/]+\/user$/;
  *
  *	- the files that say which other computers the user accepts, and what name each of their agents
  *	  has here (remote/), and the folder they are in, where a file can be put without naming it;
+ *	- the files that say which keys the user has revoked, and which are new (keys/);
  *	- the socket of any run through which the user posts.
  *
  * Like the rest here, this keeps an agent from a mistake, or from doing what a text it read told it
@@ -228,8 +231,11 @@ export function usersFiles(env: NodeJS.ProcessEnv = process.env): (abs: string) 
 	const dir = agentDir(env);
 	const files = [hostsPath(dir), namesPath(dir)].map(real);
 	const folder = real(dirname(hostsPath(dir)));
+	const keys = [revokedPath(dir), changesPath(dir)].map(real);
 	return (abs) => {
 		const p = real(abs);
+		if (keys.some((f) => inside(f, p)))
+			return `${abs} says which keys the user does not believe any more, and which are new: only the user reads or changes it, with /swarm revoke and /swarm new-key.`;
 		if (files.some((f) => inside(f, p)))
 			return `${abs} says which other computers the user accepts, and their agents' names here: only the user reads or changes it. To them, /swarm hosts explains it.`;
 		if (p === folder)
@@ -241,16 +247,21 @@ export function usersFiles(env: NodeJS.ProcessEnv = process.env): (abs: string) 
 }
 
 /**
- * For agent `self`: why a path is another agent's alone, or the user's, or undefined when it is
+ * For agent `self`, by its name, or its names if it has more than one (the user's session is the
+ * coordinator as well): why a path is another agent's alone, or the user's, or undefined when it is
  * neither. That is another agent's own folder (or the folder of them all), another's mailbox, a teammate's
  * session in the run, for a member, Pi's own sessions folder, and the user's files (usersFiles). Symbolic links are
  * followed, so a link does not hide one.
  */
-export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string) => string | undefined {
+export function othersFiles(
+	self: MemberId | readonly MemberId[],
+	opts: OthersOpts = {},
+): (abs: string) => string | undefined {
 	const env = opts.env ?? process.env;
 	const users = usersFiles(env);
 	const agents = real(agentsDir(env));
-	const own = real(homeOf(self, env));
+	const names = typeof self === "string" ? [self] : self;
+	const own = names.map((id) => real(homeOf(id, env)));
 	const sessions = opts.sessions && {
 		root: real(opts.sessions.root),
 		own: opts.sessions.own && real(opts.sessions.own),
@@ -258,10 +269,11 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 	const pi = opts.piSessions ? real(join(agentDir(env), "sessions")) : undefined;
 	const userSocket = opts.userSocket && real(opts.userSocket);
 	const ownDefault = opts.defaultHome && real(opts.defaultHome);
-	const key = join(own, KEY_FILE);
+	const keys = own.map((dir) => join(dir, KEY_FILE));
 	const mail = real(mailDir(env));
-	// The coordinator is the agent of the user's own session, which is shown what is written to the user.
-	const box = join(mail, self === "coordinator" ? USER : self);
+	// The agent of the user's own session, as which it is the coordinator, is shown what is written to the user.
+	const boxes = [...new Set(names.map((id) => (AUTHORS.has(id) ? USER : id)))].map((id) => join(mail, id));
+	const ownFolders = [...(opts.defaultHome ? [opts.defaultHome] : []), ...own].join(" and ");
 	const mounted = (p: string) => opts.userSocket && foldersOf(opts.userSocket).some((f) => inside(f, p));
 	const usersFolder = (abs: string) =>
 		`${abs} is in the folder where the user reads and posts, as @user, to this swarm: only the user uses it. You have read_board and post_message.`;
@@ -271,9 +283,9 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 		if (mounted(abs)) return usersFolder(abs);
 		const p = real(abs);
 		if (mounted(p)) return usersFolder(abs);
-		if (inside(agents, p) && !inside(own, p)) {
+		if (inside(agents, p) && !own.some((dir) => inside(dir, p))) {
 			const who = relative(agents, p).split(sep)[0]!;
-			if (!who) return `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${own}.`;
+			if (!who) return `${abs} holds every agent's own folder: each agent reads only its own. Yours is ${ownFolders}.`;
 			// What no agent can be called is no agent's: other extensions keep files of theirs there.
 			if (isAgentId(who))
 				return `${abs} is @${who}'s own: only @${who} reads or changes its SOUL.md and memory.md, and only its process uses its key.`;
@@ -285,9 +297,9 @@ export function othersFiles(self: MemberId, opts: OthersOpts = {}): (abs: string
 			if (p.endsWith("/.pi/agents") && existsSync(join(p, "default")) && !(ownDefault && inside(p, ownDefault)))
 				return `${abs} holds a default agent's own folder, which only that agent reads. Name the file you need in it.`;
 		}
-		if (inside(mail, p) && !inside(box, p))
-			return `${abs} is not your mailbox, which is ${box}: only its owner reads it. To write to an agent, post to it.`;
-		if (p === key)
+		if (inside(mail, p) && !boxes.some((box) => inside(box, p)))
+			return `${abs} is not your mailbox, which is ${boxes.join(" or ")}: only its owner reads it. To write to an agent, post to it.`;
+		if (keys.some((key) => p === key || p === `${key}.new`))
 			return `${abs} is your secret key: your process signs your posts with it, and no tool reads or changes it.`;
 		if (sessions && inside(sessions.root, p) && !(sessions.own && inside(sessions.own, p)))
 			return `${abs} is in the run's sessions, where each member's session holds its SOUL.md and memory.md: only that member reads it.`;

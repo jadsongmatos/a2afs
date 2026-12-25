@@ -12,11 +12,12 @@
 // Posts are events of the kinds in POST_KINDS, a block of regular kinds that swarmfs uses and that
 // is not registered with Nostr. An agent's card is one too, once the agent signed it (CARD_KIND).
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { type Work, workTags } from "./board/work.ts";
 import { homeOf, KEY_FILE, PUBKEY_FILE } from "./home.ts";
+import type { Refused } from "./keys/revoked.ts";
 import type { BoardEntry, PostKind } from "./types.ts";
 
 /** A signed Nostr event (NIP-01). */
@@ -54,6 +55,8 @@ export function postKindOf(kind: number): PostKind | undefined {
 
 /** The kind of a card that its agent signed (introduction.ts), next to the posts' kinds. */
 export const CARD_KIND = 4876;
+/** And of what an agent's old key signs when it has a new one (keys/changes.ts). */
+export const KEY_KIND = 4877;
 
 /** NIP-42's kind for the event that authenticates a client. */
 export const AUTH_KIND = 22242;
@@ -235,6 +238,31 @@ export function makeKey(id: string, env: NodeJS.ProcessEnv = process.env): strin
 	return signer.pubkey;
 }
 
+/**
+ * Put a new key in the place of `id`'s, and return its public key. Before that `said` gets the old key's
+ * signer and the new public key, to have the one speak of the other (keys/changes.ts); when it throws,
+ * nothing has changed. The old secret is kept nowhere.
+ */
+export function replaceKey(id: string, env: NodeJS.ProcessEnv, said: (old: Signer, pubkey: string) => void): string {
+	const old = signerOf(id, env);
+	const secret = schnorr.utils.randomSecretKey();
+	const { pubkey } = new Signer(secret);
+	const [keyFile, pubFile] = [KEY_FILE, PUBKEY_FILE].map((f) => join(homeOf(id, env), f)) as [string, string];
+	const [newKey, newPub] = [`${keyFile}.new`, `${pubFile}.new`];
+	try {
+		writeFileSync(newKey, `${hex(secret)}\n`, { mode: 0o600 });
+		writeFileSync(newPub, `${pubkey}\n`, { mode: 0o644 });
+		said(old, pubkey);
+		// Without a pubkey file, whoever needs it makes it from the key: it never speaks of another one.
+		rmSync(pubFile, { force: true });
+		renameSync(newKey, keyFile);
+		renameSync(newPub, pubFile);
+	} finally {
+		for (const f of [newKey, newPub]) rmSync(f, { force: true });
+	}
+	return pubkey;
+}
+
 /** `id`'s public key on this host, or undefined when it has none. */
 export function publicKeyOf(id: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
 	const file = join(homeOf(id, env), PUBKEY_FILE);
@@ -287,11 +315,11 @@ const tag = (e: NostrEvent, name: string) => e.tags.find((t) => t[0] === name)?.
 
 /**
  * Why an answer does not authenticate `pubkey` to this relay for this challenge, or undefined
- * when it does.
+ * when it does. No answer does once the user has revoked the key (`refused`).
  */
 export function checkAuthAnswer(
 	text: string,
-	want: { pubkey: string; relay: string; challenge: string; now?: number },
+	want: { pubkey: string; relay: string; challenge: string; refused?: Refused; now?: number },
 ): string | undefined {
 	let v: unknown;
 	try {
@@ -308,5 +336,5 @@ export function checkAuthAnswer(
 	if (Math.abs(e.created_at - now) > SKEW_S) return "the event's created_at is too far from now";
 	if (e.pubkey !== want.pubkey) return "the event is signed with another key";
 	const bad = verifyEvent(e);
-	return bad ? `the event is not valid: ${bad}` : undefined;
+	return bad ? `the event is not valid: ${bad}` : want.refused?.(want.pubkey);
 }

@@ -15,8 +15,9 @@ import {
 import { checkIntroduction } from "../introduction.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
-import { type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
+import { ALL, type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
+import { reviewIn, subjectWords } from "./review.ts";
 import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
 
 export interface BoardDraft {
@@ -31,6 +32,11 @@ export interface BoardDraft {
 	whole?: boolean;
 	/** Of a brief: by when it is needed, in ms. A part gets no more time than is left of its task's. */
 	due?: number;
+	/** Of a brief: it asks for a review of this. Of a result: what a review found (review.ts). */
+	review?: string;
+	/** The copy of its author's work that it sends to those it is to, and the space that it shares with them (../ns.ts). */
+	copy?: string;
+	share?: string;
 	/**
 	 * The author's signature, for a post its author signed elsewhere (a member, through the files).
 	 * The text is then taken as it is, since the signature covers it.
@@ -55,6 +61,10 @@ export const PAGE = 50;
 export interface BoardKeys {
 	pubkeyOf(author: string): string | undefined;
 	signer(author: string): Signer | undefined;
+	/** Why nothing that is signed with a key counts here, once the user has revoked it (../keys/revoked.ts). */
+	refused?(pubkey: string): string | undefined;
+	/** The key that an agent has now, from one that it has or had (../keys/changes.ts). */
+	latest?(pubkey: string): string;
 }
 
 /** The most characters a post to an agent outside the run may have: it goes to another board as one message (outside.ts). */
@@ -82,6 +92,8 @@ export interface Held {
 	asker?: string;
 	/** By when it is needed, in ms. */
 	due?: number;
+	/** It is a review, of this (review.ts). */
+	review?: string;
 	/** Why there is nothing of it left to hand on, if so. */
 	gone?: string;
 }
@@ -275,6 +287,12 @@ export class LocalBoard implements BoardBackend {
 		draft: Omit<BoardDraft, "text"> & { text?: string },
 	): { to: MemberId[]; named: MemberId[]; work: Work; task?: Held } {
 		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
+		if (to.includes(ALL))
+			throw new Error(
+				author === USER
+					? "Post not sent: @all is for a post that this run signs for you. In one that you sign yourself, name each agent."
+					: "Post not sent: only the user writes to @all. Name the agents you need in to, and post again.",
+			);
 		const unknown = to.filter((t) => t !== USER && !this.roster.includes(t) && !this.isOutside(t));
 		if (unknown.length) throw new Error(`Unknown member ${unknown.map((u) => `@${u}`).join(", ")}`);
 		const away = draft.kind === "brief" ? to.find((t) => !this.roster.includes(t) && this.outside?.away(t)) : undefined;
@@ -313,15 +331,32 @@ export class LocalBoard implements BoardBackend {
 		return { to, named, ...this.workOf(author, draft, named) };
 	}
 
-	/** What a draft says of the work it asks for: who had it before, whether it is all of a task, and by when. */
+	/**
+	 * A post that the user writes, with their `@all`, in its To or its text, as whom it stands for: everyone on
+	 * the roster but the monitor, which reads no posts. It is the user's alone, since it wakes them all, and
+	 * each wake is a model's turn.
+	 */
+	withAll<T extends BoardDraft>(draft: T): T {
+		const to = (draft.to ?? []).map((t) => t.replace(/^@/, ""));
+		if (draft.signed || !(to.includes(ALL) || (!draft.toOnly && parseMentions(draft.text, [ALL]).length))) return draft;
+		const all = this.roster.filter((id) => id !== "monitor");
+		return { ...draft, to: [...new Set([...to.filter((id) => id !== ALL), ...all])] };
+	}
+
+	/**
+	 * What a draft says of work: what it opens of its author's and, of the work it asks for, who had it
+	 * before, whether it is all of a task, and by when.
+	 */
 	private workOf(
 		author: BoardEntry["from"],
-		draft: Pick<BoardDraft, "kind" | "ref" | "whole" | "due">,
+		draft: Pick<BoardDraft, "kind" | "ref" | "whole" | "due" | "review" | "copy" | "share">,
 		named: MemberId[],
 	): { work: Work; task?: Held } {
-		const { whole } = draft;
+		const { whole, copy, share } = draft;
+		const opens = { ...(copy ? { copy } : {}), ...(share ? { share } : {}) };
+		const own = draft.review === undefined ? undefined : reviewIn(draft.kind, draft.review);
 		if (draft.kind !== "brief") {
-			if (!whole && draft.due === undefined) return { work: {} };
+			if (!whole && draft.due === undefined) return { work: { ...(own ? { review: own } : {}), ...opens } };
 			throw new Error(
 				"Post not sent: only a post that asks for work has whole or due. Set kind to brief, or leave them out.",
 			);
@@ -336,6 +371,12 @@ export class LocalBoard implements BoardBackend {
 			throw new Error(`Post not sent: there is nothing of #${task.n} left to hand on: ${task.gone}.`);
 		if (whole && asked.length !== 1)
 			throw new Error("Post not sent: hand a task on to one agent. Name it, and no other, in to.");
+		// A review is a task of its own. Handed on, it stays the review that was asked for.
+		if (whole && own && own !== task?.review)
+			throw new Error(
+				`Post not sent: whole hands on #${task?.n} as it was asked for, which is ${task?.review ? `a review of ${subjectWords(task.review)}` : "not a review"}. Leave review out, or, to ask for another review, leave whole out.`,
+			);
+		const review = whole ? task?.review : own;
 		if (task && !asked.length)
 			throw new Error(`Post not sent: name the agent that you ask for a part of #${task.n} in to.`);
 		const due = dueBy(draft.due, task?.due);
@@ -347,18 +388,22 @@ export class LocalBoard implements BoardBackend {
 					? `Post not sent: #${task.n} was needed by ${new Date(due).toISOString()}, and that time is over.`
 					: `Post not sent: due is ${new Date(due).toISOString()}, and that time is over. Give one that is still to come.`,
 			);
-		// Nobody gets the same work twice.
-		const again = task && asked.find((id) => task.had.includes(this.keyOf(id) ?? ""));
-		if (again) {
-			const who = task.had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
+		// Nobody gets the same work twice, whatever key it has by now. To check work is not to do it: a
+		// review begins a chain of its own.
+		const had = own && !whole ? [] : (task?.had.map((key) => this.latest(key)) ?? []);
+		const again = asked.find((id) => had.includes(this.keyOf(id) ?? ""));
+		if (task && again) {
+			const who = had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
 			throw new Error(
 				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. Do it yourself, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}. To ask @${again} something, post a message.`,
 			);
 		}
 		const work: Work = {
-			...(task ? { had: task.had } : {}),
+			...(had.length ? { had } : {}),
 			...(whole ? { whole, ...(task?.asker ? { asker: task.asker } : {}) } : {}),
 			...(due === undefined ? {} : { due }),
+			...(review ? { review } : {}),
+			...opens,
 		};
 		return { work, ...(task ? { task } : {}) };
 	}
@@ -368,9 +413,14 @@ export class LocalBoard implements BoardBackend {
 		return this.keys?.pubkeyOf(id) ?? this.outside?.keyOf(id);
 	}
 
-	/** Who has a public key: an author here, or an agent outside the run; undefined when it is no one known here. */
+	private latest(key: string): string {
+		return this.keys?.latest?.(key) ?? key;
+	}
+
+	/** Who has a public key, or had it: an author here, or an agent outside the run; undefined when it is no one known here. */
 	nameOf(key: string): string | undefined {
-		return [...this.roster, USER].find((id) => this.keys?.pubkeyOf(id) === key) ?? this.outside?.nameOf(key);
+		const now = this.latest(key);
+		return [...this.roster, USER].find((id) => this.keys?.pubkeyOf(id) === now) ?? this.outside?.nameOf(now);
 	}
 
 	/** Throws when a post is too long for one of those it is to: an agent outside the run gets it as one message. */
@@ -392,7 +442,8 @@ export class LocalBoard implements BoardBackend {
 		const given = draft.signed ? draft.text : cleanText(draft.text).trim();
 		if (!given.trim()) throw new Error("post_message needs some text");
 		const { to, named, work, task } = this.addressed(author, draft);
-		if (draft.introduces && author !== "system") checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces));
+		if (draft.introduces && author !== "system")
+			checkIntroduction(draft, this.keys?.pubkeyOf(draft.introduces), this.keys?.refused);
 		// Whoever gets a task handed on gets its text: a member's own process has put it there, and signed it.
 		const text = work.whole && task && !draft.signed ? withTask(given, task.text) : given;
 		const entry: BoardEntry = {
@@ -406,6 +457,9 @@ export class LocalBoard implements BoardBackend {
 			...(draft.introduces ? { introduces: draft.introduces } : {}),
 			...(work.whole ? { whole: true } : {}),
 			...(work.due === undefined ? {} : { due: work.due }),
+			...(work.review ? { review: work.review } : {}),
+			...(work.copy ? { copy: work.copy } : {}),
+			...(work.share ? { share: work.share } : {}),
 		};
 		if (!draft.toOnly) entry.to = this.recipients({ ...entry, text: this.wordsOf(author, { ...draft, text }) });
 		if (entry.kind === "brief" && !entry.to.length)
@@ -489,7 +543,9 @@ export class LocalBoard implements BoardBackend {
 	 * A post's Nostr event: the author's own signature checked, or made here by the author's signer.
 	 * Throws, with what to do, when the post is not the author's to make. Two posts alike, by one
 	 * author in one second, are one event: posted twice, they share it. A signed post comes only
-	 * through a connection its author authenticated, so no one else can post it again.
+	 * through a connection its author authenticated, so no one else can post it again. No post is taken
+	 * with a key that the user has revoked, but for the run's own notices, which say to the end what
+	 * becomes of it.
 	 */
 	private signature(
 		keys: BoardKeys,
@@ -510,6 +566,7 @@ export class LocalBoard implements BoardBackend {
 			const pubkey = keys.pubkeyOf(author);
 			if (!pubkey) throw new Error(`Post not sent: @${author} has no key in this run.`);
 			if (signed.pubkey !== pubkey) throw new Error(`Post not sent: it is signed with a key that is not @${author}'s.`);
+			this.believe(pubkey);
 			const e = { ...t, pubkey, sig: signed.sig };
 			const id = eventId(e);
 			const bad = verifyEvent({ ...e, id });
@@ -520,8 +577,15 @@ export class LocalBoard implements BoardBackend {
 		}
 		const signer = keys.signer(author);
 		if (!signer) throw new Error(`Post not sent: @${author} signs its own posts, and this one has no signature.`);
+		if (!this.isNotice(author)) this.believe(signer.pubkey);
 		const e = signer.sign(t);
 		return { id: e.id, pubkey: e.pubkey, created_at: e.created_at, tags: e.tags, sig: e.sig };
+	}
+
+	/** Throws, with the reason, when the user has revoked a key that signs a post. */
+	private believe(pubkey: string): void {
+		const why = this.keys?.refused?.(pubkey);
+		if (why) throw new Error(`Post not sent: ${why}. No board takes a post signed with it any more.`);
 	}
 
 	async post(author: BoardEntry["from"], draft: BoardDraft): Promise<BoardEntry> {

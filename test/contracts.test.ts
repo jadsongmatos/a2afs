@@ -310,6 +310,49 @@ describe("messages", () => {
 		expect(() => parseDraft("Whole: no\n\nx")).toThrow(/Whole must be yes, or left out/);
 	});
 
+	it("says what a post opens of its author's work, in its headers and in the tags of its event", () => {
+		const sha = "0a1b2c3d4e".repeat(4);
+		const copy = `commit ${sha}`;
+		const post: BoardEntry = {
+			seq: 8,
+			ts: Date.UTC(2026, 11, 22, 14),
+			from: "worker-1",
+			to: ["worker-2"],
+			kind: "message",
+			text: "Here it is.",
+			copy,
+			share: "parser",
+		};
+		expect(entryText(post)).toContain(`\nCopy: ${copy}\nShare: parser\n`);
+		expect(parseEntry(entryText(post))).toEqual(post);
+		const draft = { text: "x", to: ["worker-2"], kind: "message" as const, copy, share: "parser" };
+		expect(parseDraft(draftText(draft))).toEqual(draft);
+		expect(workTags({ copy, share: "parser" })).toEqual([
+			["copy", "commit", sha],
+			["share", "parser"],
+		]);
+		// Without git it is of the files, by their hash.
+		const files = `files ${"ab".repeat(32)}`;
+		expect(workOf(workTags({ copy: files }))).toEqual({ copy: files });
+		// As a person may write it by hand; and what cannot be meant says how to say it.
+		expect(parseDraft(`Copy: Commit ${sha.toUpperCase()}\nShare: Parser\n\nx`)).toEqual({
+			text: "x",
+			copy,
+			share: "parser",
+		});
+		for (const bad of ["yes", "commit 0a1b2c3", sha, `files ${sha}`])
+			expect(() => parseDraft(`Copy: ${bad}\n\nx`), bad).toThrow("Copy must be a commit in full");
+		for (const bad of ["my parser", "../worker-1", "-x", "a".repeat(33)])
+			expect(() => parseDraft(`Share: ${bad}\n\nx`), bad).toThrow("Share must be a name for the space, such as parser");
+		// In the tags of another program's event, that is nothing.
+		expect(
+			workOf([
+				["copy", "commit", "0a1b2c3"],
+				["share", "../worker-1"],
+			]),
+		).toEqual({});
+	});
+
 	it("says what a brief asks for in the tags of its event, and reads it back from them", () => {
 		const [a, b] = ["aa".repeat(32), "bb".repeat(32)];
 		const work = { had: [a, b], whole: true, asker: a, due: Date.UTC(2026, 11, 22, 15) };

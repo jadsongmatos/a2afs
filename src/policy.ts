@@ -6,6 +6,12 @@ import { join } from "node:path";
 
 export interface SwarmPolicy {
 	/**
+	 * Whether what the user asks for is a swarm's work without them saying so: while none runs, this
+	 * session's agent plans one for any work on the project's files (always.ts). With false, only
+	 * /swarm <goal> has one planned. Not in `pi -p`, where nobody can start it.
+	 */
+	always: boolean;
+	/**
 	 * Whether a run has a coordinator, your own session. With false, its members share the work out
 	 * among themselves, and it ends by itself once that is done and checked. The plan's dialog can
 	 * change it for one run.
@@ -72,6 +78,7 @@ export interface BoardRules {
 }
 
 export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
+	always: true,
 	coordinator: true,
 	merge: "user",
 	userPosts: "direct",
@@ -137,7 +144,7 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "timeLimitMinutes" || key === "warnMinutes" || key === "finalMinutes") {
 			if (typeof v === "number" && v > 0) out[key] = v;
 			else warn(`${source}: ${k} must be a positive number`);
-		} else if (key === "keepGoing" || key === "coordinator") {
+		} else if (key === "always" || key === "keepGoing" || key === "coordinator") {
 			if (typeof v === "boolean") out[key] = v;
 			else warn(`${source}: ${k} must be true or false`);
 		} else if (key === "budgetUsd") {

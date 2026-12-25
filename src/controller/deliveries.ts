@@ -36,6 +36,8 @@ export interface DeliverySource {
 	/** Undefined without git. */
 	team(): Team | undefined;
 	places(): Workplace[];
+	/** Without git: why `reader` does not get to read a member's files (sharing.ts); undefined when it does. */
+	closed?(owner: MemberId, reader: string): string | undefined;
 }
 
 const EMPTY = Buffer.alloc(0);
@@ -349,10 +351,50 @@ async function landed(team: Team, head: string, places: Workplace[]): Promise<La
 	};
 }
 
+/** A commit that a member made, if a member's git log has it, and the files that it touches. */
+export interface MadeCommit {
+	sha: string;
+	by?: MemberId;
+	/** Its author date, in ms. */
+	at: number;
+	files: string[];
+}
+
+/**
+ * Who made what, for the reviews (reviews.ts): the commits the team branch has at `head` that its base
+ * has not, oldest first, and those that members made `beside` them. One of these may be in the team's
+ * work under another SHA, since another member picked, squashed or rebased it.
+ */
+export async function history(
+	team: Team,
+	head: string,
+	places: Workplace[],
+): Promise<{ landed: MadeCommit[]; beside: MadeCommit[] }> {
+	const [all, by] = await Promise.all([commits(team.root, `${team.base}..${head}`), makers(places)]);
+	const here = new Set(all.map((c) => c.sha));
+	const others = [...by.keys()].filter((sha) => !here.has(sha));
+	const touched = await changes(team.root, [...here]);
+	// Git may have dropped one that no branch has any more.
+	const beside = others.length ? await changes(team.root, others).catch(() => undefined) : undefined;
+	const made = (sha: string, at: number): MadeCommit => {
+		const { files, left } = touched.get(sha) ?? beside?.get(sha) ?? { files: [], left: [] };
+		const id = by.get(sha);
+		return { sha, ...(id ? { by: id } : {}), at, files: [...files.map((f) => f.path), ...left.map((l) => l.what)] };
+	};
+	return { landed: all.map((c) => made(c.sha, c.at)), beside: others.map((sha) => made(sha, 0)) };
+}
+
+/** Whether git keeps the log of what a member makes in its worktree. Without it, nobody knows what it made. */
+export const keepsLog = (worktree: string): Promise<boolean> =>
+	git(worktree, "reflog", "exists", "HEAD").then(
+		() => true,
+		() => false,
+	);
+
 // ── Folders ──────────────────────────────────────────────────────────────────
 
 /** A member's folder as it is now, as one artifact; none when it holds no file. */
-async function folderNow(id: MemberId, folder: string): Promise<Delivery> {
+async function folderNow(id: MemberId, folder: string, closed: DeliverySource["closed"]): Promise<Delivery> {
 	const files: DeliveredFile[] = [];
 	const left: Left[] = [];
 	const unread = (path: string, err: unknown) => {
@@ -384,7 +426,17 @@ async function folderNow(id: MemberId, folder: string): Promise<Delivery> {
 	if (!files.length) return { artifacts: [], left };
 	const at = Math.max(...files.map((f) => f.at!));
 	return {
-		artifacts: [{ id: `folder-${id}`, name: `@${id}'s folder as it is now`, by: id, at, files, left }],
+		artifacts: [
+			{
+				id: `folder-${id}`,
+				name: `@${id}'s folder as it is now`,
+				by: id,
+				at,
+				files,
+				left,
+				...(closed ? { closed: (reader: string) => closed(id, reader) } : {}),
+			},
+		],
 		left: [],
 	};
 }
@@ -432,7 +484,7 @@ export function deliveries(src: DeliverySource): (shares: Share[]) => Promise<De
 		const all = await Promise.all(
 			shares.map(({ id }) => {
 				const folder = places.find((p) => p.id === id)?.folder;
-				return folder ? folderNow(id, folder) : { artifacts: [], left: [] };
+				return folder ? folderNow(id, folder, src.closed) : { artifacts: [], left: [] };
 			}),
 		);
 		return { artifacts: all.flatMap((d) => d.artifacts), left: all.flatMap((d) => d.left) };

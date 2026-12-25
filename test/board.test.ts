@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BoardFiles, type BoardHandler, swarmFiles } from "../src/board/files.ts";
 import { parseMentions } from "../src/board/mentions.ts";
-import { LocalBoard } from "../src/board/store.ts";
+import { type BoardDraft, LocalBoard } from "../src/board/store.ts";
 import { type Work, withTask } from "../src/board/work.ts";
 import { memberCard } from "../src/card.ts";
 import { eventOf, POST_KINDS, postTemplate, Signer, verifyEvent } from "../src/identity.ts";
@@ -93,6 +93,33 @@ describe("LocalBoard", () => {
 		const typed = board.postSync("user", { to: ["worker-1"], text, toOnly: true });
 		expect([typed.to, typed.wake]).toEqual([["worker-1"], undefined]);
 		expect(["worker-1", "verifier", "worker-2"].map((id) => board.unreadFor(id))).toEqual([[1], [], []]);
+	});
+
+	it("takes the user's @all, in To or in the text, for everyone but the monitor, and nobody else's", () => {
+		const board = new LocalBoard(tmp(), [...ROSTER, "monitor"]);
+		const to = (draft: BoardDraft) => board.postSync("user", board.withAll(draft)).to;
+		expect(to({ text: "@all use tabs" })).toEqual(ROSTER);
+		expect(to({ text: "use tabs, @All, please" })).toEqual(ROSTER);
+		expect(to({ to: ["@all"], text: "use tabs", toOnly: true })).toEqual(ROSTER);
+		expect(ROSTER.map((id) => board.unreadFor(id))).toEqual(ROSTER.map(() => [1, 2, 3]));
+		// Whoever is named besides is written to once.
+		expect(to({ to: ["verifier", "all"], text: "and @worker-1" })).toEqual([
+			"verifier",
+			"coordinator",
+			"worker-1",
+			"worker-2",
+		]);
+		// It is a word in code, and in a text that is only for those in To.
+		expect(to({ text: "the route `@all` takes every method" })).toEqual([]);
+		expect(to({ to: ["worker-1"], text: "tell @all of them", toOnly: true })).toEqual(["worker-1"]);
+		// An agent's @all wakes nobody. In its To, where it would count on it, it is told.
+		const agent = { to: ["all"], text: "use tabs" };
+		expect(board.postSync("worker-1", { text: "@all use tabs" }).to).toEqual([]);
+		expect(() => board.postSync("worker-1", agent)).toThrow("only the user writes to @all. Name the agents you need");
+		// What the user signed says itself whom it is to.
+		const signed = { ...agent, signed: { pubkey: "", created_at: 0, sig: "" } };
+		expect(board.withAll(signed)).toBe(signed);
+		expect(() => board.postSync("user", signed)).toThrow("In one that you sign yourself, name each agent.");
 	});
 
 	it("wakes exactly those a post of the run's own says, whoever its text mentions", () => {
@@ -324,6 +351,21 @@ describe("signed posts", () => {
 		expect(board.wordsOf("worker-1", { ...whole, text })).toBe("You do it");
 		expect(board.wordsOf("worker-1", { ...part, text })).toBe(text);
 		expect(post({ ...whole, text })()).toMatchObject({ whole: true, text, to: ["worker-2"] });
+	});
+
+	it("takes what a post opens of its author's work as its author signed it", () => {
+		const { board, signed } = signedBoard();
+		const [mine, other] = ["a", "b"].map((x) => `commit ${x.repeat(40)}`);
+		const draft = signed("worker-1", { text: "Here", to: ["worker-2"], copy: mine, share: "parser" });
+		for (const changed of [{ copy: other }, { copy: undefined }, { share: "docs" }, { share: undefined }])
+			expect(() => board.postSync("worker-1", { ...draft, ...changed }), JSON.stringify(changed)).toThrow(
+				"its signature does not check",
+			);
+		const plain = signed("worker-1", { text: "Here", to: ["worker-2"] });
+		expect(() => board.postSync("worker-1", { ...plain, copy: mine })).toThrow("its signature does not check");
+		const e = board.postSync("worker-1", draft);
+		expect(e).toMatchObject({ copy: mine, share: "parser", to: ["worker-2"] });
+		expect(new LocalBoard(board.dir, ROSTER).readSync(0).entries).toEqual([e]);
 	});
 
 	it("signs a post with its author's key when the board holds it, and checks a member's own signature", () => {

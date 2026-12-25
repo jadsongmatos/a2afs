@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 24 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 25 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Para continuar
 
@@ -8,7 +8,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 ### Onde está o código
 
-- **`main`:** tudo o que está pronto. O que está pela metade está em `wip/`, como patches.
+- **`main`:** tudo o que está pronto. Nada está pela metade.
 - **`pi-swarm`:** parou no `ccc2f4e`. O trabalho segue na `main`.
 - **[`DESCOBERTA.md`](DESCOBERTA.md):** a proposta de descoberta inspirada no DNS do Plan 9, escrita sobre o a2afs antigo.
 
@@ -16,6 +16,9 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 - A execução servida como arquivos por 9P, o ndb, os cartões e o registro do host ([Fase 1](#fase-1)).
 - Uma chave por agente, cada post assinado, e os contatos com o `whois` ([identidade](#identidade-no-estilo-nostr), [contatos](#assinatura-transparente-e-contatos)).
+- [Revogar e trocar chaves](#revogar-e-trocar-chaves): `/swarm revoke` e `/swarm new-key`.
+- [Cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho), até o colega mandar uma cópia ou os dois combinarem um espaço.
+- [Revisão e conclusão como tarefas](#revisão-e-conclusão-como-tarefas): um agente confere o trabalho que outro abriu para ele, e uma regra só diz quando a execução pode acabar.
 - Rascunhos e `inbox` no estilo de Hoare ([monitor](#postar-com-um-monitor-de-hoare)).
 - SOUL.md, memory.md, AGENTS.md e a recusa de um pedido mal especificado ([agentes](#agentes-soulmd-e-memorymd), [hierarquia](#sem-hierarquia-rígida)).
 - A retomada depois de uma queda da API ([quedas](#quedas-da-api-do-modelo)).
@@ -25,51 +28,24 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - O vigia do modelo mudo ([quedas](#quedas-da-api-do-modelo)) e a [volta de um membro cujo processo morre](#um-membro-cujo-processo-morre).
 - [Agentes em outro computador](#agentes-em-outro-computador).
 - A [caixa postal](#caixa-postal), o [agente padrão e o template](#o-agente-padrão-e-o-template) e [o que se digita no Pi](#o-que-se-digita-no-pi).
+- [Sem digitar `/swarm`](#sem-digitar-swarm): o agente da sessão propõe um enxame para o trabalho que você pede.
+- O [agente da sua sessão](#o-agente-da-sua-sessão) com pasta como a dos outros, e `pi --agent <nome>` para abrir o Pi como outro agente.
 - O [painel de todas as execuções](#painel-de-todas-as-execuções) e a [execução sem coordenador](#execução-sem-coordenador).
 - [Nada continua rodando quando o Pi fecha](#fechar-o-pi).
 
-### Pela metade
-
-As duas partes pararam no limite de uso, partindo do commit `2d4cffe`.
-
-**1. Revogar e trocar chaves** (`wip/chaves.patch`)
-
-- Feito: chave revogada não posta nem conecta (`ndb/revoked`); chave nova assinada pela velha (`ndb/keys`), que os contatos, a caixa e os outros computadores seguem; o membro revogado é parado durante a execução; `/swarm revoke` e `/swarm new-key`; `test/keys.test.ts`.
-- Estado: compila e passa no lint. Fora do `controller.test.ts`, 745 passam e 1 falha, porque a lista de renderizadores em `test/extension.test.ts`, linha 405, precisa do `swarm-keys`. No `controller.test.ts`, 90 de 92 passam:
-  - o da pasta montada falha só porque a branch saiu antes de um conserto que já está na `main`; com ele, passa;
-  - o da chave revogada durante a execução falhou uma vez com a máquina ocupada (o membro parado aparecia como `parked`) e passou 4 vezes sozinho. Ver se um evento atrasado sobrescreve a atividade depois da parada (linha 751).
-- Falta: essa correção; usar os dois comandos num Pi de verdade; documentar (`docs/files.md`, `docs/computers.md` e a tabela de comandos do README); resolver os conflitos em `src/home.ts` e `src/index.ts`.
-
-**2. Revisão e conclusão como tarefas** (`wip/revisao.patch`)
-
-- Feito: o cabeçalho `Review`; a revisão como tarefa (`src/board/review.ts`); quem pode pedir e responder (`src/controller/reviews.ts`); a decisão de terminar num lugar só, `stillMissing` (`src/controller/ending.ts`); `test/review.test.ts`.
-- Estado: compila, com 1 aviso de lint (`unmet` sem uso em `controller.ts`). Fora do `controller.test.ts`, 729 passam. No `controller.test.ts`, 89 de 90 passam: falha só o da pasta montada, pelo mesmo motivo, e o conserto vem com o `git merge main`.
-- Falta: os testes com o Pi de verdade (um worker revisa depois que o verificador sai; a revisão do próprio autor é recusada; uma falha achada segura o fim até uma nova revisão); documentar (`docs/swarm-md.md` e `docs/files.md`); somar ao `stillMissing` as regras de `endGaps()` da execução sem coordenador; resolver os conflitos em `src/board/files.ts`, `src/board/tasks.ts` e `src/controller/controller.ts`.
-
-Para abrir uma delas (troque `chaves` por `revisao` para a outra):
-
-```sh
-git checkout -b chaves 2d4cffe
-git show main:wip/chaves.patch | git am
-git merge main
-```
-
-Depois de juntar, apague a pasta `wip/`.
-
 ### Falta fazer
 
-1. Terminar as chaves (pequeno) e a revisão (médio).
-2. Orçamento por tarefa (Fase 4).
-3. Guardar as tarefas de uma execução terminada e mostrar de que projeto é a execução de outro Pi ([painel](#painel-de-todas-as-execuções)).
-4. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)).
-5. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
+1. Orçamento por tarefa (Fase 4).
+2. Guardar as tarefas de uma execução terminada e mostrar de que projeto é a execução de outro Pi ([painel](#painel-de-todas-as-execuções)).
+3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)).
+4. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
+5. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
 
 ### Nunca testado
 
+- Com um modelo de verdade, pedir e mandar uma cópia ou combinar um espaço ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Só rodou com o Pi de verdade e um modelo falso.
 - Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
-- Com um modelo de verdade, o aviso ao verificador de que ainda não há o que conferir: ele veio depois dessas execuções.
 - Entre duas máquinas de verdade, e no macOS.
-- Que os testes da execução sem coordenador falham quando uma regra do controlador é desfeita. Isso foi conferido só nas regras das tarefas (11 de 11).
 
 ### Decisões suas
 
@@ -160,7 +136,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 846 testes. Na última suíte completa, em 23 de dezembro, 844 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. Na CI do GitHub, que não tem o plan9port, 834 passaram e 12 foram pulados. Lint e tipos passam sem erros.
+- São 1009 testes. Na última suíte completa, em 25 de dezembro, 1007 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -415,6 +391,29 @@ Em 24 de dezembro de 2026, quatro execuções testaram o que veio depois: tarefa
   - O verificador deu o aval a um arquivo que ninguém tinha commitado. Agora a resposta ao aval diz o que só existe no checkout dele.
   - Antes do primeiro commit, o verificador era mandado conferir um projeto vazio e dar o aval. Agora fica sabendo que ainda não há nada para conferir.
 
+Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o enxame sem digitar `/swarm`, o `@all`, a revisão, a chave revogada e o `pi --agent`. O modelo foi outro, também pequeno, da API da NVIDIA. A API recusou cerca de metade dos pedidos (503 ou 429), e as novas tentativas do Pi resolveram.
+
+- **Um trabalho pedido em palavras, com coordenador:** 11 de 12 conferências passaram, em 21 min.
+  - Uma pergunta não gerou plano, e o trabalho gerou, sem comando nenhum. Nada foi escrito no projeto antes do seu sim.
+  - O `@all` foi um post só, para os quatro agentes.
+  - Os dois programas chegaram ao mesmo número, que é o de referência, o verificador deu o aval e o `swarm_finish` foi aceito.
+  - Depois, um trabalho pequeno também gerou plano, e a opção "Do it in this session, without a swarm" o deixou na sessão.
+  - O que falhou foi a revisão entre os dois workers (abaixo).
+- **`pi --agent ana`, sem coordenador:** 14 de 15 conferências passaram, em 9 min. A outra era um erro do próprio teste, que esperava um SOUL.md na pasta da @ana.
+  - O Pi criou a @ana depois do sim, e o modelo sabia que era ela. A nota foi para o memory.md dela.
+  - A chave do `worker-2` foi revogada no meio. Ele parou, o `worker-1` assumiu a parte dele, e a execução terminou sozinha.
+  - Depois, o `worker-2` ganhou uma chave nova, e o Pi abriu como `worker-1` em outra pasta.
+- **Assinaturas:** 42 dos 43 posts conferem com a chave de quem escreveu. O outro é do `worker-2`, assinado com a chave que foi revogada depois.
+- **Três defeitos apareceram, já corrigidos:**
+  - O modelo da sessão punha os workers no seu checkout por conta própria. Agora só você escolhe isso, no menu do plano ou num arquivo de plano.
+  - Com o checkout dividido, o verificador era mandado conferir o commit de antes da execução.
+  - Os dois workers conferiram o trabalho um do outro, e a resposta formal era recusada, porque o pedido tinha sido feito em palavras. Agora [basta ter recebido o trabalho](#revisão-e-conclusão-como-tarefas).
+- **Com os consertos, a primeira tarefa rodou de novo em 25 de dezembro:** as 7 conferências do enxame passaram, e ele terminou como `done` em 9 min. As do trabalho pequeno na sessão, que tinham passado na primeira vez, não rodaram de novo: a API passou a recusar todos os pedidos (429).
+  - O plano deu uma worktree a cada worker, e não o seu checkout.
+  - Cada worker conferiu o programa do outro e respondeu `good` sem pedido formal. As duas respostas foram aceitas. Isso foi antes da [regra das cópias](#cada-agente-só-vê-o-próprio-trabalho): hoje, cada um teria de receber a cópia primeiro.
+  - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
+  - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
+
 ## Agentes: SOUL.md e memory.md
 
 Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O SWARM.md ficou só com o roteiro da execução: equipe, quadro, acordar, avisos de tempo e ferramentas.
@@ -560,6 +559,105 @@ Escolhas que fiz (dá para mudar):
 - A lista de contatos inclui o usuário, o sistema e o monitor, que também postam.
 - O `whois` não diz se o agente é confiável. Diz só quem ele é e se já trabalharam juntos.
 
+## Revogar e trocar chaves
+
+Feita em 24 de dezembro de 2026. É a peça 5 do plano das fases. Dois comandos do usuário dizem em que chave acreditar. Os dois perguntam antes, na tela do Pi, e mostram o que acontece depois.
+
+- **`/swarm revoke <agente>`,** para uma chave que outra pessoa pode ter. Aceita também o nome de um computador ou a própria chave. Sem nome, mostra o que está revogado.
+  - Nada assinado com ela vale mais neste computador, com qualquer data, porque um ladrão pode escrever a data que quiser: nem post, nem carta, nem conexão, nem apresentação, nem uma chave nova que ela assine.
+  - Numa execução em andamento, o membro é parado em até um segundo. O que ele fez fica, e quem conduz a execução é avisado: o coordenador ou o usuário. A tarefa dele fica como `failed`, não `canceled`, porque o trabalho não foi dispensado. Numa execução sem coordenador, outro worker é chamado para fazê-lo.
+  - As chaves do usuário, do coordenador, do sistema e do monitor assinam pela própria execução. Se uma delas for revogada, a execução termina e diz por quê.
+  - Fica em `~/.pi/agent/ndb/revoked`, uma linha por chave. Tirar a linha desfaz.
+- **`/swarm new-key <agente>`** dá uma chave nova a um agente daqui, ou a você, com `user`.
+  - A chave velha assina que a nova é do mesmo agente (evento de kind 4877, em `ndb/keys`) e é apagada. Quem conhecia o agente continua conhecendo: os contatos, a caixa postal, o `whois` e os outros computadores seguem a troca.
+  - Uma chave revogada não apresenta a nova. O agente fica com a chave nova, o SOUL.md, a memória e a caixa, mas para os outros é um agente que eles não conhecem.
+  - Um agente que está numa execução só troca de chave depois que ela acaba.
+  - A sua chave é também a deste computador. Nenhum outro computador aceita a nova sozinho, e o Pi mostra o que mandar para os donos deles.
+- **Nenhum agente dá esses comandos.** As proteções recusam um comando que cite um deles ou os dois arquivos, e sem tela (`pi -p`) eles não fazem nada.
+
+Conferido:
+
+- `test/keys.test.ts`, com 19 testes, `test/key-commands.test.ts`, com 13, e testes na execução com e sem coordenador, nas proteções e nos outros computadores.
+- Num Pi de verdade, com um modelo falso: 29 checagens num computador só e 18 entre dois (dois Pi nesta máquina, com conexão TCP).
+
+Consertado no caminho: um membro parado podia aparecer como `parked` ou só como `stopped`, porque dois eventos atrasados escreviam por cima do motivo.
+
+Limites:
+
+- **Não é isolamento.** Um comando de agente que escape das proteções ainda lê uma chave ou muda o `ndb/revoked`.
+- **Revogar vale só neste computador.** Os outros precisam saber por você.
+
+Escolhas que fiz (dá para mudar):
+
+1. Revogar vale para tudo o que a chave assinou, com qualquer data. O que já está no quadro de uma execução fica.
+2. O computador de outra pessoa não segue sozinho a chave nova do dono dele: quem troca a linha no arquivo é você.
+3. Um membro com a chave revogada não volta na mesma execução, nem com a chave nova.
+
+## Cada agente só vê o próprio trabalho
+
+Feito em 25 de dezembro de 2026. Pedido: "os agentes não podem revisar o trabalho de outro agente ele precisa pedir para agente enviar cópia ou eles combinarem de usar espaço compartilhando mas por padrão não". Referência: [docs/files.md](docs/files.md#what-an-agent-sees-of-anothers-work).
+
+- **Por padrão, nada é compartilhado.** Um agente vê o próprio trabalho, os arquivos do projeto e o que já entrou na branch da equipe. A pasta, a branch e os commits de um colega são recusados, e a recusa diz a quem pedir. O agente da sua sessão segue a mesma regra enquanto a execução roda. Você vê tudo.
+- **Cópia:** o dono do trabalho posta com `copy`, e quem recebe o post passa a ver o commit dele daquele momento. Sem git, a execução guarda uma cópia dos arquivos. O que o dono fizer depois não está nela.
+- **Espaço combinado:** um agente oferece uma pasta com um nome (`share`), e cada um dos chamados só entra depois de concordar, com um post que tem o mesmo `share`. Os dois escrevem nela.
+- **Revisão:** só vale para o trabalho que o dono abriu para o revisor. Antes disso, o parecer é recusado e diz a quem pedir a cópia.
+- **É como o espaço de nomes do Plan 9.** `agents/<id>/ns` diz o que foi aberto para cada agente, como o `/proc/<n>/ns` de lá.
+- **A assinatura cobre isso.** A cópia e o espaço são campos do evento assinado, então ninguém abre o trabalho de outro.
+
+O código está em `src/ns.ts`, `src/copy.ts` e `src/controller/sharing.ts`.
+
+Conferido:
+
+- `test/sharing.test.ts`, com 15 testes: o que cada agente vê, quais arquivos e commits estão fechados, a cópia e o espaço. Os testes das revisões, do fim da execução, das proteções e dos arquivos servidos têm casos da regra.
+- Com o Pi de verdade e um modelo falso: um agente é recusado, pede a cópia, recebe e só então vê, com e sem git; dois agentes combinam um espaço; e, sem git, o verificador confere o que os outros lhe mandaram.
+- 52 defeitos postos de propósito, um de cada vez. Os testes notaram 50 na primeira vez. Faltavam dois casos, que entraram nos testes, e os outros dois também são notados.
+
+Consertado no caminho: o aviso de que a execução terminou antes, por um bloqueio, citava os agentes com `@` e os acordava na hora em que ela acabava.
+
+Limites:
+
+- **É uma proteção contra enganos, não um isolamento.** Ela lê as palavras do comando. Não vê o que um script abre, nem que uma busca no projeto inteiro (`grep -r` na raiz) passa pela pasta da execução.
+- **Uma cópia não sai da execução.** Um agente de outra execução ou de outro computador não recebe, e o autor é avisado para pôr no texto o que ele precisa.
+
+Escolhas que fiz (dá para mudar):
+
+1. O verificador do plano confere sem pedir o que entra na branch da equipe, porque essa é a parte dele no plano. Sem git nada entra numa branch, então cada agente manda a cópia ao verificador.
+2. Um pedido de revisão vale como permissão: quem pede a revisão do próprio trabalho abre o trabalho para o revisor. Um pedido seu também vale.
+3. O trabalho de um agente que saiu fica aberto, porque ninguém pode mais pedir a ele.
+
+## Revisão e conclusão como tarefas
+
+Feita em 24 de dezembro de 2026. É a peça 6 do plano das fases. Referência: [docs/files.md](docs/files.md#reviews) e [docs/swarm-md.md](docs/swarm-md.md#when-a-run-may-end).
+
+- **Uma revisão é uma tarefa.** Qualquer agente pede a outro que confira um trabalho, com um cabeçalho a mais no post. No pedido, `Review:` diz o que conferir: `all` (o trabalho da equipe), o número de uma tarefa ou um commit. Na resposta, diz o que foi achado: `good` ou `fault`.
+- **Só se revisa o que o dono abriu,** com uma cópia ou um espaço combinado ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Quem recebeu a cópia pode dar o parecer mesmo sem um pedido de revisão: responde com `good` ou `fault` e diz em `Ref:` de qual tarefa é. Quem tem a tarefa é avisado. Sem dizer de qual trabalho é, o post é recusado com a lista das tarefas: o swarmfs não adivinha, porque o modelo pode estar falando do próprio trabalho.
+- **Ninguém aprova o próprio trabalho.** O pedido só vai para quem não fez nada do que será conferido, e a recusa diz quem pode. Quem fez um commit nos mesmos arquivos também é autor. A revisão de um commit não vale para o que o revisor fez antes dele.
+- **Um `good` só vale para o que o revisor rodou.** Quem diz isso é o processo dele, não o modelo: o commit em que a pasta estava quando o último comando terminou ou, sem git, os arquivos como estavam.
+- **Uma falha segura o fim da execução** até uma nova revisão achar o mesmo trabalho bom.
+- **Se o verificador sai, a execução não trava mais.** Outro agente, que não fez o trabalho, pode rever tudo no lugar dele, e a mensagem diz quem.
+- **A regra do fim ficou num lugar só** (`stillMissing`, em `src/controller/ending.ts`), para uma execução com ou sem coordenador. Antes, eram duas.
+
+Conferido:
+
+- `test/review.test.ts`, com 10 testes, `test/ending.test.ts`, com 27, e `test/ran.test.ts`, com 4.
+- Quatro testes com o Pi de verdade e um modelo falso: o verificador sai, outro agente acha uma falha, o autor conserta e a nova revisão libera o fim, com e sem coordenador; um aval só em palavras não basta sem coordenador; e a revisão de quem recebeu uma cópia serve de aval quando o verificador sai.
+- 48 defeitos postos de propósito nas regras, um de cada vez: os testes notaram todos.
+
+Consertado no caminho: um segundo parecer sem o número da revisão ia para a que foi pedida por último, e não para a que o agente respondeu por último.
+
+Limites:
+
+- **Não prova que a conferência foi boa.** Prova em que commit o último comando rodou, e não que ele testou o que devia.
+- **Quando os membros dividem a sua pasta,** não dá para saber quem fez o quê, e só um verificador revisa.
+- **Uma tarefa dada a dois agentes juntos** não pode ser conferida por um deles, nem na parte do outro. O remédio é dar uma tarefa a cada um, ou pedir a revisão de um commit.
+
+Escolhas que fiz (dá para mudar):
+
+1. Enquanto um verificador está rodando, o aval tem de ser dele, mesmo que outro agente já tenha revisado tudo.
+2. Um aval em palavras não desfaz uma falha.
+3. Sem coordenador, o aval tem de dizer `good`, porque ninguém julga as palavras.
+4. Um plano sem verificador não exige aval, a não ser que uma revisão tenha achado uma falha.
+
 ## Agentes em outro computador
 
 Feito em 22 de dezembro de 2026. Pedido: "Um agente local, um agente remoto deve ser transparente, deve ser tudo um agente local."
@@ -671,8 +769,8 @@ O que falta, em ordem:
 2. ~~Dividir e encaminhar tarefas, com limites de profundidade e de prazo~~: feito em 23 de dezembro de 2026.
 3. Reabrir uma execução depois de fechar o Pi (grande; depende da 1).
 4. ~~Um agente apresenta outro, com o cartão assinado e a confirmação do usuário~~: feito em 23 de dezembro de 2026.
-5. Revogar e trocar chaves (pequena): [pela metade](#pela-metade).
-6. Revisão e conclusão como tarefas (grande; depende da 2): [pela metade](#pela-metade).
+5. ~~[Revogar e trocar chaves](#revogar-e-trocar-chaves)~~: feito em 24 de dezembro de 2026.
+6. ~~[Revisão e conclusão como tarefas](#revisão-e-conclusão-como-tarefas)~~: feito em 24 de dezembro de 2026.
 7. ~~Um painel de várias execuções, só para ler~~: feito em 23 de dezembro de 2026.
 8. ~~Caixa postal fora de uma execução, na mesma máquina~~: feita em 23 de dezembro de 2026.
 9. Entrega a uma máquina fora do ar, com fila e devolução, como o correio do Plan 9 (grande; depende da 8).
@@ -699,7 +797,7 @@ Feita em 23 de dezembro de 2026. Pedido: "permitir execução sem coordenador".
 
 - **Você escolhe ao começar.** Com o plano na tela, a opção "Run it without a coordinator" tira o coordenador, e "Coordinate it from this session" o põe de volta. Com `coordinator: false` na configuração, as execuções já começam sem ele. O `plan.json` guarda a escolha.
 - **Os briefs são seus,** assinados com a sua chave. Os membros sabem pelo prompt (a seção `no coordinator` do SWARM.md) que ninguém distribui trabalho, repassa recados nem diz quando acabou, e combinam entre si quem faz o quê.
-- **A sua sessão fica livre.** O agente padrão não é membro da execução: ele só lê o quadro. Nenhum post o acorda, e os turnos dele não contam no custo nem nos limites da execução. O que os membros escrevem para `@user` aparece na sessão, e você fala com um deles com `@worker-1 …`.
+- **A sua sessão fica livre.** O agente dela está no quadro com o próprio nome, mas não tem parte no trabalho ([o agente da sua sessão](#o-agente-da-sua-sessão)). O que os membros escrevem para `@user` aparece na sessão, e você fala com um deles com `@worker-1 …`.
 - **Termina sozinha.** O monitor olha a cada 30 segundos. Se ninguém está trabalhando, cada tarefa tem resultado e nada falta do que o `swarm_finish` exige, a execução termina como `done`, e a sessão mostra o que saiu de cada tarefa e qual branch juntar.
 - **Quando falta algo,** o swarmfs acorda quem pode fazer e diz o que é, no máximo duas vezes pela mesma coisa enquanto o trabalho não muda. A tarefa de um agente que sumiu de vez vai para outro worker. Se nem assim, termina como `stopped` e diz o que falta.
 - **Quando só você pode seguir,** a execução espera e avisa uma vez. É o caso de uma recusa de um brief seu e de um agente que terminou o turno com uma pergunta a `@user`.
@@ -711,6 +809,8 @@ Escolhas que fiz (dá para mudar):
 - O prazo é só um limite: sem coordenador, ninguém procura mais o que melhorar, e a execução termina antes se o trabalho ficou pronto.
 - O que você escreve a um agente que recusou um brief seu conta como resposta à recusa, mesmo sem o número do post.
 - Um `result` com o número do brief de outro agente vale para a tarefa daquele agente, também numa execução com coordenador. Se o número é de um recado, o resultado é da tarefa de quem escreveu, como antes: nas execuções com modelo de verdade, foi assim que os agentes usaram o `Ref`.
+
+Conferido: `test/no-coordinator.test.ts`, com 15 testes com o Pi de verdade e um modelo falso. 13 defeitos postos de propósito nas regras de quando pedir de novo, quando esperar por você e quando acabar: os testes notaram todos.
 
 Rodou com um modelo de verdade em 24 de dezembro de 2026 e terminou sozinha, com o aval e a resposta na branch da equipe ([execuções](#execução-com-modelo-de-verdade)).
 
@@ -751,11 +851,51 @@ Escolhas que dá para mudar:
 - O SOUL.md e o memory.md ficam fora do git, por um `.gitignore` que o usuário pode apagar.
 - Uma pasta `~/.pi/agent/template/` do usuário é usada no lugar do template do swarmfs. Vazia, ela desliga a cópia.
 - Durante uma execução, o agente padrão também coordena, e as notas dele continuam indo para o memory.md da pasta. As notas antigas do coordenador, no host, ainda são lidas.
-- `default` passou a ser um nome reservado: nenhum membro pode se chamar assim.
+- `default` é um nome reservado: nenhum membro pode se chamar assim.
 
 Limite: um repositório clonado pode trazer o seu próprio `.pi/agents/default/SOUL.md`, que entra no prompt como um `AGENTS.md` entraria. Um link para fora da pasta não é seguido.
 
 Testes: `test/default-agent.test.ts` e `test/extension.test.ts`, além de um Pi de verdade com o modelo falso.
+
+### O agente da sua sessão
+
+Feito em 24 de dezembro de 2026 (`src/session-agent.ts`). Pedidos: "O agente base que dá minha acessão também deve ter diretório igual outros agentes" e "Adicione uma flag no pi para permitir abrir o pi na perspectiva do outro agente além do base". Referências: [o agente padrão](docs/swarm-md.md#the-default-agent-of-a-folder) e [abrir o Pi como outro agente](docs/swarm-md.md#open-pi-as-another-agent).
+
+- **O agente base tem pasta no host,** `~/.pi/agent/agents/default/`, com chave, `pubkey` e contatos, desde que o Pi abre.
+- **Numa execução sem coordenador ele participa como `@default`.** Tem em `agents/default/` os mesmos arquivos de qualquer membro, assina os posts com a própria chave, e um post para ele começa um turno na sua sessão. Com coordenador, a sessão continua sendo o `@coordinator`.
+- **`pi --agent worker-1` abre a sessão como outro agente,** em qualquer pasta: com o SOUL.md, o memory.md, a chave e a caixa postal dele. O rodapé do Pi mostra o nome.
+- **Um agente que não existe só é criado com o seu sim.** Sem tela, `pi -p --agent fulano` não cria nada, não chama modelo, diz o motivo e termina com 1.
+
+Escolhas que dá para mudar:
+
+- O SOUL.md e o memory.md do agente base continuam no projeto, em `.pi/agents/default/`, porque o template é copiado para lá. A chave fica no host: a pasta de um projeto é copiada e compartilhada, e a chave não pode ir junto. Por isso ele é o mesmo autor em todas as pastas.
+- O agente base não tem caixa postal. O que é para ele se digita na sessão, e o que os agentes escrevem para o usuário continua na caixa do usuário.
+- Na execução sem coordenador, ele não tem parte no trabalho e não termina nada. Os membros sabem que ele atende você, e só devem perguntar o que só ele pode saber.
+- Um turno que um post dos membros começou é da execução: entra no custo, ela espera por ele, e ele é retomado se a API cair. O que você digita é seu: não custa nada à execução, e ela não espera.
+- Se você revogar a chave do agente da sua sessão, a execução termina, como já era com a do coordenador.
+- Para outro computador, `offer=*` não oferece o agente da sua sessão. Só o nome dele o oferece.
+
+O teste com o Pi de verdade achou um defeito, já corrigido: por RPC, o Pi só lê respostas depois de abrir a sessão, e a pergunta "criar este agente?" o fazia fechar calado.
+
+Testes: `test/session-agent.test.ts`, `test/open-as.test.ts` (Pi de verdade com o modelo falso), `test/no-coordinator.test.ts` e `test/extension.test.ts`.
+
+### Sem digitar `/swarm`
+
+Feito em 24 de dezembro de 2026 (`src/always.ts`). Pedido: "Não precisa do comando /swarm quando essa extensão está ativa ela considera que vai usar sempre". Referência: [docs/swarm-md.md](docs/swarm-md.md#no-command-is-needed).
+
+- **Você pede o trabalho como em qualquer sessão do Pi.** Se ele cria ou muda arquivos do projeto, o agente da sessão propõe um enxame. Nada roda antes de você escolher Start.
+- **O resto o agente faz sozinho:** responder, ler, rever, rodar comandos e usar o git. Também escreve o que só diz como os agentes trabalham: `AGENTS.md`, `SWARM.md` e o que está em `.pi/`.
+- **Quando o plano aparece, dá para escolher "Do it in this session, without a swarm".** O agente faz ali aquele trabalho e o que você pedir dele depois, até propor outro plano.
+- **A regra não fica só no prompt.** O `write` e o `edit` nos arquivos do projeto são recusados até você escolher. Se o agente não planejar nem assim, ele recebe um lembrete e, depois, o Pi avisa você.
+
+Escolhas que dá para mudar:
+
+- Vale por padrão. Com `{ "always": false }` no `swarm.json`, só o `/swarm <objetivo>` propõe um enxame, como antes.
+- Um trabalho pequeno também vai para um enxame, porque o pedido foi "sempre". O plano pode ter só um worker e o verifier.
+- Um comando do bash que escreve um arquivo não é barrado: a recusa é do `write` e do `edit`, como já era no turno que planeja.
+- No `pi -p` nada muda, porque ali ninguém pode escolher Start.
+
+Testes: `test/always.test.ts` (Pi de verdade com o modelo falso), `test/extension.test.ts` e `test/policy.test.ts`.
 
 ### O que se digita no Pi
 
@@ -763,11 +903,12 @@ Feito em 23 de dezembro de 2026 (`src/mail/typed.ts`). Pedido: "Todos os prompts
 
 - **Um texto que começa com o nome de um agente, `@worker-1 use tabs`, vai só para ele,** como um post do usuário. O modelo da sessão não roda. Se o agente não está no ar, o texto espera na caixa dele.
 - **Todo o resto vai só para o agente padrão,** que é o da sessão do Pi, mesmo que cite um agente no meio da frase.
+- **`@all` manda a todos** (pedido de 24 de dezembro: "Se quiser enviar para todos @all"). Numa execução, é um post só, para todos os que estão nela, menos o monitor. Sem execução, vai para todos os agentes a quem o usuário pode escrever: quem está no ar recebe no quadro, e quem não está, na caixa postal. O agente da sessão também recebe, nos dois casos. Vale também no `/swarm board` e no shell, com `agents/all/post`. Só o usuário tem o `@all`: cada um que recebe gasta um turno de modelo, então um agente diz os nomes de quem precisa. Nenhum agente pode se chamar `all`.
 - **De um shell, sem abrir o Pi e sem rodar modelo:** `echo '@worker-1 use tabs' | pi -p`. Como argumento não dá, porque o Pi entende `@worker-1` como nome de arquivo.
 - **O `userPosts` agora é `direct` por padrão.** Com `via-coordinator`, o coordenador ouve tudo e repassa, como antes.
 - **Um texto não se passa por outro autor.** Uma linha que imita a primeira linha de um post, como `#13 @user [message]`, aparece para os agentes e para o usuário com `> ` na frente, como o mbox fazia com as linhas `From `.
 
-Testes: `test/typed.test.ts`, `test/extension.test.ts`, e `test/typing.test.ts`, com o Pi de verdade durante uma execução.
+Testes: `test/typed.test.ts`, `test/extension.test.ts`, `test/board.test.ts`, `test/office.test.ts`, e `test/typing.test.ts`, com o Pi de verdade durante uma execução.
 
 ### Painel de todas as execuções
 

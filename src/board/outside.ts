@@ -36,7 +36,9 @@ import {
 	SKEW_S,
 	verifyEvent,
 } from "../identity.ts";
-import { checkCard, type SignedCard } from "../introduction.ts";
+import { checkCard, postRefused, type SignedCard } from "../introduction.ts";
+import { KeyChanges } from "../keys/changes.ts";
+import { USER_THERE } from "../keys/revoked.ts";
 import type { Mailboxes } from "../mail/maildir.ts";
 import { splitMessage } from "../message.ts";
 import { attrValue } from "../ndb.ts";
@@ -67,6 +69,8 @@ export interface AgentUp {
 	card: AgentCard;
 	/** The computer it is on, as this user calls it, when that is another (remote/hosts.ts). */
 	sys?: string;
+	/** It is the agent of a user's own Pi session: a run's coordinator or, in a run without one, whoever Pi is open as. */
+	session?: true;
 }
 
 /** The agents up on this host, each name once: the first place the registry has for it. */
@@ -81,7 +85,16 @@ export function agentsUp(registry: Registry): AgentUp[] {
 		try {
 			const tenant = at?.find((p) => p.attr === "tenant")?.val ?? id;
 			const sys = attrValue(e, "sys");
-			out.set(id, { id, addr, tenant, pubkey, card: cardFromNdb(e).card, ...(sys ? { sys } : {}) });
+			const session = attrValue(e, "session") === "yes";
+			out.set(id, {
+				id,
+				addr,
+				tenant,
+				pubkey,
+				card: cardFromNdb(e).card,
+				...(sys ? { sys } : {}),
+				...(session ? { session } : {}),
+			});
 		} catch {
 			// An entry that is not a card, written by hand.
 		}
@@ -244,8 +257,8 @@ export interface Met {
 }
 
 export class Outside implements OutsideNames {
-	/** The agents outside that have posted here, by name, with their keys: a name is one key's while the run lasts. */
-	readonly guests = new Map<string, string>();
+	/** The agents outside that have posted here, by name, with the key of each then: a name is one agent's while the run lasts. */
+	private wrote = new Map<string, string>();
 	/** The letters on their way to each address, one after the other, so that they arrive in order. */
 	private sending = new Map<string, Promise<void>>();
 	/** Why a post did not reach an agent outside, by its number and the agent's name. */
@@ -254,24 +267,29 @@ export class Outside implements OutsideNames {
 	private mailed = new Map<number, string[]>();
 	private ending = false;
 	private ended = false;
+	private changes: KeyChanges;
 
-	constructor(private o: OutsideOpts) {}
+	constructor(private o: OutsideOpts) {
+		this.changes = KeyChanges.beside(o.registry.presence);
+	}
+
+	/** The agents outside that have posted here, by name, with the key that each has now: it may be a new one (../keys/changes.ts). */
+	get guests(): ReadonlyMap<string, string> {
+		return new Map([...this.wrote].map(([id, key]) => [id, this.changes.latest(key)]));
+	}
 
 	/** The agents outside the run that are up. One of a member's name is that member, in another run. */
 	list(): AgentUp[] {
 		const { board, registry } = this.o;
-		const own = this.o.addr();
+		const [own, guests] = [this.o.addr(), this.guests];
 		return agentsUp(registry).filter(
 			(a) =>
-				a.addr !== own &&
-				!board.roster.includes(a.id) &&
-				(this.guests.get(a.id) ?? a.pubkey) === a.pubkey &&
-				a.id !== USER,
+				a.addr !== own && !board.roster.includes(a.id) && (guests.get(a.id) ?? a.pubkey) === a.pubkey && a.id !== USER,
 		);
 	}
 
 	names(): string[] {
-		return [...new Set([...this.list().map((a) => a.id), ...this.guests.keys()])];
+		return [...new Set([...this.list().map((a) => a.id), ...this.wrote.keys()])];
 	}
 
 	/** An agent that is up, one that has posted here, or one of this host: a post to it is made, and says if it does not arrive. */
@@ -302,7 +320,8 @@ export class Outside implements OutsideNames {
 	}
 
 	nameOf(key: string): string | undefined {
-		return [...this.guests].find(([, k]) => k === key)?.[0] ?? this.list().find((a) => a.pubkey === key)?.id;
+		const now = this.changes.latest(key);
+		return [...this.guests].find(([, k]) => k === now)?.[0] ?? this.list().find((a) => a.pubkey === now)?.id;
 	}
 
 	private find(id: string): AgentUp {
@@ -324,6 +343,8 @@ export class Outside implements OutsideNames {
 		const { board } = this.o;
 		if (this.ending) throw new Error(ENDING);
 		const { event, to: keys } = parseLetter(text);
+		const why = postRefused(event, this.o.registry.revoked.why, USER_THERE);
+		if (why) throw new Error(why);
 		const had = board.entries.find((e) => e.nostr?.id === event.id);
 		if (had) return letterAnswer(had.seq);
 		const of = (key: string) => [...board.roster, USER].find((id) => this.o.keyOf(id) === key);
@@ -337,7 +358,7 @@ export class Outside implements OutsideNames {
 		else board.checkRules(from, event.content);
 		const who = introducedIn(event);
 		const met = who && this.met(who, from, of);
-		if (!own) this.guests.set(from, event.pubkey);
+		if (!own) this.wrote.set(from, event.pubkey);
 		const entry = board.take(from, event, to, met?.name);
 		met?.posted?.(entry);
 		return letterAnswer(entry.seq);
@@ -345,8 +366,7 @@ export class Outside implements OutsideNames {
 
 	/** Who a post from outside introduces, by the name that the key has here (`of`: in the run). */
 	private met(who: SignedCard, by: string, of: (key: string) => string | undefined): Met {
-		const guest = () => [...this.guests].find(([, key]) => key === who.pubkey)?.[0];
-		const name = of(who.pubkey) ?? this.list().find((a) => a.pubkey === who.pubkey)?.id ?? guest();
+		const name = of(this.changes.latest(who.pubkey)) ?? this.nameOf(who.pubkey);
 		return name ? { name } : this.o.introduced(who, by);
 	}
 

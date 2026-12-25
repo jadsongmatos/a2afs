@@ -10,7 +10,8 @@
 // k counts from 1, in the order the commits landed; the name of an artifact's folder may also be
 // its id, or the first 7 digits or more of its SHA. Where the artifacts come from is the caller's:
 // controller/deliveries.ts reads them from git's objects or from the member's folder. They are read
-// a piece at a time, whatever their size, and nothing says which host or path they are at.
+// a piece at a time, whatever their size, and nothing says which host or path they are at. What is in
+// a member's folder is for that member and the user: a teammate asks it for a copy (../ns.ts).
 import type { Artifact } from "../a2a.ts";
 import { ndbText } from "../card.ts";
 import { formatNdb, type Pair } from "../ndb.ts";
@@ -51,6 +52,8 @@ export interface Delivered {
 	body?(): ByteSource;
 	files: DeliveredFile[];
 	left: Left[];
+	/** Why `reader`, who opens one of its files, does not get what is in it; undefined when it does, as with what has landed. */
+	closed?(reader: string): string | undefined;
 }
 
 /** What a task's members delivered, and what of theirs is left out as a whole. */
@@ -81,10 +84,10 @@ export const laterFile = (path: string, render: () => Promise<string>): Node =>
 	});
 
 /** A file read from its source, a piece at a time. */
-const sourceFile = (path: string, open: () => ByteSource, more: Partial<Node> = {}): Node =>
+const sourceFile = (path: string, open: (fid: Fid) => ByteSource, more: Partial<Node> = {}): Node =>
 	readFile(path, {
 		open(fid: Fid) {
-			fid.aux = open();
+			fid.aux = open(fid);
 		},
 		read: (fid, offset, count) => (fid.aux as ByteSource).read(offset, count),
 		clunk: (fid) => (fid.aux as ByteSource).close(),
@@ -94,23 +97,28 @@ const sourceFile = (path: string, open: () => ByteSource, more: Partial<Node> = 
 const seconds = (at: number | undefined): Partial<Node> =>
 	at === undefined ? {} : { mtime: () => Math.floor(at / 1000) };
 
-/** The folder of the files whose path starts with `prefix` ("" or "a/b/"). */
-function filesDir(path: string, files: DeliveredFile[], prefix = ""): Node {
+/** The folder of the artifact's files whose path starts with `prefix` ("" or "a/b/"). */
+function filesDir(path: string, a: Delivered, prefix = ""): Node {
+	const open = (f: DeliveredFile) => (fid: Fid) => {
+		const why = a.closed?.(fid.uname);
+		if (why) throw new Error(`permission denied: ${why}`);
+		return f.open();
+	};
 	return dir(path, () => {
 		const names = new Map<string, DeliveredFile | undefined>();
-		for (const f of files) {
+		for (const f of a.files) {
 			if (!f.path.startsWith(prefix)) continue;
 			const [name = "", ...rest] = f.path.slice(prefix.length).split("/");
 			names.set(name, rest.length ? undefined : f);
 		}
 		return [...names].map(([name, f]) =>
 			f
-				? sourceFile(`${path}/${name}`, () => f.open(), {
+				? sourceFile(`${path}/${name}`, open(f), {
 						mode: f.exec ? 0o555 : 0o444,
 						length: () => f.size,
 						...seconds(f.at),
 					})
-				: filesDir(`${path}/${name}`, files, `${prefix}${name}/`),
+				: filesDir(`${path}/${name}`, a, `${prefix}${name}/`),
 		);
 	});
 }
@@ -127,7 +135,7 @@ function artifactDir(path: string, a: Delivered): Node {
 		text("id", `${a.id}\n`),
 		text("name", `${a.name}\n`),
 		...(body ? [body] : []),
-		filesDir(`${path}/files`, a.files),
+		filesDir(`${path}/files`, a),
 	];
 	return {
 		...dir(path, () => list),

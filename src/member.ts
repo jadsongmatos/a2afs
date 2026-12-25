@@ -3,7 +3,6 @@
 // (board/files.ts, over 9P): post_message, read_board, swarm_wait (a terminating call that parks
 // the member) and whois, which says who a name on the board is, from the run and the member's
 // contacts (contacts.ts).
-import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -11,8 +10,8 @@ import { Type } from "typebox";
 import { ASK_FIELDS, asked, askedWords, nextText, skillText } from "./asking.ts";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
-import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
-import { folderFiles } from "./controller/folders.ts";
+import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
+import { copyNow } from "./copy.ts";
 import { bashRefusal } from "./guard.ts";
 import {
 	homeOf,
@@ -29,9 +28,11 @@ import { signerOf } from "./identity.ts";
 import { thisComputer } from "./introduction.ts";
 import { mailFor } from "./mail/maildir.ts";
 import { namesIn, shownText } from "./message.ts";
+import { closedCommits, closedWork, openedWords, readNs, shortWhat, spacesIn } from "./ns.ts";
 import { inProject, inside, landsAt, ownCopy, toolPath } from "./paths.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
+import { commandsRan } from "./ran.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
@@ -62,11 +63,15 @@ export const ENV = {
 	branches: "SWARMFS_BRANCHES",
 	/** The top of the user's checkout or project folder: the member's workspace has its own copy of those files. */
 	project: "SWARMFS_PROJECT",
+	/** The file that says what its teammates have opened to it of their work (ns.ts). */
+	ns: "SWARMFS_NS",
+	/** What it can send copies of (copy.ts): "commit", "files", or nothing for one that has no work of its own. */
+	copies: "SWARMFS_COPIES",
 	/** "1" when the run's agents may suggest new ones to the user. */
 	suggest: "SWARMFS_SUGGEST",
-	/** "1" for a verifier in a git repository: report with each post where its last command ran. */
+	/** In a git repository, how it says where its last command ran: "1" for a verifier, else "clean" (ran.ts). */
 	reportHead: "SWARMFS_REPORT_HEAD",
-	/** "1" for a verifier outside git: report with each post its folder before and after its last command. */
+	/** Outside git, the folder whose files it says that of: "1" for a verifier's own, else a path (ran.ts). */
 	reportFolder: "SWARMFS_REPORT_FOLDER",
 } as const;
 
@@ -121,19 +126,23 @@ export const asInWorkspace = <T extends { path: string }>(files: readonly T[], c
 		return path ? { ...f, path } : f;
 	});
 
-export const formatEntry = (e: BoardEntry): string => {
+/** A post, as an agent reads it: with its own namespace, the file `ns`, it says where what the post opens to it is. */
+export const formatEntry = (e: BoardEntry, ns?: string): string => {
 	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
 	const introduces = e.introduces ? [`introduces @${e.introduces}`] : [];
-	const about = [...(e.ref ? [`re #${e.ref}`] : []), ...askedWords(e), ...introduces].join(", ");
+	const about = [...(e.ref ? [`re #${e.ref}`] : []), ...askedWords(e), ...openedWords(e, ns), ...introduces].join(", ");
 	return `#${e.seq} @${e.from}${to} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
 };
 
 /** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
-export const postedText = (e: BoardEntry): string =>
-	`Posted #${e.seq}${e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : ""}.${nextText(e)}`;
+export const postedText = (e: BoardEntry): string => {
+	const to = e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : "";
+	const copy = e.copy ? `, with a copy of your ${e.copy.startsWith("files") ? "files" : shortWhat(e.copy)}` : "";
+	return `Posted #${e.seq}${to}${copy}.${nextText(e)}`;
+};
 
-export const formatPage = (page: BoardPage): string =>
-	page.entries.length ? page.entries.map(formatEntry).join("\n\n") : `No posts after #${page.last}.`;
+export const formatPage = (page: BoardPage, ns?: string): string =>
+	page.entries.length ? page.entries.map((e) => formatEntry(e, ns)).join("\n\n") : `No posts after #${page.last}.`;
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 const withNote = (t: string, note?: string) => (note ? `${t}\n\n${note}` : t);
@@ -141,7 +150,8 @@ const withNote = (t: string, note?: string) => (note ? `${t}\n\n${note}` : t);
 /**
  * Why a member's write or edit to `path` is refused, or undefined when it is allowed: members
  * change files only in their own workspace (cwd: a worktree, its own folder, or the checkout a
- * shared member works in) and in its private scratch folder. The check follows Pi's own path
+ * shared member works in), in its private scratch folder and in the spaces that it shares with
+ * teammates (ns.ts). The check follows Pi's own path
  * rules and symbolic links, so a link inside the workspace cannot point a write elsewhere, and
  * refuses files with other hard links, which an in-place write would change too. A brief that
  * names an absolute path into the user's checkout would otherwise send a worker's writes there.
@@ -157,17 +167,18 @@ export function outsideWorkspace(
 	scratch?: string,
 	home?: string,
 	project?: string,
+	spaces: readonly string[] = [],
 ): string | undefined {
 	const abs = toolPath(path, cwd);
 	const target = landsAt(abs);
-	const roots = [cwd, ...(scratch ? [scratch] : []), ...(home ? [home] : [])].map((r) => landsAt(r) ?? r);
+	const roots = [cwd, ...(scratch ? [scratch] : []), ...(home ? [home] : []), ...spaces].map((r) => landsAt(r) ?? r);
 	if (target && roots.some((r) => inside(r, target))) {
 		const st = lstatSync(target, { throwIfNoEntry: false });
 		if (st?.isFile() && st.nlink > 1)
 			return `${path} has other hard links, so writing it would change files outside your workspace too. Write a new file instead.`;
 		return undefined;
 	}
-	const where = `your workspace (${cwd})${scratch ? ` or your scratch folder (${scratch})` : ""}`;
+	const where = `your workspace (${cwd})${scratch ? ` or your scratch folder (${scratch})` : ""}${spaces.length ? ` or a space you share (${spaces.join(", ")})` : ""}`;
 	const rule = "Write only there, and name files by their path relative to your workspace.";
 	return `${path} is outside ${where}${target ? "" : ", or goes through a broken symbolic link"}. ${ownCopy(abs, cwd, project) ?? rule}`;
 }
@@ -230,11 +241,31 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	}
 	const session = process.env[ENV.session];
 	const userSocket = userSocketOf(addr);
-	const others = othersFiles(member, {
+	const secret = othersFiles(member, {
 		...(session ? { sessions: { root: dirname(session), own: session } } : {}),
 		piSessions: true,
 		...(userSocket ? { userSocket } : {}),
 	});
+	// Nor does it see a teammate's work until that teammate opens it (ns.ts): what is open is in a file of
+	// the run's, read at each call, since a post may have opened more.
+	const ns = process.env[ENV.ns];
+	const team = process.env[ENV.team];
+	const closed = ns ? closedWork(ns, team) : undefined;
+	const others = (abs: string) => secret(abs) ?? closed?.(abs);
+	const refs = process.env[ENV.refs];
+	const own = process.env[ENV.own];
+	const commits = (words: readonly string[]) =>
+		ns && refs && team
+			? closedCommits(words, {
+					cwd: process.cwd(),
+					refs,
+					team,
+					...(own ? { own } : {}),
+					branches: readBranches() ?? [],
+					ns: readNs(ns),
+				})
+			: undefined;
+	const spaces = () => (ns ? spacesIn(ns) : []);
 	// A member's instructions are AGENTS.md files only: the project's, as Pi finds them, and no
 	// CLAUDE.md. Its soul and memory come after them, each in a section of its own.
 	// The member's contacts (contacts.ts): when it starts work, its process adds the run's other
@@ -296,14 +327,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}
 		return mail && { message: { customType: "swarm-mail", content: mail.text, display: true } };
 	});
-	// Outside git, the verifier reports with each post its folder just before its last bash command
-	// started and just after it ended (`ran`): a sign-off counts only for workers' files that were in
-	// its folder, unchanged, the whole time that command ran, so a copy made by the command itself
-	// (`run checks && cp ../worker-1/app.py .`) is not credited as tested.
-	const byFolder = process.env[ENV.reportFolder] === "1";
-	const snapshots = new Map<string, Record<string, string>>();
-	let ran: { before: Record<string, string>; after: Record<string, string> } | undefined;
-	const snapshot = () => Object.fromEntries(folderFiles(process.cwd()));
+	// Where its bash commands ran goes with its posts (ran.ts): the controller credits a sign-off or a
+	// review only to what the last one ran on. In git, a verifier's must be at the commit that its checkout
+	// is at when it posts: one that was moved after the tests ran (a wake, or swarm_wait handing over
+	// posts) was not tested. Without git, the workers' files must have been there, unchanged, all through it.
+	const ran = commandsRan({ head: process.env[ENV.reportHead], folder: process.env[ENV.reportFolder] });
 	pi.on("tool_call", (event, ctx) => {
 		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 		const env = process.env;
@@ -320,9 +348,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				home,
 				project: env[ENV.project],
 				others,
+				commits,
+				spaces: spaces(),
 			});
 			if (why) return { block: true, reason: why };
-			if (byFolder) snapshots.set(event.toolCallId, snapshot());
+			ran.starts(event.toolCallId);
 			return undefined;
 		}
 		const path = (event.input as { path?: unknown }).path;
@@ -330,35 +360,12 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		const theirs = others(toolPath(path, process.cwd()));
 		if (theirs) return { block: true, reason: `Refused: ${theirs}` };
 		if (event.toolName !== "write" && event.toolName !== "edit") return;
-		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home, env[ENV.project]);
+		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home, env[ENV.project], spaces());
 		return why ? { block: true, reason: why } : undefined;
 	});
-	// The verifier, in any git workspace (a detached checkout of its own, a worktree on its own
-	// branch, or the shared checkout), reports with each post the commit its checkout was at when its
-	// last bash command ended. The controller credits a sign-off only to that commit, and only if the
-	// checkout is still there: a checkout moved after the tests ran (a wake, or swarm_wait handing
-	// over posts) was not tested.
-	let tested: string | undefined;
-	const follows = process.env[ENV.reportHead] === "1" || byFolder;
-	if (follows)
-		pi.on("tool_result", (event) => {
-			if (event.toolName !== "bash") return;
-			if (byFolder) {
-				const before = snapshots.get(event.toolCallId);
-				snapshots.delete(event.toolCallId);
-				ran = before ? { before, after: snapshot() } : undefined;
-				return;
-			}
-			try {
-				tested = execFileSync("git", ["rev-parse", "--verify", "-q", "HEAD^{commit}"], {
-					cwd: process.cwd(),
-					encoding: "utf8",
-					stdio: ["ignore", "pipe", "ignore"],
-				}).trim();
-			} catch {
-				tested = undefined;
-			}
-		});
+	pi.on("tool_result", (event) => {
+		if (event.toolName === "bash") ran.ended(event.toolCallId, String(event.input.command ?? ""));
+	});
 	const tools = readTools();
 	const texts = (name: BoardTool, base: ToolText) => {
 		const t = toolText(tools, name, base);
@@ -395,22 +402,31 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				}),
 			),
 			introduces: Type.Optional(Type.String({ description: INTRODUCES })),
+			copy: Type.Optional(
+				Type.Boolean({
+					description:
+						"true sends a copy of your work to those this post is to: in git your latest commit, else the files of your folder as they are now. No teammate sees your work before you send it one",
+				}),
+			),
 			...ASK_FIELDS,
 		}),
 		// One at a time with the member's other calls: a bash command in the same batch has ended
-		// (and `tested` says where) before the post is made.
+		// (and `ran` says where) before the post is made.
 		executionMode: "sequential",
 		async execute(_id, params) {
+			const work = asked(params);
+			const sent = params.copy ? await copyNow(process.env[ENV.copies]) : undefined;
 			const { entry, note } = await board.post({
 				text: params.text,
 				...(params.to ? { to: params.to.flatMap(namesIn) } : {}),
-				...asked(params),
+				...work,
+				...(sent ? { copy: sent.copy } : {}),
 				...(params.ref ? { ref: params.ref } : {}),
 				...(params.introduces ? { introduces: params.introduces } : {}),
-				...(follows && tested ? { tested } : {}),
-				...(byFolder && ran ? { ran } : {}),
+				...ran.said(work.review),
 			});
-			return { content: text(withNote(postedText(entry), note)), details: { seq: entry.seq } };
+			const notes = [sent?.note, note].filter(Boolean).join("\n\n");
+			return { content: text(withNote(postedText(entry), notes)), details: { seq: entry.seq } };
 		},
 	});
 
@@ -426,7 +442,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			if (params.skill) return { content: text(skillText(params.skill, await board.agents(), member)), details: {} };
 			const name = (params.name ?? "").trim().replace(/^@/, "");
 			if (!name) throw new Error(WHOIS.neither);
-			const contacts = await meet();
+			const contacts = asNow(await meet());
 			const here = await board.contact(name);
 			const cards = here ? [] : hostCards(name);
 			const answer = whoisText(name, here ? { text: here } : undefined, contacts, cards, loadContacts(member));
@@ -474,7 +490,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		async execute(_id, params) {
 			const { page, note } = await board.read(params.after, params.limit);
 			await learn(page.entries);
-			return { content: text(withNote(formatPage(page), note)), details: { last: page.last } };
+			return { content: text(withNote(formatPage(page, ns), note)), details: { last: page.last } };
 		},
 	});
 
@@ -503,7 +519,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				return {
 					content: text(
 						withNote(
-							`New posts for you, so you are not parked:\n\n${reply.unread.map(formatEntry).join("\n\n")}`,
+							`New posts for you, so you are not parked:\n\n${reply.unread.map((e) => formatEntry(e, ns)).join("\n\n")}`,
 							reply.note,
 						),
 					),

@@ -1,7 +1,7 @@
 // The agents of another computer (src/remote), used as this host's own: two hosts in one process, each
 // with an agent folder of its own, connected through 127.0.0.1. test/remote-link.test.ts has the
 // connection itself, and test/remote-names.test.ts the hosts file and the names.
-import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, connect as netConnect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ import { agentsUp, letterText } from "../src/board/outside.ts";
 import { whoisText } from "../src/contacts.ts";
 import { eventOf, makeKey, postTemplate, publicKeyOf, Signer, signerOf, verifyEvent } from "../src/identity.ts";
 import { cardContent, signCard } from "../src/introduction.ts";
+import { changeText, giveKey, signChange } from "../src/keys/changes.ts";
+import { changesPath } from "../src/keys/revoked.ts";
 import { attrValue, attrValues, Ndb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
 import { OREAD, OWRITE } from "../src/ninep/fcall.ts";
@@ -24,6 +26,8 @@ import type { Lookup } from "../src/remote/resolve.ts";
 import { Remote } from "../src/remote/service.ts";
 import type { BoardEntry } from "../src/types.ts";
 import { newHost, type Run, startRun, until } from "./helpers/run.ts";
+
+const K = (c: string) => c.repeat(64);
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -614,6 +618,114 @@ describe("whom a computer lets in", () => {
 	});
 });
 
+describe("a key that the user revokes", () => {
+	it("takes an agent of another computer off, with its posts, and then that computer, on the open connections", async () => {
+		const [a, b] = [computer(), computer()];
+		const there = await b.run(["tester", "helper"]);
+		await connected(a, b);
+		const here = await a.run(["worker-1"]);
+		const ask = async (to: string) =>
+			(await here.member("worker-1").post({ to: [to], text: `please test, ${to}` })).entry;
+		const asked = await ask("tester");
+		const got = await there.postBy("worker-1");
+		await ask("helper");
+
+		a.registry.revoked.add(publicKeyOf("tester", b.env)!, { name: "tester" });
+		expect(a.names()).not.toContain("tester");
+		const { entry } = await there.member("tester").post({ to: ["worker-1"], ref: got.seq, text: "it passes" });
+		const why = await until(() => there.outside.missedBy(entry.seq, "worker-1"));
+		expect(why).toMatch(/^the user there revoked the key of tester on \d+ \w+ \d{4}$/);
+		expect(here.board.entries.filter((e) => e.from !== "worker-1")).toEqual([]);
+		await until(() => a.remote.text().includes("lab: its tester is left out: the user revoked the key of @tester"));
+		// Nor does it come back with the next lists, while the other one is there as before.
+		await until(() => a.names().includes("helper"));
+		expect(a.names().sort()).toEqual(["helper", "worker-1"]);
+		await expect(ask("tester")).rejects.toThrow("Unknown member @tester");
+
+		a.registry.revoked.add(b.key, { sys: "lab" });
+		await until(() => !a.names().includes("helper"));
+		expect(a.remote.text()).toContain("- sys=lab is not accepted: its key was revoked on ");
+		expect(asked.seq).toBe(1);
+	});
+
+	it("ends every connection when it is this computer's own, and nobody can connect with it", async () => {
+		const [a, b] = [computer(), computer()];
+		await b.run(["tester"]);
+		await connected(a, b);
+		await until(() => a.names().includes("tester"));
+		const at = b.remote.listening!;
+		b.registry.revoked.add(b.key, { name: "user" });
+		await expect(wire(a, b)).rejects.toThrow();
+		await until(() => !a.names().includes("tester"));
+		await until(() => b.remote.listening === undefined);
+		const signal = AbortSignal.timeout(2000);
+		const dialed = dialTls(at, { signer: signerOf("user", a.env), pubkey: b.key, way: "ask", signal });
+		await expect(dialed).rejects.toThrow("connection refused");
+		expect(b.remote.text()).toMatch(
+			/^This computer's key: \w{64}\. It is not believed any more: you revoked your own key on \d+ \w+ \d{4}\. \/swarm new-key user makes a new one\.\n/,
+		);
+		expect(b.remote.text()).toContain("this computer's own key was revoked on ");
+		expect(b.remote.text()).not.toContain("To accept a computer");
+	});
+});
+
+describe("a new key", () => {
+	it("leaves an agent of another computer the name it has here, and those that knew it know it still", async () => {
+		const [a, b] = [computer(), computer()];
+		// This computer has a tester of its own, so the other's has another name here.
+		const here = await a.run(["tester", "worker-1"]);
+		const first = await b.run(["tester"]);
+		await connected(a, b);
+		await until(() => a.names().includes("tester-lab"));
+		await here.member("worker-1").post({ to: ["tester-lab"], text: "please test the parser" });
+		const got = await first.postBy("worker-1");
+		await first.member("tester").post({ to: ["worker-1"], ref: got.seq, text: "which one?" });
+		const asked = await here.postBy("tester-lab");
+		await first.end();
+		await until(() => !a.names().includes("tester-lab"));
+
+		const old = publicKeyOf("tester", b.env)!;
+		const { pubkey } = giveKey("tester", b.env);
+		const again = await b.run(["tester"]);
+		await until(() => a.names().includes("tester-lab"));
+		expect(a.names().filter((n) => n?.startsWith("tester"))).toHaveLength(2);
+		expect(attrValue(a.registry.search("agent", "tester-lab")[0]!.entry, "pubkey")).toBe(pubkey);
+		// The other computer gave what the old key signed, and it is kept here by the name that the agent has here.
+		const kept = readFileSync(changesPath(a.dir), "utf8");
+		expect(kept).toMatch(new RegExp(`^was=${old} pubkey=${pubkey} changed=\\S+ sig=\\S+ name=tester sys=lab\\n$`));
+		expect(readFileSync(join(a.dir, "ndb", "names"), "utf8")).toBe(
+			`name=tester-lab agent=tester sys=lab pubkey=${pubkey}\n`,
+		);
+		await here.member("worker-1").post({ to: ["tester-lab"], ref: asked.seq, text: "the one for ndb" });
+		expect(await again.postBy("worker-1", "the one for ndb")).toMatchObject({ to: ["tester"] });
+		const known = (await here.member("worker-1").contact("tester-lab")) ?? "";
+		expect(whoisText("tester-lab", { text: known }, [])).toMatch(
+			/@tester-lab changed its key on \d+ \w+ \d{4}\. The old one signed that this one is its own, so it is the same agent\./,
+		);
+	});
+
+	it("of a computer's user is accepted by no other computer, until that one's user writes it in their file", async () => {
+		const [a, b] = [computer(), computer()];
+		await b.run(["tester"]);
+		await connected(a, b);
+		await until(() => a.names().includes("tester"));
+		const { pubkey } = giveKey("user", a.env);
+		await until(() => !a.names().includes("tester"));
+		await until(() => /lab \(key \w+…\): does not answer: /.test(a.remote.text()));
+		expect(a.remote.text()).toContain(`This computer's key: ${pubkey}`);
+		// Though it holds what the old key signed, nothing there takes the new one in its place.
+		await nextTurns();
+		expect(b.remote.text()).toContain("home (key");
+		expect(existsSync(changesPath(b.dir))).toBe(false);
+		expect(a.names()).toEqual([]);
+
+		const at = b.remote.listening!.split("!").at(-1);
+		b.accept(`listen=tcp!127.0.0.1!${at}\n\nsys=home pubkey=${pubkey}\n\toffer=*\n`);
+		await until(() => a.names().includes("tester"));
+		await until(() => b.remote.text().includes(`home (key ${pubkey.slice(0, 8)}…): connected`));
+	});
+});
+
 describe("a post cut on its way", () => {
 	it("is not sent half written, and says so when it did not arrive", async () => {
 		const [a, b] = [computer(), computer()];
@@ -937,6 +1049,41 @@ describe("what comes from another computer", () => {
 		// The status says whose it is here, on one line.
 		const c = await a.dialAt("bad");
 		expect(await c.readText("agents/bad/status")).toBe("agent=bad role=user activity=x\n");
+	});
+
+	it("cannot say that a key of someone else's is followed by its agent's, nor with a statement that is not signed so", async () => {
+		const a = computer();
+		await a.run(["worker-1"]);
+		const [agent, before, third] = [Signer.generate(), Signer.generate(), Signer.generate()];
+		const change = (by: Signer, was = by.pubkey) => ({ ...signChange(by, agent.pubkey), was });
+		const lists: string[] = [];
+		// The last one is the only one that is so: its agent had that key before.
+		const said = [
+			// The key of an agent of this computer, that of its user, one that the user has revoked, and forged ones.
+			change(signerOf("worker-1", a.env)),
+			change(signerOf("user", a.env)),
+			change(third),
+			change(third, before.pubkey),
+			{ ...change(before), at: "2026-12-01T00:00:00Z" },
+			change(before),
+		];
+		a.registry.revoked.add(third.pubkey, { name: "worker-9" });
+		for (const x of said) lists.push(`agent=w pubkey=${agent.pubkey}\n\n${changeText(x)}\nend=1\n\n`);
+		// One of another key than its agent's is of no use to it either, and what is no statement is nothing.
+		lists.splice(4, 0, `agent=w pubkey=${agent.pubkey}\n\n${changeText(signChange(before, K("e")))}\nend=1\n\n`);
+		lists.splice(5, 0, `agent=w pubkey=${agent.pubkey}\n\nwas=x pubkey=${agent.pubkey}\n\nwas=\n\nend=1\n\n`);
+		let n = 0;
+		await hostile(a, () => {
+			const text = lists[n];
+			if (text === undefined) return new Promise<Uint8Array>(() => {});
+			n++;
+			return Buffer.from(text);
+		});
+		const file = changesPath(a.dir);
+		await until(() => n === lists.length && existsSync(file));
+		const kept = readFileSync(file, "utf8");
+		expect(kept).toBe(changeText({ ...said.at(-1)!, name: "w", sys: "lab" }));
+		expect(a.names().sort()).toEqual(["w", "worker-1"]);
 	});
 
 	it("cannot be the signed card of someone else, nor one that names a third computer", async () => {

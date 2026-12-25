@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
 import { skillText } from "../asking.ts";
 import {
@@ -17,20 +17,22 @@ import {
 } from "../board/files.ts";
 import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
-import { answersTo, type Standing, type TaskSource } from "../board/tasks.ts";
+import type { Standing, TaskSource } from "../board/tasks.ts";
 import { cardText, memberCard, writesSpecs } from "../card.ts";
-import { type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
+import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
 import { authMessage, checkAuthAnswer, makeKey, publicKeyOf, signerOf } from "../identity.ts";
 import { cardContent, introducedTo, signCard, thisComputer, withCard } from "../introduction.ts";
+import { aboutKey, latestKey } from "../keys/changes.ts";
 import { mailboxes } from "../mail/maildir.ts";
 import { formatEntry } from "../member.ts";
 import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
 import { mirror } from "../ninep/mirror.ts";
 import { type AuthConversation, NONE, Server } from "../ninep/server.ts";
+import { closedCommits, closedWork, nsFile, readNs } from "../ns.ts";
 import { shellPath } from "../paths.ts";
-import { leadOf, planMember, relativeBrief } from "../plan.ts";
+import { isSession, leadOf, planMember, relativeBrief, sessionOf } from "../plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
@@ -39,6 +41,7 @@ import type { AgentAsk, Decision, Suggestion } from "../suggestion.ts";
 import {
 	addUsage,
 	type BoardEntry,
+	DEFAULT_AGENT,
 	fullModelId,
 	type MemberId,
 	type MemberState,
@@ -54,7 +57,8 @@ import {
 } from "../types.ts";
 import { VERSION } from "../version.ts";
 import { deliveries } from "./deliveries.ts";
-import { type Collected, collectFolder, folderFiles, folderState, hasFiles } from "./folders.ts";
+import { names, type RunNow, stillMissing, type Unmet, unanswered } from "./ending.ts";
+import { type Collected, collectFolder } from "./folders.ts";
 import {
 	addScratchWorktree,
 	addWorktree,
@@ -62,7 +66,6 @@ import {
 	checkoutChanges,
 	checkoutState,
 	cleanupWorktrees,
-	fewPaths,
 	findGit,
 	git,
 	gitWrapper,
@@ -70,13 +73,15 @@ import {
 	repoRoot,
 	setAside,
 	snapshotCommit,
-	uncommitted,
 	type Worktree,
 } from "./git.ts";
 import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
 import { checkMonitor, DEFAULT_RULES, ModelWait, type MonitorRules } from "./monitor.ts";
 import { clockTime, ENDED, endedText, lastingError, shortError, waitText } from "./resume.ts";
+import { type Reviewer, Reviews } from "./reviews.ts";
+import { mayTakePart, RevokedInRun } from "./revoked.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
+import { Sharing } from "./sharing.ts";
 import { failureWords, SilenceWatch } from "./silence.ts";
 import { Suggestions } from "./suggestions.ts";
 
@@ -86,9 +91,9 @@ export interface ControllerOptions {
 	policy: SwarmPolicy;
 	/**
 	 * The coordinator's usage since the run started, from its session (compaction included), in place of
-	 * the sum of the responses passed to recordCoordinatorUsage.
+	 * the sum of the responses passed to recordSessionUsage.
 	 */
-	coordinatorUsage?: () => Usage;
+	sessionUsage?: () => Usage;
 	/** How to run Pi: the executable and leading arguments (e.g. node and Pi's cli.js), or one per member. */
 	pi: PiCommand | ((member: PlanMember) => PiCommand);
 	/** Path to src/member.ts, loaded into every child. */
@@ -108,6 +113,8 @@ export interface ControllerOptions {
 	monotonic?: () => number;
 	rules?: MonitorRules;
 	monitorIntervalMs?: number;
+	/** How often the run looks at which keys the user has revoked (revoked.ts), in ms. Default: every second. */
+	revokedLookMs?: number;
 	/**
 	 * How long swarm_finish waits for members' turns in progress to end before it aborts them
 	 * (default 10s): a member that is committing gets to finish the commit.
@@ -117,12 +124,12 @@ export interface ControllerOptions {
 	/**
 	 * Posts that mention the coordinator, to deliver into the user's session. They are handed over
 	 * only between the session's turns, when the controller has admitted a new coordinator turn
-	 * (`triggerTurn`, its slot reserved until setCoordinatorBusy(false)); posts that arrive
+	 * (`triggerTurn`, its slot reserved until setSessionBusy(false)); posts that arrive
 	 * mid-turn wait for it to end. `resumed` is set when the turn resumes one the model's API cut
 	 * short: a note that says so, to go before the posts, which are those the failed turn had,
 	 * again, and any that came since (there may be none).
 	 */
-	onCoordinatorMention?: (entries: BoardEntry[], opts: { triggerTurn: boolean; resumed?: string }) => void;
+	onSessionPosts?: (entries: BoardEntry[], opts: { triggerTurn: boolean; resumed?: string }) => void;
 	/** A new stall alert was posted. */
 	onAlert?: (report: StallReport, entry: BoardEntry) => void;
 	/**
@@ -197,6 +204,8 @@ const resumeActivity = (r: Resume) =>
 
 /** A member in a system post: without the @, so that the post wakes no one. */
 const who = (id: MemberId) => (id === "coordinator" ? "The coordinator" : id);
+/** What a member that was stopped shows, by why it was, whatever its process still did until it ended. */
+const STOPPED = { stopped: "stopped by you", revoked: "stopped: its key is revoked" } as const;
 
 interface Member {
 	plan: PlanMember;
@@ -314,11 +323,10 @@ export const runIdFor = (plan: SwarmPlan, now: number): string => {
  */
 export function workspaceText(m: PlanMember, cwd: string, noGit = false, root = cwd, branch?: string): string {
 	if (noGit) {
-		const others = `your teammates' folders next to it (${dirname(cwd)}/<name>)`;
 		if (m.workspace.kind === "folder")
 			return m.role === "verifier"
-				? `your own folder at ${cwd}, for your tests and notes. Read the workers' work in ${others} and the project folder at ${root}, but never change their files: to run it, copy their files into your own folder.`
-				: `your own folder at ${cwd}. Write files only there. You may read the project folder at ${root} and ${others}. When the run ends, every member's folder is copied into ${root}/swarm-output/.`;
+				? `your own folder at ${cwd}, for your tests and notes. You may read the project folder at ${root}, but never change its files. The workers send you copies of theirs: to run those, copy them into your own folder.`
+				: `your own folder at ${cwd}. Write files only there. You may read the project folder at ${root}. When the run ends, every member's folder is copied into ${root}/swarm-output/.`;
 		return `this session, in the project folder at ${root}. It is not a git repository: each member works in a folder of its own, under ${join(root, ".pi", "swarms")}.`;
 	}
 	const team = branch ? `\`${branch}\`` : "the team branch";
@@ -364,7 +372,8 @@ export function promptVars(
 	root = cwd,
 	specWriters?: readonly MemberId[],
 ): Vars {
-	const team = plan.members.filter((x) => x.role !== "monitor");
+	// The session's agent has no part of the work in a run without a coordinator, so it is no teammate.
+	const team = plan.members.filter((x) => x.role !== "monitor" && x.role !== "session");
 	const others = team.filter((x) => x.id !== m.id);
 	const ofRole = (r: PlanMember["role"]) => team.filter((x) => x.role === r).map((x) => x.id);
 	return {
@@ -378,6 +387,7 @@ export function promptVars(
 		branch,
 		own_branch: m.workspace.branch ?? branch,
 		example: others[0]?.id ?? m.id,
+		session: sessionOf(plan),
 		coordinator: ofRole("coordinator")[0] ?? leadOf(plan),
 		verifier: ofRole("verifier")[0] ?? leadOf(plan),
 		workers: ofRole("worker")
@@ -428,7 +438,7 @@ const minutesOf = (ms: number) => Math.max(0, Math.round(ms / 60_000));
  * Posts the coordinator may make in one turn with no member posting in between: members read them
  * only once its turn ends, so the last one ends its turn.
  */
-export const COORDINATOR_POSTS_PER_TURN = 5;
+export const SESSION_POSTS_PER_TURN = 5;
 /** Refused swarm_finish calls in a row, with nothing posted or landed by members between them, that end the run. */
 export const REFUSALS_WITHOUT_PROGRESS = 3;
 /**
@@ -451,22 +461,6 @@ export interface FinishRefusal {
 const ENDS_ITSELF = {
 	finish: "This run ends by itself once every task has its result and the work is signed off.",
 	finish_now: "there is nothing to call: the run ends by itself",
-};
-
-/** Something a finish still lacks, and the members who can do something about it. */
-interface Unmet {
-	text: string;
-	who: MemberId[];
-}
-
-/** Why a no-git sign-off whose last command did not run on the workers' files does not count. */
-const UNTESTED =
-	"the workers' files were not all in its folder, unchanged, both before its last command started and after it ended, so that command did not run on them (copy them in one command, then run the checks in the next).";
-
-/** "@a", "@a and @b", "@a, @b and @c". */
-const names = (ids: readonly MemberId[]): string => {
-	const at = ids.map((id) => `@${id}`);
-	return at.length > 1 ? `${at.slice(0, -1).join(", ")} and ${at.at(-1)}` : (at[0] ?? "");
 };
 
 /** What the coordinator's tool call returns once the run has ended because it could not go on. */
@@ -505,6 +499,8 @@ export class SwarmController implements SwarmSource {
 	readonly suggestions: Suggestions;
 	/** The run's file server (board/files.ts), and the private folder its socket is in. */
 	private server: Server;
+	/** What the run does about the keys that the user revokes while it goes. */
+	readonly revoked: RevokedInRun;
 	private files: ReturnType<typeof swarmFiles>;
 	private serverDir: string | undefined;
 	/** The dial string of the run's file server, once it is up: `unix!<private folder>/swarm`. */
@@ -514,14 +510,19 @@ export class SwarmController implements SwarmSource {
 	private userFiles: { server: Server; client: Client } | undefined;
 	/** Who gives out the run's work and gets its sign-off: the coordinator or, in a run without one, the user. */
 	private readonly lead: MemberId;
+	/**
+	 * The agent of the user's session, which is this process: the coordinator or, in a run without one, the
+	 * agent that Pi is open as, which takes part in the run as any other does.
+	 */
+	private readonly self: MemberId;
 	/** The user's folder of the run's files (mount.ts), once /swarm mount has been asked for. */
 	private folder: Promise<Mount> | undefined;
 	/** Where that folder is, while the files are there. */
 	mounted: string | undefined;
 	/** The user chose, for this run, to post without the coordinator (takeUserPosts). */
 	private userPostsTaken = false;
-	/** The coordinator's contacts (contacts.ts) as they were before this run. */
-	private coordinatorContacts: Contact[] = [];
+	/** The contacts (contacts.ts) of the session's agent as they were before this run. */
+	private sessionContacts: Contact[] = [];
 	private registry: Registry | undefined;
 	/** The members of a plan whose card lists the skill of writing specs, once looked up (specWriters). */
 	private writers: { plan: SwarmPlan; ids: MemberId[] } | undefined;
@@ -539,19 +540,22 @@ export class SwarmController implements SwarmSource {
 	private stalls: RunResults["stalls"] = [];
 	private monitorTimer: NodeJS.Timeout | undefined;
 	private monitorCheckedAt: number | undefined;
-	private coordinatorBusy = false;
+	/** The session is in a turn, whoever started it. */
+	private sessionBusy = false;
+	/** That turn is one that posts of the board's started (admit). */
+	private sessionWoken = false;
 	private budgetNoticed = false;
 	private maxTurnCost = 0;
 	private commit: string | undefined;
 	private root = "";
 	private clock: () => number;
 	private mono: () => number;
-	private coordinatorUsage: Usage = ZERO;
-	// The coordinator's usage once the run is over: set when it ends with the coordinator idle, or when
-	// the coordinator turn in flight at the end settles. Nothing later is the run's.
-	private coordinatorFinal: Usage | undefined;
-	private coordinatorQueued = false;
-	private coordinatorPosts = 0;
+	private sessionUsage: Usage = ZERO;
+	// The session's usage once the run is over: set when it ends with the session idle, or when the
+	// session's turn in flight at the end settles. Nothing later is the run's.
+	private sessionFinal: Usage | undefined;
+	private sessionQueued = false;
+	private sessionPosts = 0;
 	private branchHead: string | undefined;
 	private deadline: number | undefined;
 	private earlyFinish: RunResults["earlyFinish"];
@@ -563,31 +567,16 @@ export class SwarmController implements SwarmSource {
 	private ended: Promise<RunResults> | undefined;
 	/** A swarm_finish is being checked or has been accepted: a second call is refused. */
 	private finishing = false;
-	/** Counts the coordinator's turns, so a refusal repeated within one turn can end it. */
-	private coordinatorTurn = 0;
+	/** Counts the session's turns, so a refusal repeated within one turn can end it. */
+	private sessionTurn = 0;
 	private lastRefusal: { turn: number; unmet: string } | undefined;
 	/** Refused finishes in a row with the same members' progress (their last post and the team head). */
 	private refusals = { progress: "", count: 0 };
 	/** The coordinator's posts in its current turn since a member last posted. */
-	private coordinatorStreak = { turn: -1, posts: 0, refused: 0 };
+	private sessionStreak = { turn: -1, posts: 0, refused: 0 };
 	/** The explanation, once the run has ended because it could not go on (see endStuck). */
 	private stuckEnd: Promise<string> | undefined;
 	private stuckDetails: RunResults["cannotGoOn"];
-	/**
-	 * In a git repository: the commit the verifier's checkout was at when it posted each of its
-	 * results to the coordinator, by post number, and whether its last bash command ended there
-	 * (`tested`). A sign-off counts for the commit it was tested on, not the one its text names.
-	 */
-	private checkedAt = new Map<number, { at?: string; tested: boolean }>();
-	/**
-	 * Subfolder mode: the verifier's sign-offs, by post number. Each records the workers' files when
-	 * it was posted (`state`, and each file's fingerprint in `team`), why the verifier's folder did not
-	 * hold them as they were (`gap`; undefined when it did), and whether every one of them was in its
-	 * folder, unchanged, both just before its last bash command started and just after it ended
-	 * (`tested`). It is the folder equivalent of a git sign-off's commit: it counts only for files the
-	 * verifier's last command ran on. The verifier's own files (test output, notes) do not matter.
-	 */
-	private covered = new Map<number, { state: string; team: Map<string, string>; gap?: Unmet; tested: boolean }>();
 	/** A finish was refused while members worked: tell the coordinator when they have all stopped. */
 	private wakeWhenIdle = false;
 	/**
@@ -615,7 +604,7 @@ export class SwarmController implements SwarmSource {
 	 */
 	private failures = new Map<MemberId, Failures>();
 	/** The coordinator's read cursor when its turn started: a failed turn's posts are unread again. */
-	private coordinatorCursor = 0;
+	private sessionCursor = 0;
 	/** The SWARM.md layer every prompt and tool description comes from. */
 	/** The SWARM.md prompts; without git, their `(no git)` variants (set by start). */
 	prompts: SwarmPrompts;
@@ -626,6 +615,10 @@ export class SwarmController implements SwarmSource {
 	private noGit = false;
 	/** The team's shared branch: members land work on it, and it is what the run produces. */
 	readonly branch: string;
+	/** The checks of the team's work: the verifiers' sign-offs, and the reviews that agents ask of each other. */
+	private readonly reviews: Reviews;
+	/** What the agents have opened to each other of their work. */
+	private readonly sharing: Sharing;
 	results: RunResults | undefined;
 
 	constructor(private opts: ControllerOptions) {
@@ -642,8 +635,9 @@ export class SwarmController implements SwarmSource {
 			members: opts.plan.members.map((m) => this.inRun(m)),
 		};
 		this.lead = leadOf(opts.plan);
+		this.self = sessionOf(opts.plan);
 		const roster = opts.plan.members.filter((m) => m.role !== "monitor").map((m) => m.id);
-		if (this.lead !== USER && !roster.includes(this.lead)) roster.unshift(this.lead);
+		if (!roster.includes(this.self)) roster.unshift(this.self);
 		if (opts.plan.members.some((m) => m.role === "monitor")) roster.push("monitor");
 		this.board = new LocalBoard(this.runDir, roster, this.clock, opts.policy.board ?? { wake: ["mention"] });
 		this.registry =
@@ -689,6 +683,25 @@ export class SwarmController implements SwarmSource {
 				mail: mailboxes(opts.cwd, this.env),
 			});
 		this.board.outside = this.outside;
+		this.sharing = new Sharing({
+			runDir: this.runDir,
+			board: this.board,
+			workOf: (id) => this.workOf(this.members.get(id)),
+			gone: () =>
+				[...this.members.values()].filter((m) => m.state !== "starting" && !this.runs(m)).map((m) => m.plan.id),
+		});
+		this.reviews = new Reviews({
+			board: this.board,
+			lead: this.lead,
+			tasks: () => this.files.reviews!,
+			members: () => this.reviewers(),
+			opened: (owner, reader) => this.sharing.opened(owner, reader),
+			filesSent: (owner, reader) => this.sharing.filesSent(owner, reader),
+			team: () => {
+				if (this.noGit) return "folders";
+				return this.landsCommits ? { root: this.root, branch: this.branch, base: this.commit! } : "checkout";
+			},
+		});
 		this.files = swarmFiles({
 			...(this.outside ? { outside: this.outside, take: (letter) => this.outside!.take(letter) } : {}),
 			board: this.board,
@@ -696,7 +709,9 @@ export class SwarmController implements SwarmSource {
 			goal: this.plan.goal,
 			views: () => this.snapshot().members,
 			card: (id) => this.cardOf(id),
+			ns: (id) => this.sharing.text(id),
 			keys: () => [...this.pubkeys],
+			aboutKey: (pubkey) => aboutKey(pubkey, this.env),
 			signed: (id) => this.signedHere(id),
 			resolve: (query) => {
 				if (!this.registry) throw new Error("this run has no registry");
@@ -711,7 +726,19 @@ export class SwarmController implements SwarmSource {
 			attach: (uname, aname) => this.files.attach(uname, aname),
 			auth: (uname) => this.authConversation(uname),
 		});
+		this.revoked = new RevokedInRun({
+			env: this.env,
+			keys: () => this.pubkeys,
+			hangUp: (id) => this.server.hangUp(id),
+			isMember: (id) => this.members.has(id),
+			// It is off the host's list of who is up at once, for the programs that read the file themselves too.
+			stop: (id, text) => Promise.all([this.stopMember(id, text), this.register()]),
+			end: (why) => this.endStuck(why),
+			notice: (text) => opts.onNotice?.(text),
+			...(opts.revokedLookMs ? { lookMs: opts.revokedLookMs } : {}),
+		});
 		this.board.subscribe((e) => this.onPost(e));
+		this.subscribe(() => this.sharing.look());
 		this.subscribe(() => this.files.changed());
 		this.board.subscribe((e) => this.outside?.onPost(e));
 	}
@@ -735,12 +762,12 @@ export class SwarmController implements SwarmSource {
 				lastPost: m?.lastPost ?? this.lastPostBy(pm.id)?.seq,
 				lastPostAt: m?.lastPostAt ?? this.lastPostBy(pm.id)?.ts,
 			};
-			if (pm.role === "coordinator") {
+			if (isSession(pm)) {
 				return {
 					...base,
-					state: this.coordinatorBusy ? "working" : "waiting",
-					activity: `this session · ${this.coordinatorActivity()}`,
-					usage: this.coordinator(),
+					state: this.sessionBusy ? "working" : "waiting",
+					activity: `this session · ${this.sessionActivity()}`,
+					usage: this.sessionSpent(),
 					contextTokens: 0,
 				};
 			}
@@ -756,7 +783,7 @@ export class SwarmController implements SwarmSource {
 			return {
 				...base,
 				state: m?.state ?? "starting",
-				activity: m?.activity ?? "starting",
+				activity: m?.over && m.over !== "exited" ? STOPPED[m.over] : (m?.activity ?? "starting"),
 				usage: m?.usage ?? ZERO,
 				contextTokens: m?.contextTokens ?? 0,
 			};
@@ -782,10 +809,10 @@ export class SwarmController implements SwarmSource {
 		for (const l of this.listeners) l();
 	}
 
-	/** What the coordinator is doing, for its row: working, waiting to resume a failed turn, or parked. */
-	private coordinatorActivity(): string {
-		if (this.coordinatorBusy) return "working";
-		const f = this.failures.get("coordinator");
+	/** What the session is doing, for its row: working, waiting to resume a failed turn, or parked. */
+	private sessionActivity(): string {
+		if (this.sessionBusy) return "working";
+		const f = this.failures.get(this.self);
 		if (f?.resume) return resumeActivity(f.resume);
 		if (f?.halted) return failureWords(f.error).halted;
 		return "parked until you or an @mention";
@@ -798,126 +825,49 @@ export class SwarmController implements SwarmSource {
 		return undefined;
 	}
 
-	/**
-	 * Why the verifier's reports do not sign off on `head`, or undefined when one does: a sign-off
-	 * names that commit and was posted while the verifier's checkout was at it (recorded on posting).
-	 */
-	private async signOffGap(verifier: MemberId, reports: BoardEntry[], head: string): Promise<string | undefined> {
-		for (const e of reports.slice(-20).reverse()) {
-			const rec = this.checkedAt.get(e.seq);
-			if (rec?.at === head && rec.tested && (await this.namesCommit([e], head))) return undefined;
-		}
-		const sha = head.slice(0, 7);
-		const missing = `@${verifier} has not signed off on the last commit of \`${this.branch}\` (${sha})`;
-		const last = reports.at(-1);
-		if (!last)
-			return `${missing}: a sign-off is a post to @${this.lead} with kind result that names ${sha}, made while its checkout is at ${sha} (each wake moves it there).`;
-		const rec = this.checkedAt.get(last.seq);
-		if (rec?.at !== head)
-			return `${missing}: its last sign-off (#${last.seq}) was posted with its checkout at ${rec?.at?.slice(0, 7) ?? "no commit"}, so it covers that commit, not ${sha}. @mention it to check ${sha}: each wake moves its checkout there.`;
-		if (!rec.tested)
-			return `${missing}: its last sign-off (#${last.seq}) was posted at ${sha}, but none of its commands ran there after its checkout moved to it, so ${sha} was not tested. @mention it to run the tests at ${sha}.`;
-		return `${missing}: its last sign-off (#${last.seq}) was made at ${sha} but must name that commit.`;
-	}
-
-	/** Whether any of these posts names `commit` (a SHA or a prefix of 7 or more hex digits of it). */
-	private async namesCommit(posts: BoardEntry[], commit: string): Promise<boolean> {
-		for (const e of posts.slice(-20).reverse()) {
-			for (const sha of new Set(e.text.match(/\b[0-9a-f]{7,40}\b/gi) ?? [])) {
-				const named = await git(this.root, "rev-parse", "--verify", "-q", `${sha}^{commit}`).catch(() => undefined);
-				if (named === commit) return true;
-			}
-		}
-		return false;
-	}
-
-	/** The content of the workers' folders, as one hash, in subfolder mode. */
-	private workersState(): string {
-		return folderState(this.plan.members.filter((m) => m.role === "worker").map((m) => this.folderOf(m.id)));
-	}
-
-	/**
-	 * Subfolder mode: why the verifier's folder does not hold the workers' files as they are now, or
-	 * undefined when it does. Each worker file must be in it at the same path with the same content
-	 * (the verifier's own extra files do not matter). Two workers with different files at one path
-	 * cannot both be covered: the run would deliver both, so the coordinator must settle which counts.
-	 */
-	private coverage(verifier: MemberId, team = this.teamFiles()): Unmet | undefined {
-		const clip = (xs: string[]) =>
-			xs.length > 4 ? `${xs.slice(0, 4).join(", ")} and ${xs.length - 4} more` : xs.join(", ");
-		const conflicts = [...team].filter(([, versions]) => versions.size > 1);
-		if (conflicts.length)
-			return {
-				text: `${conflicts
-					.slice(0, 3)
-					.map(([rel, versions]) => `${names([...versions.values()].flat())} have different versions of ${rel}`)
-					.join(
-						"; ",
-					)}, so the run would deliver more than one. The worker who does not own the file deletes its copy, then @${verifier} copies the files again and checks them.`,
-				who: this.lead === USER ? [verifier] : [this.lead],
-			};
-		const mine = folderFiles(this.folderOf(verifier));
-		const missing: string[] = [];
-		const differ: string[] = [];
-		for (const [rel, versions] of team) {
-			const [hash, owners] = [...versions][0]!;
-			const at = `${rel} (@${owners[0]}'s)`;
-			if (!mine.has(rel)) missing.push(at);
-			else if (mine.get(rel) !== hash) differ.push(at);
-		}
-		if (!missing.length && !differ.length) return undefined;
-		const what = [
-			differ.length ? `${clip(differ)} ${differ.length === 1 ? "is" : "are"} not the same in its folder` : "",
-			missing.length ? `${clip(missing)} ${missing.length === 1 ? "is" : "are"} not in its folder` : "",
-		]
-			.filter(Boolean)
-			.join(", and ");
-		return {
-			text: `@${verifier} did not check the workers' files as they are: ${what}. It copies each worker's folder into its own unchanged (cp -r <their folder>/. .), runs the checks there, then signs off again.`,
-			who: [verifier],
-		};
-	}
-
-	/** Subfolder mode: the workers' files, by path, with each version's fingerprint and its owners. */
-	private teamFiles(): Map<string, Map<string, MemberId[]>> {
-		const team = new Map<string, Map<string, MemberId[]>>();
-		for (const w of this.plan.members.filter((m) => m.role === "worker")) {
-			for (const [rel, hash] of folderFiles(this.folderOf(w.id))) {
-				const versions = team.get(rel) ?? new Map<string, MemberId[]>();
-				versions.set(hash, [...(versions.get(hash) ?? []), w.id]);
-				team.set(rel, versions);
-			}
-		}
-		return team;
-	}
-
-	/**
-	 * Subfolder mode: why no sign-off of the verifier's covers the workers' files as they are now, or
-	 * undefined when one does (see `covered`).
-	 */
-	private coverageGap(verifier: MemberId, reports: BoardEntry[]): Unmet | undefined {
-		const state = this.workersState();
-		for (const e of reports.slice(-20).reverse()) {
-			const r = this.covered.get(e.seq);
-			if (r && !r.gap && r.tested && r.state === state) return undefined;
-		}
-		const v = [verifier];
-		const last = reports.at(-1);
-		const r = last && this.covered.get(last.seq);
-		if (!last || !r)
-			return { text: `@${verifier} has not signed off (a post to @${this.lead} with kind result).`, who: v };
-		if (r.state !== state)
-			return { text: `Files in the workers' folders changed after @${verifier}'s sign-off (#${last.seq}).`, who: v };
-		if (r.gap) return { text: `@${verifier}'s sign-off (#${last.seq}) does not count: ${r.gap.text}`, who: r.gap.who };
-		return {
-			text: `@${verifier}'s sign-off (#${last.seq}) does not count: ${UNTESTED} @mention it to run the checks again and sign off.`,
-			who: v,
-		};
-	}
-
 	/** A member's own folder in subfolder mode. */
 	private folderOf(id: MemberId): string {
 		return join(this.runDir, "folders", id);
+	}
+
+	/**
+	 * Where a member's own work is, which it can send copies of. A verifier has none, since what it has is
+	 * others' work; nor does one that works in a checkout that the members share, which all of them see.
+	 */
+	private workOf(m: Member | undefined): { worktree: string } | { folder: string } | undefined {
+		if (m?.plan.workspace.kind === "folder" && m.plan.role === "worker") return { folder: m.cwd };
+		return m?.plan.workspace.kind === "worktree" && m.worktree ? { worktree: m.worktree.path } : undefined;
+	}
+
+	/** The file that says what this session's agent sees of its teammates' work (../ns.ts). */
+	get ns(): string {
+		return nsFile(this.runDir, this.self);
+	}
+
+	/** Why a path, or what a git command shows, is work that a teammate has not opened to this session's agent. */
+	closed(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined } {
+		const { ns, branch: team } = this;
+		const branches = this.plan.members.flatMap((m) => m.workspace.branch ?? []);
+		const refs = `swarm/${this.runId}/`;
+		return {
+			work: closedWork(ns, this.landsCommits ? team : undefined),
+			commits: (words) => closedCommits(words, { cwd: this.root, refs, team, branches, ns: readNs(ns) }),
+		};
+	}
+
+	/** The workers and verifiers, for the checks of their work (reviews.ts). */
+	private reviewers(): Reviewer[] {
+		return this.plan.members.filter(isChildRole).map(({ id, role }) => {
+			const m = this.members.get(id);
+			return {
+				id,
+				verifier: role === "verifier",
+				cwd: this.noGit ? this.folderOf(id) : (m?.cwd ?? this.root),
+				...(m?.worktree ? { worktree: m.worktree.path } : {}),
+				scratch: join(this.runDir, "scratch", id),
+				runs: this.runs(m),
+			};
+		});
 	}
 
 	/**
@@ -948,6 +898,7 @@ export class SwarmController implements SwarmSource {
 	/** Create worktrees, spawn every member, post the briefs. A partial failure tears everything down. */
 	async start(): Promise<void> {
 		const plan = this.plan;
+		mayTakePart([...this.board.roster, "user", "system"], this.env);
 		const root = await repoRoot(this.opts.cwd);
 		this.root = root ?? this.opts.cwd;
 		const folders = plan.members.some((m) => m.workspace.kind === "folder");
@@ -975,23 +926,27 @@ export class SwarmController implements SwarmSource {
 		if (root && this.commit) await git(root, "branch", this.branch, this.commit);
 		if (this.opts.policy.timeLimitMinutes) this.deadline = this.mono() + this.opts.policy.timeLimitMinutes * 60_000;
 		// Each agent of the plan gets its own folder (home.ts) if it has none: the user started the
-		// plan that names it. The controller never reads what is in them.
+		// plan that names it. The controller never reads what is in them. The SOUL.md and memory.md of the
+		// default agent are in the folder that Pi is open in (default-agent.ts): here it has its key alone.
 		const { env } = this;
-		for (const m of plan.members) if (m.role !== "monitor") makeHome(m.id, env);
+		for (const m of plan.members) if (m.role !== "monitor" && m.id !== DEFAULT_AGENT) makeHome(m.id, env);
 		// Every author of the board has a key (identity.ts), made now if need be: each member, the
-		// coordinator, the monitor, the user and the system. The controller keeps the public keys, and
+		// session's agent, the monitor, the user and the system. The controller keeps the public keys, and
 		// signs with the keys of those that post from this process; a member's key is its own process's.
 		for (const id of [...this.board.roster, "user", "system"]) this.pubkeys.set(id, makeKey(id, env));
 		const signers = new Map(
-			["coordinator", "monitor", "user", "system"]
+			[this.self, "monitor", "user", "system"]
 				.filter((id) => this.pubkeys.has(id))
 				.map((id) => [id, signerOf(id, env)]),
 		);
 		this.board.keys = {
 			pubkeyOf: (id) => this.pubkeys.get(id) ?? this.outside?.keyOf(id),
 			signer: (id) => signers.get(id),
+			refused: this.revoked.refused,
+			latest: (key) => latestKey(key, env),
 		};
-		this.coordinatorContacts = this.meetTheTeam();
+		this.sessionContacts = this.meetTheTeam();
+		this.sharing.meet(this.self);
 		// Keep run files (board, sessions, worktrees) out of the user's git status.
 		const ignore = join(this.opts.cwd, ".pi", "swarms", ".gitignore");
 		if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
@@ -1052,17 +1007,17 @@ export class SwarmController implements SwarmSource {
 		const every = this.opts.monitorIntervalMs ?? 30_000;
 		this.monitorTimer = setInterval(() => this.runMonitor(), every);
 		this.monitorTimer.unref?.();
+		this.revoked.start();
 		this.emit();
 	}
 
 	/**
-	 * Add the run's agents to the coordinator's contacts, and return those as they were. The coordinator is
+	 * Add the run's agents to the contacts of the session's agent, and return those as they were. It is
 	 * this process, so they are kept here; a member's, by its own process.
 	 */
 	private meetTheTeam(): Contact[] {
-		if (this.lead === USER) return [];
 		try {
-			return meetTeam(this.lead, this.runId, this.pubkeys, this.env);
+			return meetTeam(this.self, this.runId, this.pubkeys, this.env);
 		} catch {
 			// It works without its contacts, as from the start.
 			return [];
@@ -1122,6 +1077,7 @@ export class SwarmController implements SwarmSource {
 				mkdirSync(cwd, { recursive: true });
 			}
 		}
+		this.sharing.meet(pm.id);
 		return {
 			plan: pm,
 			state: "starting",
@@ -1168,13 +1124,17 @@ export class SwarmController implements SwarmSource {
 	private newMember(s: Suggestion): PlanMember {
 		const workers = this.plan.members.filter((m) => m.role === "worker");
 		const shared = s.role === "worker" && workers.every((m) => m.workspace.kind === "shared");
-		const m = planMember({ ...s, ...(shared ? { workspace: "shared" } : {}) }, this.plan.members, { git: !this.noGit });
+		const m = planMember({ ...s, ...(shared ? { workspace: "shared" } : {}) }, this.plan.members, {
+			git: !this.noGit,
+			...(this.plan.session ? { session: this.plan.session } : {}),
+		});
 		this.mayBeCalled(m.id);
 		return this.inRun({ ...m, brief: relativeBrief(m.brief, this.root) });
 	}
 
-	/** Throws when a name is another agent's on this board: one outside the run that is up, or has posted here. */
+	/** Throws when a name is another agent's on this board, one outside the run that is up or has posted here, or when its key is revoked. */
 	private mayBeCalled(id: MemberId): void {
+		mayTakePart([id], this.env);
 		const far = this.outside?.keyOf(id);
 		if (far && far !== publicKeyOf(id, this.env))
 			throw new Error(`@${id} is an agent outside this run already: post to it, or give the new one an id of its own`);
@@ -1251,6 +1211,7 @@ export class SwarmController implements SwarmSource {
 		if (pm.workspace.branch && base) await tidy("update-ref", "-d", `refs/heads/${pm.workspace.branch}`, base);
 		for (const part of ["worktrees", "folders", "scratch", "sessions"])
 			rmSync(join(this.runDir, part, pm.id), { recursive: true, force: true });
+		this.sharing.forget(pm.id);
 	}
 
 	/**
@@ -1312,7 +1273,7 @@ export class SwarmController implements SwarmSource {
 		return pubkey ? { ...card, pubkey } : card;
 	}
 
-	/** The signed card (introduction.ts) of an agent whose key this process has, the coordinator; a member signs its own. */
+	/** The signed card (introduction.ts) of an agent whose key this process has, the session's; a member signs its own. */
 	private signedHere(id: MemberId): string | undefined {
 		const signer = this.board.keys?.signer(id);
 		const card = signer && this.cardOf(id);
@@ -1332,7 +1293,8 @@ export class SwarmController implements SwarmSource {
 		return {
 			challenge: authMessage(challenge),
 			answer: (text) => {
-				const bad = checkAuthAnswer(text, { pubkey, relay: this.addr, challenge });
+				const { refused } = this.revoked;
+				const bad = checkAuthAnswer(text, { pubkey, relay: this.addr, challenge, refused });
 				if (bad) throw new Error(`@${uname} is not authenticated: ${bad}`);
 			},
 		};
@@ -1357,7 +1319,7 @@ export class SwarmController implements SwarmSource {
 		if (!this.registry) return;
 		const cards = this.plan.members.flatMap((m) => {
 			const card = this.cardOf(m.id);
-			return card ? [{ id: m.id, card }] : [];
+			return card ? [{ id: m.id, card, session: isSession(m) }] : [];
 		});
 		try {
 			await this.registry.register(this.runId, cards);
@@ -1446,6 +1408,7 @@ export class SwarmController implements SwarmSource {
 			lead: this.lead,
 			now: () => this.clock(),
 			standing: (id) => this.standing(id),
+			verifies: (id) => this.members.get(id)?.plan.role === "verifier",
 			outside: this.outside,
 			delivered: deliveries({
 				team: () =>
@@ -1456,7 +1419,9 @@ export class SwarmController implements SwarmSource {
 						...(m.worktree ? { worktree: m.worktree.path } : {}),
 						...(this.noGit ? { folder: m.cwd } : {}),
 					})),
+				closed: (owner, reader) => this.sharing.closedTo(owner, reader),
 			}),
+			checked: (seq) => this.reviews.checked(seq),
 		};
 	}
 
@@ -1468,11 +1433,12 @@ export class SwarmController implements SwarmSource {
 	 */
 	private standing(id: MemberId): Standing | undefined {
 		const m = this.members.get(id);
-		if (id === "coordinator" && id === this.lead)
+		if (id === this.self)
 			return {
 				told: this.board.cursors.get(id) ?? 0,
-				busy: this.coordinatorBusy || this.coordinatorQueued || this.failures.get(id)?.resume !== undefined,
-				activity: this.coordinatorActivity(),
+				busy: this.sessionAtWork || this.sessionQueued || this.failures.get(id)?.resume !== undefined,
+				activity: this.sessionActivity(),
+				session: true,
 			};
 		if (!m) return undefined;
 		const f = this.failures.get(id);
@@ -1542,6 +1508,7 @@ export class SwarmController implements SwarmSource {
 		const gen = m.generation;
 		const scratch = join(this.runDir, "scratch", m.plan.id);
 		mkdirSync(scratch, { recursive: true });
+		const work = this.workOf(m);
 		const child = new RpcChild({
 			command: pi.command,
 			args,
@@ -1566,12 +1533,12 @@ export class SwarmController implements SwarmSource {
 				TEMP: scratch,
 				// It has no terminal: git takes the message there is, as after a conflict in a rebase, and asks no editor.
 				GIT_EDITOR: "true",
+				// What its teammates have opened to it, and what of its own work it can send them (../ns.ts, ../copy.ts).
+				SWARMFS_NS: nsFile(this.runDir, m.plan.id),
+				SWARMFS_COPIES: work ? ("worktree" in work ? "commit" : "files") : "",
 				...this.gitPin(m, scratch),
 				...(this.suggestions.on ? { SWARMFS_SUGGEST: "1" } : {}),
-				// A verifier's sign-off counts only where its last command ran: it reports that commit.
-				...(m.plan.role === "verifier" && !this.noGit ? { SWARMFS_REPORT_HEAD: "1" } : {}),
-				// Without git, the state of its own folder there: a sign-off counts only for files it ran on.
-				...(m.plan.role === "verifier" && this.noGit ? { SWARMFS_REPORT_FOLDER: "1" } : {}),
+				...this.reports(m, scratch),
 			},
 			onEvent: (e) => {
 				if (m.generation === gen) this.onEvent(m, e);
@@ -1592,6 +1559,16 @@ export class SwarmController implements SwarmSource {
 		await child.send({ type: "get_state" });
 		m.state = "waiting";
 		m.activity = "ready";
+	}
+
+	/**
+	 * How its process says where its commands ran (ran.ts): a sign-off or a review counts only for the
+	 * commit, or without git the files, that its author's last one ran on.
+	 */
+	private reports(m: Member, scratch: string): NodeJS.ProcessEnv {
+		const verifier = m.plan.role === "verifier";
+		if (this.noGit) return { SWARMFS_REPORT_FOLDER: verifier ? "1" : join(scratch, "review") };
+		return verifier || m.worktree ? { SWARMFS_REPORT_HEAD: verifier ? "1" : "clean" } : {};
 	}
 
 	/**
@@ -1681,7 +1658,8 @@ export class SwarmController implements SwarmSource {
 	/** Why a post not written to its end yet would be refused (board/files.ts check). */
 	private checkPost(author: string, draft: BoardDraft): void {
 		this.mayPost(author);
-		if (author !== "user") this.board.checkLimits(author, this.board.wordsOf(author, draft));
+		if (author === USER) return void this.board.addressed(author, this.board.withAll(draft));
+		this.board.checkLimits(author, this.board.wordsOf(author, draft));
 		this.board.addressed(author, draft);
 	}
 
@@ -1690,21 +1668,12 @@ export class SwarmController implements SwarmSource {
 		this.mayPost(member);
 		const m = this.members.get(member)!;
 		if (req.op === "post") {
+			await this.reviews.check(member, req.draft, req);
+			await this.sharing.check(member, req.draft);
 			this.board.checkRules(member, this.board.wordsOf(member, req.draft));
 			const entry = this.board.postSync(member, req.draft);
 			m.posts++;
-			// From a member's session (not a test's or the controller's post): the sign-off counts only
-			// if the member's last command ended at the commit its checkout is at now.
-			const rec = this.checkedAt.get(entry.seq);
-			if (rec) rec.tested = rec.at !== undefined && req.tested === rec.at;
-			// Without git: the workers' files were in its folder, unchanged, all through its last command.
-			const cov = this.covered.get(entry.seq);
-			if (cov) {
-				const ran = req.ran;
-				cov.tested =
-					ran !== undefined && [...cov.team].every(([rel, fp]) => ran.before[rel] === fp && ran.after[rel] === fp);
-			}
-			const note = [await this.signOffNote(entry), this.noteOn(entry.seq)].filter(Boolean).join("\n\n");
+			const note = [await this.reviews.ranOn(entry, req), this.noteOn(entry.seq)].filter(Boolean).join("\n\n");
 			return note ? { entry, note } : { entry };
 		}
 		if (req.op === "read") {
@@ -1733,42 +1702,37 @@ export class SwarmController implements SwarmSource {
 	private async userRequest(req: BoardRequest): Promise<BoardReply> {
 		if (req.op !== "post") throw new Error("permission denied: the user has no ctl; read the board's files instead.");
 		this.mayPost("user");
-		const entry = this.board.postSync("user", await this.withCard(req.draft));
+		const entry = this.board.postSync("user", await this.withCard(this.board.withAll(req.draft), "user"));
 		const note = this.noteOn(entry.seq);
 		return note ? { entry, note } : { entry };
 	}
 
-	/** A post that is made in this process, the coordinator's or the user's, with the signed card of the agent it introduces. */
-	withCard<T extends Pick<BoardDraft, "introduces">>(draft: T): Promise<T> {
+	/**
+	 * A post that is made in this process, by the session's agent or the user, with the signed card of the
+	 * agent it introduces. A review is asked only of an agent that can give it, and a space is shared only
+	 * with those it was offered to.
+	 */
+	async withCard<T extends BoardDraft>(draft: T, author = this.self): Promise<T> {
+		await this.reviews.check(author, draft);
+		await this.sharing.check(author, draft);
 		return withCard(draft, (id) => this.files.signed(id));
 	}
 
-	/** What the author of a post is to know about it: that it waits in the mailbox of an agent that is not up. */
+	/** What the author of a post is to know about it: what it opened, and that it waits in the mailbox of an agent that is not up. */
 	noteOn(seq: number): string | undefined {
-		return this.outside?.note(seq);
+		const e = this.board.entries[seq - 1];
+		return [e && this.sharing.note(e), this.outside?.note(seq)].filter(Boolean).join("\n\n") || undefined;
 	}
 
 	private onPost(e: BoardEntry): void {
-		if (e.introduces && this.lead !== USER) this.introduceToCoordinator(e);
+		// First, so that whoever this post wakes finds what it opens.
+		this.sharing.onPost(e);
+		if (e.introduces) this.introduceToSession(e);
 		const author = this.members.get(e.from);
-		// A sign-off in subfolder mode speaks for the folders as they are now (later edits undo it), and
-		// only if the verifier's folder holds the workers' files as they are.
-		const report = author?.plan.role === "verifier" && e.kind === "result" && e.to.includes(this.lead);
-		if (report && this.noGit && author) {
-			const team = this.teamFiles();
-			const gap = this.coverage(author.plan.id, team);
-			this.covered.set(e.seq, {
-				state: this.workersState(),
-				team: new Map([...team].map(([rel, versions]) => [rel, [...versions.keys()][0]!])),
-				tested: true,
-				...(gap ? { gap } : {}),
-			});
-		}
-		// Read now, before anything else runs: the checkout the sign-off was made in.
-		else if (report && author) this.checkedAt.set(e.seq, { at: headSync(author.cwd), tested: true });
+		this.reviews.onPost(e);
 		if (author || this.outside?.guests.has(e.from)) {
-			this.coordinatorStreak.posts = 0;
-			this.coordinatorStreak.refused = 0;
+			this.sessionStreak.posts = 0;
+			this.sessionStreak.refused = 0;
 			if (e.to.includes(USER)) this.opts.onUserPost?.(e);
 		}
 		if (author) {
@@ -1781,72 +1745,84 @@ export class SwarmController implements SwarmSource {
 		for (const id of e.wake ?? e.to) {
 			// A turn waiting to resume waits no longer for a post of the user's.
 			if (e.from === "user" && this.failures.get(id)?.resume) this.resumeDue(id);
-			else if (id === "coordinator") this.wakeCoordinator();
+			else if (id === this.self) this.wakeSession();
 			else this.wake(id);
 		}
 		this.emit();
 	}
 
 	/**
-	 * A mention of the coordinator: a coordinator wake is queued behind the same turn limit and
+	 * A mention of the session's agent: its wake is queued behind the same turn limit and
 	 * budget as member wakes. Posts that arrive while the user's session is mid-turn stay unread
 	 * until that turn ends and a new one is admitted, so a turn that finishes the run leaves them
 	 * undelivered, and no turn starts outside the limits.
 	 */
-	private wakeCoordinator(): void {
+	private wakeSession(): void {
 		if (this.phase === "stopped" || this.phase === "done" || this.stuckEnd) return;
-		if (!this.board.unreadFor("coordinator").length) return;
-		if (this.coordinatorQueued) return;
+		if (!this.board.unreadFor(this.self).length) return;
+		if (this.sessionQueued) return;
 		// A failed turn waits to resume: the resume brings these posts too.
-		if (this.failures.get("coordinator")?.resume) return;
-		this.coordinatorQueued = true;
-		this.queue.push("coordinator");
+		if (this.failures.get(this.self)?.resume) return;
+		this.sessionQueued = true;
+		this.queue.push(this.self);
 		this.pump();
 	}
 
-	/** Hand the coordinator its unread posts; with `resumed`, the note of a resume, even with none. */
-	private deliverToCoordinator(triggerTurn: boolean, resumed?: string): void {
-		const unread = this.board.unreadFor("coordinator");
+	/** Hand the session's agent its unread posts; with `resumed`, the note of a resume, even with none. */
+	private deliverToSession(triggerTurn: boolean, resumed?: string): void {
+		const unread = this.board.unreadFor(this.self);
 		if (!unread.length && !resumed) return;
 		const entries = this.board.entries.filter((e) => unread.includes(e.seq));
-		if (unread.length) this.board.markRead("coordinator", unread.at(-1)!);
-		this.opts.onCoordinatorMention?.(entries, resumed ? { triggerTurn, resumed } : { triggerTurn });
+		if (unread.length) this.board.markRead(this.self, unread.at(-1)!);
+		this.opts.onSessionPosts?.(entries, resumed ? { triggerTurn, resumed } : { triggerTurn });
 	}
 
 	/**
-	 * The user's session started or settled a turn. Its turns count toward maxActiveTurns; call this
-	 * before start() if the session is already mid-turn (it is, when swarm_plan starts the swarm).
+	 * The user's session started or settled a turn. Those of a coordinator count toward maxActiveTurns, and
+	 * so do those that the board's posts start (sessionAtWork); call this before start() if the session is
+	 * already mid-turn (it is, when swarm_plan starts the swarm).
 	 * `failed` is the model API error a settled turn ended with, when Pi's own retries did not get
-	 * past it: the turn is resumed later, with its posts (see coordinatorEnded).
+	 * past it: the turn is resumed later, with its posts (see sessionEnded).
 	 */
-	setCoordinatorBusy(busy: boolean, failed?: string): void {
+	setSessionBusy(busy: boolean, failed?: string): void {
 		if (this.results) {
 			// The run is over: the turn that was in flight at the end has settled (or a new one began).
-			this.coordinatorFinal ??= this.coordinator();
-			this.coordinatorBusy = busy;
+			this.sessionFinal ??= this.sessionSpent();
+			this.sessionBusy = busy;
 			return;
 		}
-		const starts = busy && !this.coordinatorBusy;
-		this.coordinatorBusy = busy;
-		// A wake queued for the coordinator waits for this turn to end (pump skips it while busy).
+		const starts = busy && !this.sessionBusy;
+		this.sessionBusy = busy;
+		// A wake queued for the session waits for this turn to end (pump skips it while busy).
 		if (busy) {
-			this.coordinatorTurn++;
-			if (starts) this.coordinatorStarts();
+			this.sessionTurn++;
+			if (starts) this.sessionStarts();
 		} else {
-			this.coordinatorEnded(failed);
+			const ofRun = this.lead !== USER || this.sessionWoken;
+			this.sessionWoken = false;
+			this.sessionEnded(failed, ofRun);
 			this.pump();
-			this.endIfBudgetHeld();
+			if (this.lead !== USER) this.endIfBudgetHeld();
 		}
 		this.emit();
 	}
 
 	/**
-	 * A coordinator turn the session started itself (the user's input, say): it reads the board from
+	 * Whether the session is in a turn of the run's: any turn of the coordinator's or, in a run without one,
+	 * a turn that the board's posts started. What the user asks their own session beside such a run holds
+	 * up nothing in it, takes no turn from its members, and is no part of its cost.
+	 */
+	get sessionAtWork(): boolean {
+		return this.sessionBusy && (this.lead !== USER || this.sessionWoken);
+	}
+
+	/**
+	 * A turn the session started itself (the user's input, say): it reads the board from
 	 * here, and it takes the place of a pending resume, whose posts wait for it to end.
 	 */
-	private coordinatorStarts(): void {
-		this.coordinatorCursor = this.board.cursors.get("coordinator") ?? 0;
-		const f = this.failures.get("coordinator");
+	private sessionStarts(): void {
+		this.sessionCursor = this.board.cursors.get(this.self) ?? 0;
+		const f = this.failures.get(this.self);
 		if (f?.resume) {
 			clearTimeout(f.resume.timer);
 			f.resume = undefined;
@@ -1854,38 +1830,40 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * The coordinator's turn ended. When the model's API cut it short, the posts it was handed or read
+	 * The session's turn ended. When the model's API cut it short, the posts it was handed or read
 	 * are unread again, and no wake goes before its resume, which brings them with any that came since.
-	 * Otherwise posts a failed turn gave back are delivered now (a new post would wake it anyway).
+	 * Otherwise posts a failed turn gave back are delivered now (a new post would wake it anyway). A turn
+	 * that was not the run's (`ofRun`) is the user's to start again, unless it leaves posts to read.
 	 */
-	private coordinatorEnded(failed: string | undefined): void {
+	private sessionEnded(failed: string | undefined, ofRun: boolean): void {
 		if (!failed) {
-			this.clearFailures("coordinator");
-			this.wakeCoordinator();
+			this.clearFailures(this.self);
+			this.wakeSession();
 			return;
 		}
-		if (this.coordinatorCursor < (this.board.cursors.get("coordinator") ?? 0))
-			this.board.cursors.set("coordinator", this.coordinatorCursor);
-		this.coordinatorQueued = false;
-		this.queue = this.queue.filter((q) => q !== "coordinator");
-		this.turnFailed("coordinator", failed);
+		if (this.sessionCursor < (this.board.cursors.get(this.self) ?? 0))
+			this.board.cursors.set(this.self, this.sessionCursor);
+		if (!ofRun && !this.board.unreadFor(this.self).length) return;
+		this.sessionQueued = false;
+		this.queue = this.queue.filter((q) => q !== this.self);
+		this.turnFailed(this.self, failed);
 	}
 
-	/** The coordinator's usage in this run: its session totals when known, else the reported responses. */
-	private coordinator(): Usage {
-		return this.coordinatorFinal ?? this.opts.coordinatorUsage?.() ?? this.coordinatorUsage;
+	/** The session's usage in this run: its totals when known, else the reported responses. */
+	private sessionSpent(): Usage {
+		return this.sessionFinal ?? this.opts.sessionUsage?.() ?? this.sessionUsage;
 	}
 
 	/**
-	 * Usage of a completed coordinator response. With `coordinatorUsage` set, its totals replace the
-	 * running sum; either way results.json is rewritten if the run already ended, as long as the
-	 * coordinator turn in flight at the end has not settled.
+	 * Usage of a completed response of the session's, in a turn of the run's. With `sessionUsage` set, its
+	 * totals replace the running sum; either way results.json is rewritten if the run already ended, as
+	 * long as the session's turn in flight at the end has not settled.
 	 */
-	recordCoordinatorUsage(delta: Usage): void {
-		if (this.coordinatorFinal) return;
-		this.coordinatorUsage = addUsage(this.coordinatorUsage, delta);
+	recordSessionUsage(delta: Usage): void {
+		if (this.sessionFinal || (this.lead === USER && !this.sessionWoken)) return;
+		this.sessionUsage = addUsage(this.sessionUsage, delta);
 		if (this.results) {
-			this.results.members.coordinator = { ...this.results.members.coordinator!, ...this.coordinator() };
+			this.results.members[this.self] = { ...this.results.members[this.self]!, ...this.sessionSpent() };
 			this.results.totals = totals(
 				Object.values(this.results.members).map((u) => ({ usage: u }) as unknown as MemberView),
 			);
@@ -1894,17 +1872,16 @@ export class SwarmController implements SwarmSource {
 		this.emit();
 	}
 
-	/** Post as the coordinator (the user's session). */
-	/** A post by the coordinator (the user's session), under the same board rules as members. */
+	/** A post by the agent of the user's session, under the same board rules as members. */
 	post(draft: Parameters<LocalBoard["postSync"]>[1]): BoardEntry {
-		this.board.checkRules("coordinator", draft.text ?? "");
-		const entry = this.board.postSync("coordinator", draft);
-		this.coordinatorPosts++;
+		this.board.checkRules(this.self, draft.text ?? "");
+		const entry = this.board.postSync(this.self, draft);
+		this.sessionPosts++;
 		return entry;
 	}
 
 	/**
-	 * The coordinator's whois (contacts.ts): who `name` is in the run, what the coordinator's contacts
+	 * The whois of the session's agent (contacts.ts): who `name` is in the run, what its contacts
 	 * say about it, and, for a name not in the run, the cards the host's registry has for it.
 	 */
 	whois(name: string): string {
@@ -1914,36 +1891,36 @@ export class SwarmController implements SwarmSource {
 		return whoisText(
 			id,
 			here ? { text: here, ...(pubkey ? { pubkey } : {}) } : undefined,
-			this.coordinatorContacts,
+			asNow(this.sessionContacts, this.env),
 			here ? [] : registryCards(this.registry, id),
-			loadContacts("coordinator", this.env),
+			loadContacts(this.self, this.env),
 		);
 	}
 
-	/** Whom a post introduces to the coordinator goes in its contacts, as a member's own process does it. */
-	private introduceToCoordinator(e: BoardEntry): void {
+	/** Whom a post introduces to the session's agent goes in its contacts, as a member's own process does it. */
+	private introduceToSession(e: BoardEntry): void {
 		try {
-			const who = introducedTo("coordinator", e, e.ref ? this.board.entries[e.ref - 1] : undefined);
-			if (who) keepIntroduced("coordinator", [who], this.env);
+			const who = introducedTo(this.self, e, e.ref ? this.board.entries[e.ref - 1] : undefined);
+			if (who) keepIntroduced(this.self, [who], this.env);
 		} catch {
-			// The coordinator works without its contacts, as from the start.
+			// It works without its contacts, as from the start.
 		}
 	}
 
-	/** The coordinator's whois for a skill (asking.ts). */
+	/** The whois of the session's agent for a skill (asking.ts). */
 	whoCan(skill: string): string {
-		return skillText(skill, this.files.agents(), "coordinator");
+		return skillText(skill, this.files.agents(), this.self);
 	}
 
 	/**
 	 * The coordinator's placeholder values, with the run's live finish rule. A section for the whole run
 	 * (keep-going, time-warning, final) has them too, with the `minutes` left, and in a run without a
-	 * coordinator the user is in its place.
+	 * coordinator the user is in its place. With `role` session, those of the session's agent in such a run.
 	 */
-	private runVars(minutes?: number): Vars {
-		const pm = this.plan.members.find((m) => m.role === "coordinator") ?? {
-			id: this.lead,
-			role: "coordinator" as const,
+	private runVars(minutes?: number, role: "coordinator" | "session" = "coordinator"): Vars {
+		const pm = this.plan.members.find((m) => m.role === role) ?? {
+			id: role === "session" ? this.self : this.lead,
+			role,
 			workspace: { kind: "session" as const },
 			brief: "",
 		};
@@ -1956,19 +1933,25 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * The coordinator's prompt for the user's session: SWARM.md's team and board, then the run's finish
-	 * rule ({{finish}}), which no longer has a role section to ride in. Its soul comes apart.
+	 * What the user's session is told as the run starts, with swarm_plan's result. The coordinator has
+	 * SWARM.md's team and board, then the run's finish rule ({{finish}}), which no longer has a role
+	 * section to ride in; in a run without one, its agent has the section about the session. Its soul comes
+	 * apart.
 	 */
-	coordinatorPrompt(): string {
+	sessionPrompt(): string {
+		if (this.lead === USER) return section(this.prompts, "session", this.runVars(undefined, "session")) ?? "";
 		return [memberSystemPrompt(this.prompts, this.runVars()), this.finishRule()].filter(Boolean).join("\n\n");
 	}
 
 	/**
 	 * SWARM.md's `wake: coordinator`, sent with the board posts that wake the coordinator: the finish
-	 * rule and the next action. Empty when a project switches the section off.
+	 * rule and the next action; or `wake: session`, with those that wake the session's agent in a run
+	 * without one. Empty when a project switches the section off.
 	 */
-	coordinatorWake(): string {
-		return section(this.prompts, "wake: coordinator", this.runVars()) ?? "";
+	sessionWake(): string {
+		return this.lead === USER
+			? (section(this.prompts, "wake: session", this.runVars(undefined, "session")) ?? "")
+			: (section(this.prompts, "wake: coordinator", this.runVars()) ?? "");
 	}
 
 	/** Milliseconds left in a timed run; undefined without a time limit or before it starts. */
@@ -2011,7 +1994,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * The final round: post the SWARM.md final section to every member and the coordinator and stop
+	 * The final round: post the SWARM.md final section to the team, the coordinator included, and stop
 	 * nudging. The caller waits for the turns to settle, then stops the run. It is everyone's last
 	 * chance to land their work, so agents that were not being resumed any more get a fresh start:
 	 * a turn the model's API cuts short now resumes, if its wait ends before the grace period does.
@@ -2022,19 +2005,19 @@ export class SwarmController implements SwarmSource {
 		for (const [id, f] of [...this.failures]) if (!f.resume) this.failures.delete(id);
 		const text = section(this.prompts, "final", this.runVars());
 		if (!text) return undefined;
-		const to = this.board.roster.filter((id) => id !== "monitor");
+		const to = this.team();
 		return this.board.postSync("system", { kind: "system", to, text });
 	}
 
 	/**
-	 * True when no member is mid-turn or queued, the coordinator is idle, no turn the model's API cut
-	 * short waits to resume, and no agent is joining the run.
+	 * True when no member is mid-turn or queued, the session has no turn of the run's (sessionAtWork), no
+	 * turn the model's API cut short waits to resume, and no agent is joining the run.
 	 */
 	idle(): boolean {
 		return (
-			!this.coordinatorBusy &&
+			!this.sessionAtWork &&
 			!this.suggestions.joining.length &&
-			!this.coordinatorQueued &&
+			!this.sessionQueued &&
 			this.queue.length === 0 &&
 			[...this.members.values()].every((m) => !m.turnActive && !m.queued) &&
 			!this.resuming().length
@@ -2067,7 +2050,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private activeTurns(): number {
-		let n = this.coordinatorBusy ? 1 : 0;
+		let n = this.sessionAtWork ? 1 : 0;
 		for (const m of this.members.values()) if (m.turnActive) n++;
 		return n;
 	}
@@ -2075,7 +2058,7 @@ export class SwarmController implements SwarmSource {
 	spent(): number {
 		return (
 			totals([...this.members.values()].map((m) => ({ usage: m.usage }) as MemberView)).costUsd +
-			this.coordinator().costUsd
+			this.sessionSpent().costUsd
 		);
 	}
 
@@ -2114,27 +2097,27 @@ export class SwarmController implements SwarmSource {
 	/** What members have done so far: their last post, and their work. */
 	private async progress(): Promise<string> {
 		const posted = Math.max(0, ...[...this.members.values()].map((m) => m.lastPost ?? 0));
-		return `${posted}:${await this.workState()}`;
-	}
-
-	/** Which work there is: the team branch's head, or the state of the workers' files. */
-	private async workState(): Promise<string | undefined> {
-		return this.noGit ? this.workersState() : this.teamHead();
+		return `${posted}:${await this.reviews.state()}`;
 	}
 
 	/**
-	 * True when nothing is left to happen on its own: no turn in progress or queued (the coordinator's
-	 * included), no post waiting for a member or the coordinator to read it (the monitor retries those
+	 * True when nothing is left to happen on its own: no turn in progress or queued (the session's
+	 * included), no post waiting for a member or the session's agent to read it (the monitor retries those
 	 * wakes, but not those of a member that is not resumed any more), no wake promised for when
 	 * members stop, and no new agent for the user to decide on.
 	 */
 	private settled(): boolean {
 		if (!this.idle() || this.wakeWhenIdle || this.suggestions.pending) return false;
-		if (this.board.unreadFor("coordinator").length) return false;
+		if (this.board.unreadFor(this.self).length && (this.lead !== USER || this.sessionAnswers)) return false;
 		return [...this.members.values()].every(
 			(m) =>
 				!this.runs(m) || this.failures.get(m.plan.id)?.halted !== undefined || !this.board.unreadFor(m.plan.id).length,
 		);
+	}
+
+	/** Whether a post to the session's agent still starts a turn of its: not once it is halted (halt). */
+	private get sessionAnswers(): boolean {
+		return this.failures.get(this.self)?.halted === undefined;
 	}
 
 	/**
@@ -2190,20 +2173,20 @@ export class SwarmController implements SwarmSource {
 		if (this.checkingStuck || over()) return;
 		this.checkingStuck = true;
 		try {
-			const since = `${this.lastPostBy(USER)?.seq ?? 0}:${await this.workState()}`;
-			const gaps = await this.endGaps();
+			const since = `${this.lastPostBy(USER)?.seq ?? 0}:${await this.reviews.state()}`;
+			const gaps = stillMissing(await this.runNow());
 			if (over()) return;
 			if (!gaps.length) return this.endItself("done", this.resultsText());
 			if (this.pressed.since !== since) this.pressed = { since, for: new Map() };
 			const pressed = this.pressed.for;
 			const lacking = (some: Unmet[]) => some.map((g) => `- ${g.text.replace(/@([\w-]+)/g, "$1")}`).join("\n");
 			if (timeUp) return this.endItself("stopped", `Time limit reached, and this is missing:\n${lacking(gaps)}`);
-			const said = (g: Unmet) => Math.max(...g.who.map((id) => this.members.get(id)?.lastPost ?? 0));
+			const said = (g: Unmet) => Math.max(...g.who.map((id) => this.lastPostBy(id)?.seq ?? 0));
 			const again = (g: Unmet) => {
 				const last = pressed.get(g.text);
 				return last !== undefined && (last.times >= STUCK_WAKES || last.said === said(g));
 			};
-			const running = (id: MemberId) => this.runs(this.members.get(id));
+			const running = (id: MemberId) => (id === this.self ? this.sessionAnswers : this.runs(this.members.get(id)));
 			const now = gaps.filter((g) => g.who.some(running) && !again(g));
 			if (now.length) {
 				for (const g of now) pressed.set(g.text, { times: (pressed.get(g.text)?.times ?? 0) + 1, said: said(g) });
@@ -2227,52 +2210,6 @@ export class SwarmController implements SwarmSource {
 		} finally {
 			this.checkingStuck = false;
 		}
-	}
-
-	/**
-	 * What a run without a coordinator lacks before it ends, and who can do it: no one, when it has to
-	 * come from outside the run. First the answers that members wait for and a result for each task that
-	 * was given out; once it has those, what any finish needs.
-	 */
-	private async endGaps(): Promise<Unmet[]> {
-		const up = this.plan.members.filter((m) => isChildRole(m) && this.runs(this.members.get(m.id)));
-		const questions = up.flatMap((m) => this.openQuestion(m.id) ?? []);
-		const gaps: Unmet[] = questions.map((q) => ({
-			text: `@${q.from} waits for the user's answer to #${q.seq}.`,
-			who: [],
-		}));
-		// What a verifier was asked for is its sign-off, which any finish needs.
-		const verifies = (id: string) => this.plan.members.some((m) => m.id === id && m.role === "verifier");
-		const open = this.files.unfinished().filter((t) => t.refusal || !verifies(t.id));
-		for (const { n, id, from, state, outside, refusal } of open) {
-			if (questions.some((q) => q.from === id)) continue;
-			const asker = from === USER ? [] : [from];
-			if (refusal)
-				gaps.push({
-					text: `@${id} refused #${n} in #${refusal}, and ${from === USER ? "the user" : `@${from}`} has not answered it, with a corrected brief to @${id} with ref ${refusal}, or by saying there that it is dropped.`,
-					who: asker,
-				});
-			else if (outside)
-				gaps.push({
-					text: `#${n} is with @${id}, an agent outside this run, and has no result.`,
-					who: state === "failed" ? asker : [],
-				});
-			else if (state !== "failed")
-				gaps.push({
-					text: `#${n} has no result: @${id} goes on with it, or posts what came of it with kind result and ref ${n}.`,
-					who: [id],
-				});
-			else {
-				// Not to a verifier, whose checkout is not one to work in.
-				const others = up.filter((m) => m.id !== id && m.role === "worker");
-				const next = others.find((m) => !open.some((x) => x.id === m.id)) ?? others[0];
-				gaps.push({
-					text: `@${id} is not running any more, and #${n} has no result${next ? `: @${next.id} takes it on, and posts what came of it with kind result and ref ${n}` : ""}.`,
-					who: [next?.id ?? id],
-				});
-			}
-		}
-		return gaps.length ? gaps : this.finishGaps(0);
 	}
 
 	/** The question to the user that member `id` ended on, while it has no answer. */
@@ -2301,13 +2238,15 @@ export class SwarmController implements SwarmSource {
 						? [`The work is on \`${this.branch}\`. To merge it: \`git merge ${this.branch}\``]
 						: []),
 				];
-		const came = this.files.results().map(({ n, id, text }) => `- @${id}, #${n}: ${line(text)}`);
+		const came = this.files
+			.results()
+			.map(({ n, id, text, found }) => `- @${id}${found ? `'s review of #${n} (${found})` : `, #${n}`}: ${line(text)}`);
 		return [...came, "", ...where].join("\n");
 	}
 
-	/** The coordinator is idle and the budget holds every member: nothing can happen, so end the run. */
+	/** The session is idle and the budget holds every member: nothing can happen, so end the run. */
 	private endIfBudgetHeld(): void {
-		if (this.coordinatorBusy) return;
+		if (this.sessionAtWork) return;
 		const why = this.cannotGoOn(false);
 		if (why) void this.endStuck(why);
 	}
@@ -2360,32 +2299,35 @@ export class SwarmController implements SwarmSource {
 
 	/** What a finish needs that the run does not have yet, without waiting for turns to settle. */
 	private async missing(): Promise<string[]> {
-		const gaps = this.lead === USER ? await this.endGaps() : await this.finishGaps(0);
-		return gaps.map((g) => g.text).filter((text) => !text.includes("still working"));
+		return stillMissing(await this.runNow()).flatMap((u) => (u.busy ? [] : u.text));
 	}
 
 	/**
-	 * After each attempt by the coordinator to post, sent (`failed` undefined) or refused by the
-	 * board's rules (`failed` is why): when the run cannot go on, end it; when the coordinator can
-	 * post no more in this run, or has tried COORDINATOR_POSTS_PER_TURN times in this turn with no
-	 * member posting, end its turn. Undefined when it may go on.
+	 * After each attempt by the session's agent to post, sent (`failed` undefined) or refused by the
+	 * board's rules (`failed` is why): when the run cannot go on, end it; when that agent can
+	 * post no more in this run, or has tried SESSION_POSTS_PER_TURN times in this turn with no
+	 * member posting, end its turn. Undefined when it may go on. A run without a coordinator sees by
+	 * itself that it cannot go on (endWhenDone).
 	 */
-	async afterCoordinatorPost(failed?: string): Promise<{ note: string; endTurn: true } | undefined> {
-		if (this.stuckEnd) return { note: stuckNote(await this.stuckEnd), endTurn: true };
-		const why = this.cannotGoOn();
-		if (why) return { note: stuckNote(await this.endStuck(why)), endTurn: true };
-		if (this.ended) return undefined;
-		if (this.coordinatorStreak.turn !== this.coordinatorTurn)
-			this.coordinatorStreak = { turn: this.coordinatorTurn, posts: 0, refused: 0 };
-		const streak = this.coordinatorStreak;
+	async afterSessionPost(failed?: string): Promise<{ note: string; endTurn: true } | undefined> {
+		const leads = this.lead !== USER;
+		if (leads) {
+			if (this.stuckEnd) return { note: stuckNote(await this.stuckEnd), endTurn: true };
+			const why = this.cannotGoOn();
+			if (why) return { note: stuckNote(await this.endStuck(why)), endTurn: true };
+		}
+		if (this.ended || this.stuckEnd) return undefined;
+		if (this.sessionStreak.turn !== this.sessionTurn)
+			this.sessionStreak = { turn: this.sessionTurn, posts: 0, refused: 0 };
+		const streak = this.sessionStreak;
 		const n = ++streak.posts;
 		if (failed) streak.refused++;
-		if (failed && this.board.postsLeft("coordinator") === 0)
+		if (failed && this.board.postsLeft(this.self) === 0)
 			return {
-				note: "You have used all of your posts for this run, so posting again cannot help. Your turn ends here. Members' posts still wake you: call swarm_finish once the verifier has signed off on the latest work.",
+				note: `You have used all of your posts for this run, so posting again cannot help. Your turn ends here.${leads ? " Members' posts still wake you: call swarm_finish once the verifier has signed off on the latest work." : ""}`,
 				endTurn: true,
 			};
-		if (n < COORDINATOR_POSTS_PER_TURN) return undefined;
+		if (n < SESSION_POSTS_PER_TURN) return undefined;
 		const refused = streak.refused ? ` (${streak.refused} of them refused by the board)` : "";
 		return {
 			note: `That is ${n} posts in this turn${refused} with no reply from a member: members read them only once your turn ends, and their replies wake you then. Your turn ends here.`,
@@ -2394,13 +2336,13 @@ export class SwarmController implements SwarmSource {
 	}
 
 	private pump(): void {
-		// The coordinator's wake waits while its session is mid-turn: it keeps its place in the queue.
-		const waiting = this.coordinatorBusy && this.queue.includes("coordinator");
-		if (waiting) this.queue = this.queue.filter((q) => q !== "coordinator");
+		// The session's wake waits while it is mid-turn: it keeps its place in the queue.
+		const waiting = this.sessionBusy && this.queue.includes(this.self);
+		if (waiting) this.queue = this.queue.filter((q) => q !== this.self);
 		try {
 			this.admit();
 		} finally {
-			if (waiting) this.queue.unshift("coordinator");
+			if (waiting) this.queue.unshift(this.self);
 		}
 	}
 
@@ -2422,14 +2364,15 @@ export class SwarmController implements SwarmSource {
 				return;
 			}
 			const id = this.queue.shift()!;
-			if (id === "coordinator") {
-				this.coordinatorQueued = false;
-				const resumed = this.takeResume("coordinator");
-				if (!resumed && !this.board.unreadFor("coordinator").length) continue;
-				// Reserve the slot now; the session reports the turn's end with setCoordinatorBusy(false).
-				this.coordinatorBusy = true;
-				this.coordinatorCursor = this.board.cursors.get("coordinator") ?? 0;
-				this.deliverToCoordinator(true, resumed);
+			if (id === this.self) {
+				this.sessionQueued = false;
+				const resumed = this.takeResume(id);
+				if (!resumed && !this.board.unreadFor(id).length) continue;
+				// Reserve the slot now; the session reports the turn's end with setSessionBusy(false).
+				this.sessionBusy = true;
+				this.sessionWoken = true;
+				this.sessionCursor = this.board.cursors.get(id) ?? 0;
+				this.deliverToSession(true, resumed);
 				continue;
 			}
 			const m = this.members.get(id);
@@ -2482,9 +2425,9 @@ export class SwarmController implements SwarmSource {
 		);
 	}
 
-	/** Whether the team branch, with its latest commit at `head`, is still where the run started. */
-	private nothingLanded(head: string | undefined): boolean {
-		return this.landsCommits && head === this.commit;
+	/** Whether the team branch, with its latest commit at `head`, still waits for a worker's first commit. */
+	private nothingLanded(head: string): boolean {
+		return head === this.commit && this.plan.members.some((m) => m.role === "worker");
 	}
 
 	/**
@@ -2497,44 +2440,6 @@ export class SwarmController implements SwarmSource {
 		const at = headSync(m.cwd);
 		if (!head || at === head) return undefined;
 		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${head.slice(0, 7)}, the latest commit of \`${this.branch}\`. To check ${head.slice(0, 7)}, run git checkout --detach ${this.branch} first; a sign-off counts only for the commit your checkout is at when you post it.`;
-	}
-
-	/**
-	 * For the verifier's sign-off (a result to the coordinator): when its checkout was not at the
-	 * team branch's latest commit, say so in the post's result. Such a sign-off does not count.
-	 */
-	private async signOffNote(e: BoardEntry): Promise<string | undefined> {
-		const cov = this.covered.get(e.seq);
-		if (cov) {
-			if (cov.gap) return `This sign-off does not count: ${cov.gap.text}`;
-			if (!cov.tested)
-				return `This sign-off does not count: ${UNTESTED.replace("its folder", "your folder").replace("its last command", "your last command")} Run the checks there again now, then post your sign-off again.`;
-			return undefined;
-		}
-		const rec = this.checkedAt.get(e.seq);
-		if (!rec) return undefined;
-		const at = rec.at;
-		const head = await this.teamHead();
-		if (!head) return undefined;
-		if (this.nothingLanded(head))
-			return `No one has landed a commit on \`${this.branch}\` yet, so there is nothing to sign off, and this does not count. Call swarm_wait: a handoff wakes you.`;
-		const sha = head.slice(0, 7);
-		if (at === head)
-			return rec.tested
-				? this.extraNote(e.from, sha)
-				: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
-		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${sha}, the latest commit of \`${this.branch}\`, so this sign-off does not count for ${sha}. Run git checkout --detach ${this.branch}, run the committed tests and the program there, and post your sign-off again naming ${sha}.`;
-	}
-
-	/**
-	 * For a sign-off that covers `sha`: what the verifier's checkout has that this commit does not. It may
-	 * have checked a file that nobody committed, so the user would not get it. Its own tests are there too,
-	 * so the sign-off still counts.
-	 */
-	private async extraNote(id: MemberId, sha: string): Promise<string | undefined> {
-		const extra = await uncommitted(this.members.get(id)!.cwd).catch(() => []);
-		if (!extra.length) return undefined;
-		return `Your checkout also has changes that are not in ${sha}: ${fewPaths(extra.map((f) => f.path))}. The user gets only what is on \`${this.branch}\`. If the goal needs any of these, it is not delivered yet: do not commit it yourself, but @mention the member who owns it.`;
 	}
 
 	/**
@@ -2747,13 +2652,13 @@ export class SwarmController implements SwarmSource {
 		return Math.max(0, this.endingAt + this.opts.policy.finalMinutes * 60_000 - this.mono());
 	}
 
-	/** Who waits to resume a turn that was cut short: members, and the coordinator. */
+	/** Who waits to resume a turn that was cut short: members, and the session's agent. */
 	private resuming(): MemberId[] {
 		return [...this.failures].filter(([, f]) => f.resume && f.cut).map(([id]) => id);
 	}
 
 	/**
-	 * A turn of `id`'s (a member's or the coordinator's) ended on a model API error that Pi's own
+	 * A turn of `id`'s (a member's or the session's agent's) ended on a model API error that Pi's own
 	 * retries did not get past. It resumes after the next of the policy's waits, in the same session,
 	 * so it keeps its context. Not when waiting cannot fix the error, when the waits have run out, or
 	 * when the next one would end after the run does: the board then says it stopped, and why. The same
@@ -2811,7 +2716,7 @@ export class SwarmController implements SwarmSource {
 	 * No more resumes for `id` until a turn of its ends well: said once on the board and the screen. A
 	 * member shows as stopped, out of the monitor's retries, and the run's lead is told, since only
 	 * another agent can pick the work up. A post that mentions the member, or the user's next message
-	 * for the coordinator, still starts one more try.
+	 * for the session's agent, still starts one more try.
 	 */
 	private halt(id: MemberId, f: Failures, why: string): void {
 		const first = f.halted === undefined;
@@ -2828,12 +2733,12 @@ export class SwarmController implements SwarmSource {
 			return;
 		}
 		const next =
-			id === "coordinator"
-				? "A post that mentions the coordinator, or your next message in this session, gives it one more try."
+			id === this.self
+				? `A post that mentions ${who(id).replace(/^The /, "the ")}, or your next message in this session, gives it one more try.`
 				: `A post that mentions ${id} gives it one more try, in the same session.`;
 		const { what, does } = failureWords(f.error);
 		const text = `${who(id)} is stopped: its ${what}, and swarmfs does not ${does[1]}: ${why}. ${next}${this.files.waitingFor(id)}`;
-		const to = id === "coordinator" ? [] : [this.lead];
+		const to = id === this.self ? [] : [this.lead];
 		this.board.postSync("system", { kind: "system", to, mentionsOnly: true, text });
 		this.opts.onNotice?.(text);
 		this.emit();
@@ -2852,9 +2757,9 @@ export class SwarmController implements SwarmSource {
 			this.clearFailures(id);
 			return;
 		}
-		if (id === "coordinator") {
-			if (!this.coordinatorQueued) {
-				this.coordinatorQueued = true;
+		if (id === this.self) {
+			if (!this.sessionQueued) {
+				this.sessionQueued = true;
 				this.queue.push(id);
 			}
 		} else {
@@ -2933,6 +2838,11 @@ export class SwarmController implements SwarmSource {
 		this.emit();
 	}
 
+	/** Those that a word about the whole run's work is for: all but the monitor and, where it does not lead, the session's agent. */
+	private team(): MemberId[] {
+		return this.board.roster.filter((id) => id !== "monitor" && !(id === this.self && this.lead === USER));
+	}
+
 	/** Time warning before the deadline; keep-going for the coordinator when everyone is parked. */
 	private timedNudges(now: number): void {
 		// The deadline and the grace period run on the monotonic clock; `now` (wall) is for the board.
@@ -2950,7 +2860,7 @@ export class SwarmController implements SwarmSource {
 			return;
 		}
 		if (this.ending) return;
-		const to = this.board.roster.filter((id) => id !== "monitor");
+		const to = this.team();
 		if (left !== undefined && !this.warned && left <= this.opts.policy.warnMinutes * 60_000) {
 			this.warned = true;
 			const text = section(this.prompts, "time-warning", this.runVars(left / 60_000));
@@ -2995,7 +2905,7 @@ export class SwarmController implements SwarmSource {
 		const entries = this.board.entries.filter((e) => unread.includes(e.seq));
 		await m.child.send({
 			type: "steer",
-			message: `New board posts for you:\n\n${entries.map(formatEntry).join("\n\n")}`,
+			message: `New board posts for you:\n\n${entries.map((e) => formatEntry(e, nsFile(this.runDir, id))).join("\n\n")}`,
 		});
 		this.board.markRead(id, unread.at(-1)!);
 		this.clearStall();
@@ -3028,6 +2938,8 @@ export class SwarmController implements SwarmSource {
 	async replace(id: MemberId): Promise<string> {
 		const m = this.members.get(id);
 		if (!m) return `@${id} is not a member`;
+		const refused = this.revoked.why(id);
+		if (refused) return `@${id} cannot start again, since ${refused}`;
 		m.stopping = true;
 		// The fresh session has nothing to resume.
 		this.clearFailures(id);
@@ -3052,20 +2964,26 @@ export class SwarmController implements SwarmSource {
 		return this.members.get(id)?.recent ?? [];
 	}
 
-	/** Stop one member (abort, then end its process). The board and its worktree stay. */
-	async stopMember(id: MemberId): Promise<string> {
+	/**
+	 * Stop one member (abort, then end its process). The board and its worktree stay. `why` is what whoever
+	 * leads the run is told when the user revoked its key (revoked.ts): its work is not called off then.
+	 */
+	async stopMember(id: MemberId, why?: string): Promise<string> {
 		const m = this.members.get(id);
 		if (!m?.child) return `@${id} is not running`;
 		m.stopping = true;
-		m.over = "stopped";
+		m.over = why ? "revoked" : "stopped";
 		const waiting = this.files.waitingFor(id);
 		this.clearFailures(id);
 		this.queue = this.queue.filter((q) => q !== id);
 		if (m.turnActive) await m.child.abort().catch(() => {});
 		await m.child.stop(3000);
 		m.state = "stopped";
-		m.activity = "stopped by you";
-		this.board.postSync("system", { kind: "system", text: `stopped @${id}${waiting && `.${waiting}`}` });
+		this.board.postSync("system", {
+			kind: "system",
+			...(why ? { to: [this.lead], mentionsOnly: true } : {}),
+			text: why ? `${why}${waiting}` : `stopped @${id}${waiting && `.${waiting}`}`,
+		});
 		this.wakeOnceIdle();
 		this.emit();
 		return `Stopped @${id}`;
@@ -3082,76 +3000,45 @@ export class SwarmController implements SwarmSource {
 
 	/** finishCheck, with the members who can do something about each gap (none while turns run). */
 	private async finishGaps(graceMs: number): Promise<Unmet[]> {
-		const unmet: Unmet[] = [];
 		// A member that has just posted is often still ending its turn (parking): give turns in
 		// progress the grace period to settle before counting them.
 		const end = Date.now() + graceMs;
 		const settling = () => [...this.members.values()].some((m) => m.turnActive || m.queued);
 		while (settling() && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-		const busy = [...this.members.values()].filter((m) => m.turnActive || m.queued).map((m) => `@${m.plan.id}`);
-		if (busy.length)
-			unmet.push({
-				text: `${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} still working (a turn is in progress).`,
-				who: [],
-			});
-		const here = [...this.members.keys()].filter((id) => !this.suggestions.joining.includes(id));
+		return stillMissing(await this.runNow());
+	}
+
+	/** The run as it stands, for what it still lacks before it may end (ending.ts). It waits for nothing. */
+	private async runNow(): Promise<RunNow> {
+		const ms = [...this.members.values()];
+		const here = new Set([...this.members.keys()].filter((id) => !this.suggestions.joining.includes(id)));
 		// A turn that was cut short is not over while it waits to resume.
-		for (const m of this.members.values()) {
+		const resuming = ms.flatMap((m) => {
 			const f = this.failures.get(m.plan.id);
 			const r = f?.cut && !m.turnActive && !m.queued ? f.resume : undefined;
-			if (r)
-				unmet.push({
-					text: `@${m.plan.id} is still working (${failureWords(r.error).working}; it resumes at ${clockTime(r.at)}).`,
-					who: [],
-				});
-		}
-		// A member that refused a request of the lead's waits for its answer: a corrected request, or why
-		// the work is dropped.
-		for (const r of this.board.entries) {
-			const asked = r.kind === "reject" ? this.board.entries.find((e) => e.seq === r.ref) : undefined;
-			if (asked?.from === this.lead && !answersTo(r, this.lead, this.board.entries).length)
-				unmet.push({
-					text: `@${r.from} refused #${asked.seq} in #${r.seq}, and @${this.lead} has not answered it: post a corrected brief to @${r.from} with ref ${r.seq}, or say there why that work is dropped.`,
-					who: [],
-				});
-		}
-		// Only a verifier's result post to the lead is a report: status updates and questions, even ones
-		// naming a commit, are not.
-		const reports = (verifier: MemberId) =>
-			this.board.entries.filter((e) => e.from === verifier && e.kind === "result" && e.to.includes(this.lead));
-		const verifiers = this.verifiers();
-		const workers = this.plan.members.filter((m) => m.role === "worker").map((m) => m.id);
-		if (this.noGit) {
-			// No commits to go by: each worker needs files in its folder, and the verifier a sign-off made
-			// with those files, as they are now, in its own folder. Who handed off to whom does not matter:
-			// the sign-off covers what the run delivers.
-			for (const w of workers)
-				if (!hasFiles(this.folderOf(w))) unmet.push({ text: `@${w}'s folder is empty.`, who: [w] });
-			if (workers.some((w) => hasFiles(this.folderOf(w))))
-				for (const v of verifiers) {
-					const gap = this.coverageGap(v, reports(v));
-					if (gap) unmet.push(gap);
-				}
-		} else if (this.landsCommits) {
-			const head = await git(this.root, "rev-parse", this.branch).catch(() => this.commit);
-			if (this.nothingLanded(head)) {
-				unmet.push({ text: `No member has landed a commit on \`${this.branch}\` yet.`, who: workers });
-			} else if (head) {
-				for (const v of verifiers) {
-					const gap = await this.signOffGap(v, reports(v), head);
-					if (gap) unmet.push({ text: gap, who: [v] });
-				}
-			}
-		} else {
-			for (const v of verifiers)
-				if (!reports(v).length)
-					unmet.push({ text: `@${v} has not signed off yet (a post to @${this.lead} with kind result).`, who: [v] });
-		}
-		// An agent that is joining has all of its work before it, and so has one that joined since the
-		// turns were counted.
-		for (const id of new Set([...this.suggestions.joining, ...this.members.keys()]))
-			if (!here.includes(id)) unmet.push({ text: `@${id} is still working (it is joining the run).`, who: [] });
-		return unmet;
+			return r ? [{ id: m.plan.id, why: `${failureWords(r.error).working}; it resumes at ${clockTime(r.at)}` }] : [];
+		});
+		const working = ms.filter((m) => m.turnActive || m.queued).map((m) => m.plan.id);
+		const facts = await this.reviews.facts();
+		const members = this.reviewers().map(({ id, verifier, runs }) => ({
+			id,
+			role: verifier ? ("verifier" as const) : ("worker" as const),
+			runs,
+		}));
+		return {
+			lead: this.lead,
+			members,
+			working,
+			resuming,
+			// An agent that is joining has all of its work before it, and so has one that joined since the
+			// turns were counted.
+			joining: [...new Set([...this.suggestions.joining, ...this.members.keys()])].filter((id) => !here.has(id)),
+			refused: unanswered(this.board.entries, this.lead),
+			questions: members.flatMap((m) => (m.runs && this.openQuestion(m.id)) || []),
+			tasks: this.files.unfinished(),
+			suggest: this.suggestions.on,
+			...facts,
+		};
 	}
 
 	/**
@@ -3181,8 +3068,8 @@ export class SwarmController implements SwarmSource {
 			this.finishing = false;
 			if (early) {
 				// The same early refusal twice in one turn ends it, as below: the time warning wakes it.
-				const again = this.lastRefusal?.turn === this.coordinatorTurn && this.lastRefusal.unmet === "early";
-				this.lastRefusal = { turn: this.coordinatorTurn, unmet: "early" };
+				const again = this.lastRefusal?.turn === this.sessionTurn && this.lastRefusal.unmet === "early";
+				this.lastRefusal = { turn: this.sessionTurn, unmet: "early" };
 				return {
 					...(again ? { endTurn: true } : {}),
 					refused: [
@@ -3195,7 +3082,7 @@ export class SwarmController implements SwarmSource {
 			const key = unmet.join(" ");
 			// Refused again with nothing new from members (no post, nothing landed): count it. A refusal
 			// while members work does not count, since their turns are progress.
-			const busy = unmet.some((u) => u.includes("still working"));
+			const busy = gaps.some((g) => g.busy);
 			const progress = await this.progress();
 			// Once everyone has stopped, checkStuck takes it from here (a refusal while members work is
 			// left to wakeWhenIdle).
@@ -3210,15 +3097,25 @@ export class SwarmController implements SwarmSource {
 					? `swarm_finish was refused ${this.refusals.count} times in a row, and no member posted or landed anything in between`
 					: undefined);
 			if (why) return { refused: stuckNote(await this.endStuck(why)), endTurn: true };
-			if (this.lastRefusal?.turn === this.coordinatorTurn && this.lastRefusal.unmet === key) {
+			if (this.lastRefusal?.turn === this.sessionTurn && this.lastRefusal.unmet === key) {
 				return {
 					refused: `swarm_finish refused again, and nothing has changed: ${key} Your turn ends here. Members' posts to you will wake you; finish once they have landed and the verifier has reported. ${blockerHint}`,
 					endTurn: true,
 				};
 			}
-			this.lastRefusal = { turn: this.coordinatorTurn, unmet: key };
+			this.lastRefusal = { turn: this.sessionTurn, unmet: key };
 			// Members still working may end their turns without posting to the coordinator: wake it then.
-			if (unmet.some((u) => u.includes("still working"))) this.wakeWhenIdle = true;
+			if (busy) this.wakeWhenIdle = true;
+			// Nothing to look for or to ask: a question would only begin another turn to wait for.
+			if (gaps.every((g) => g.busy))
+				return {
+					refused: [
+						"swarm_finish refused for now: members are still at work, and nothing else is missing.",
+						unmet.map((u) => `- ${u}`).join("\n"),
+						"End your turn now, and ask them nothing: you are woken once every member has ended its turn. Call swarm_finish then.",
+						blockerHint,
+					].join("\n\n"),
+				};
 			return {
 				refused: [
 					"swarm_finish refused: the work is not done yet.",
@@ -3235,12 +3132,14 @@ export class SwarmController implements SwarmSource {
 				...(unmet.length ? { unmet } : {}),
 				blocker: reason,
 			};
+			// Whom the check named is not woken by this: the run ends.
+			const lacked = unmet.join(" ").replace(/@([\w-]+)/g, "$1");
 			this.board.postSync("system", {
 				kind: "system",
 				to: [],
 				text: early
 					? `@coordinator finished early, with about ${minutesOf(left)} minutes left, for a blocker: ${reason}`
-					: `@coordinator finished early, before the work was done (${unmet.join(" ")}), for a blocker: ${reason}`,
+					: `@coordinator finished early, before the work was done (${lacked}), for a blocker: ${reason}`,
 			});
 		}
 		this.board.postSync("coordinator", { kind: "result", text: summary });
@@ -3264,6 +3163,7 @@ export class SwarmController implements SwarmSource {
 
 	private async doShutdown(outcome: RunResults["outcome"], summary?: string): Promise<RunResults> {
 		clearInterval(this.monitorTimer);
+		this.revoked.end();
 		this.files.closing();
 		this.outside?.closing();
 		// Turns waiting to resume do not: the run is over.
@@ -3294,6 +3194,7 @@ export class SwarmController implements SwarmSource {
 			m.activity = outcome === "done" ? "done" : "stopped";
 		}
 		await this.closeFiles(outcome === "done" && !this.earlyFinish);
+		this.sharing.end();
 		const trees = ms.flatMap((m) => (m.worktree ? [m.worktree] : []));
 		const cleaned = trees.length ? await cleanupWorktrees(this.root, trees) : { removed: [], kept: [] };
 		if (this.commit) this.branchHead = await git(this.root, "rev-parse", this.branch).catch(() => undefined);
@@ -3320,9 +3221,9 @@ export class SwarmController implements SwarmSource {
 		});
 		if (moved) this.board.postSync("system", { kind: "system", text: moved });
 		const results = this.writeResults(outcome, summary, cleaned);
-		// Ended with the coordinator idle: its usage is final now. Mid-turn (swarm_finish, or a stop
+		// Ended with the session idle: its usage is final now. Mid-turn (swarm_finish, or a stop
 		// while it works), that turn still counts until it settles.
-		if (!this.coordinatorBusy) this.coordinatorFinal = this.coordinator();
+		if (!this.sessionAtWork) this.sessionFinal = this.sessionSpent();
 		this.emit();
 		return results;
 	}
@@ -3382,15 +3283,14 @@ export class SwarmController implements SwarmSource {
 			};
 		}
 		const silent = [...this.members.values()].filter((m) => m.posts === 0).map((m) => m.plan.id);
-		if (this.lead !== USER)
-			members[this.lead] = {
-				...this.coordinator(),
-				wakes: 0,
-				turns: 0,
-				toolErrors: 0,
-				posts: this.coordinatorPosts,
-				reads: 0,
-			};
+		members[this.self] = {
+			...this.sessionSpent(),
+			wakes: 0,
+			turns: 0,
+			toolErrors: 0,
+			posts: this.sessionPosts,
+			reads: 0,
+		};
 		const results: RunResults = {
 			runId: this.runId,
 			swarm: this.plan.id,

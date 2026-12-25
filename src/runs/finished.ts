@@ -5,7 +5,7 @@
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { plainText } from "../suggestion.ts";
-import type { BoardEntry, PostKind } from "../types.ts";
+import { type BoardEntry, DEFAULT_AGENT, type PostKind } from "../types.ts";
 import { inLine, LATEST, plainPost, startOf } from "./watch.ts";
 
 export type Outcome = "done" | "finished early" | "stopped" | "failed" | "cut off";
@@ -78,6 +78,9 @@ function ending(r: Fields): Pick<FinishedRun, "outcome" | "why" | "summary"> {
 	return known({ outcome: "finished early", why: why(fields(r.earlyFinish).blocker), summary });
 }
 
+/** Whether a member is known by its name alone as the agent of the user's own session. */
+const isUsers = (id: string): boolean => id === "coordinator" || id === DEFAULT_AGENT;
+
 function finished(id: string, dir: string, r: Fields): FinishedRun {
 	return known({
 		id,
@@ -90,7 +93,7 @@ function finished(id: string, dir: string, r: Fields): FinishedRun {
 		posts: number(r.posts),
 		members: Object.entries(fields(r.members))
 			.map(([who, m]) => known({ id: inLine(who), cost: number(fields(m).costUsd), posts: number(fields(m).posts) }))
-			.sort((a, b) => Number(b.id === "coordinator") - Number(a.id === "coordinator")),
+			.sort((a, b) => Number(isUsers(b.id)) - Number(isUsers(a.id))),
 	});
 }
 

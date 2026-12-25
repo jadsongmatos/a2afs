@@ -14,6 +14,7 @@ import { Suggestions } from "../../src/controller/suggestions.ts";
 import { makeHome } from "../../src/home.ts";
 import { authMessage, checkAuthAnswer, makeKey, signerOf } from "../../src/identity.ts";
 import { cardContent, signCard, thisComputer, withCard } from "../../src/introduction.ts";
+import { aboutKey, latestKey } from "../../src/keys/changes.ts";
 import { mailboxes } from "../../src/mail/maildir.ts";
 import { parseNdb } from "../../src/ndb.ts";
 import { Client } from "../../src/ninep/client.ts";
@@ -106,7 +107,13 @@ export async function startRun(
 		introduced: (who, by) => introductions.met(who, by),
 	});
 	board.outside = outside;
-	board.keys = { pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id), signer: (id) => signers.get(id) };
+	const refused = registry.revoked.why;
+	board.keys = {
+		pubkeyOf: (id) => keys.get(id) ?? outside.keyOf(id),
+		signer: (id) => signers.get(id),
+		refused,
+		latest: (key) => latestKey(key, env),
+	};
 	const views = ids.map(
 		(id): MemberView => ({
 			id,
@@ -145,6 +152,7 @@ export async function startRun(
 		views: () => views.map((v) => ({ ...v, activity: opts.status?.(v.id) ?? v.activity })),
 		card: cardOf,
 		keys: () => [...keys],
+		aboutKey: (pubkey) => aboutKey(pubkey, env),
 		signed: (id) => {
 			const signer = signers.get(id);
 			const card = signer && cardOf(id);
@@ -164,6 +172,7 @@ export async function startRun(
 			now: Date.now,
 			standing: (id) =>
 				ids.includes(id) ? { told: board.cursors.get(id) ?? 0, busy: false, activity: "parked" } : undefined,
+			verifies: (id) => id === "verifier",
 			outside,
 			delivered: async () => ({ artifacts: [], left: [] }),
 		},
@@ -179,7 +188,7 @@ export async function startRun(
 			return {
 				challenge: authMessage(challenge),
 				answer: (text) => {
-					const bad = checkAuthAnswer(text, { pubkey, relay: addr, challenge });
+					const bad = checkAuthAnswer(text, { pubkey, relay: addr, challenge, refused });
 					if (bad) throw new Error(bad);
 				},
 			};

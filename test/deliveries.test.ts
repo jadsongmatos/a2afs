@@ -17,8 +17,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ByteSource, Delivered } from "../src/board/artifacts.ts";
 import type { Share } from "../src/board/tasks.ts";
-import { deliveries, gitOutput, type Workplace } from "../src/controller/deliveries.ts";
-import { addWorktree } from "../src/controller/git.ts";
+import { deliveries, gitOutput } from "../src/controller/deliveries.ts";
+import { repository } from "./helpers/repository.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "swarm-deliver-"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -42,46 +42,11 @@ const fileOf = (a: Delivered, path: string) => a.files.find((f) => f.path === pa
 const textOf = async (a: Delivered, path: string) => (await readAll(fileOf(a, path).open())).toString("utf8");
 const names = (l: { by: string; name: string }[]) => l.map((a) => `${a.by}: ${a.name}`);
 
-/** A repository with a team branch and a worktree for each member, as a run makes them. */
-async function team(members = ["worker-1", "worker-2"]) {
-	const root = join(tmp(), "repo");
-	mkdirSync(root);
-	const git = (cwd: string, ...args: string[]) =>
-		execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-	git(root, "init", "-q", "-b", "main");
-	git(root, "config", "user.name", "The user");
-	git(root, "config", "user.email", "user@example.com");
-	git(root, "config", "core.editor", "true");
-	writeFileSync(join(root, "README"), "a project\n");
-	writeFileSync(join(root, "old.txt"), "old\n");
-	git(root, "add", ".");
-	git(root, "commit", "-qm", "Start");
-	const base = git(root, "rev-parse", "HEAD");
-	const branch = "swarm/run/main";
-	git(root, "branch", branch, base);
-	const places: Workplace[] = [];
-	for (const id of members) {
-		const { path } = await addWorktree(root, join(root, ".pi", "swarms", "run"), id, `swarm/run/${id}`, base);
-		places.push({ id, worktree: path });
-	}
-	const at = (id: string) => places.find((p) => p.id === id)!.worktree!;
-	return {
-		root,
-		base,
-		branch,
-		at,
-		places,
-		git: (id: string, ...args: string[]) => git(id === "root" ? root : at(id), ...args),
-		/** A commit of `id`'s with this file; its SHA. */
-		commit(id: string, path: string, text: string, message: string, ...more: string[]) {
-			writeFileSync(join(at(id), path), text);
-			git(at(id), "add", path);
-			git(at(id), "commit", "-qm", message, ...more);
-			return git(at(id), "rev-parse", "HEAD");
-		},
-		land: (id: string) => git(at(id), "push", "-q", ".", `HEAD:${branch}`),
-		delivered: deliveries({ team: () => ({ root, branch, base }), places: () => places }),
-	};
+/** A run's repository, and what its members delivered there. */
+async function team(members?: string[]) {
+	const t = await repository(members);
+	const { root, branch, base, places } = t;
+	return { ...t, delivered: deliveries({ team: () => ({ root, branch, base }), places: () => places }) };
 }
 
 // Each test here runs dozens of git processes, which take a while on a busy machine.
@@ -410,6 +375,16 @@ describe("a member's folder, without git", () => {
 		appendFileSync(join(folder, "src", "csv.py"), "more\n");
 		expect(Buffer.from(await open.read(11, 100)).toString()).toBe("more\n");
 		open.close();
+	});
+
+	it("is closed to those that its owner has not opened it to, while a commit that has landed is not", async () => {
+		const folder = join(tmp(), "worker-1");
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, "a.py"), "a\n");
+		const closed = (owner: string, reader: string) => (reader === owner ? undefined : `${owner} has it, not ${reader}`);
+		const places = () => [{ id: "worker-1", folder }];
+		const [a] = (await deliveries({ team: () => undefined, places, closed })([whole("worker-1")])).artifacts;
+		expect(["worker-1", "worker-2"].map((id) => a!.closed!(id))).toEqual([undefined, "worker-1 has it, not worker-2"]);
 	});
 
 	it("does not follow a link put in place of a file or of a folder, and does not say where it is", async () => {

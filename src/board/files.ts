@@ -18,6 +18,7 @@
 //	agents/<id>/signed the same card, signed by the agent (../introduction.ts); empty until it has signed one.
 //	                   Only the agent's own process writes it, whole, in one write
 //	agents/<id>/status what it is doing now, one ndb line
+//	agents/<id>/ns     what its teammates have opened to it of their work (../ns.ts)
 //	agents/<id>/post   the same, for a post to that agent: the path is the address
 //	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]", "park [reason]" and
 //	                   "task [seq]"
@@ -52,7 +53,7 @@ import type { Introduced } from "../contacts.ts";
 import { authAnswer, cleanText, eventOf, parseAuthMessage, postTemplate, type Signer } from "../identity.ts";
 import { type Computer, cardContent, checkCard, introducedTo, signCard, withCard } from "../introduction.ts";
 import { type Draft, draftText, entryText, headersOver, parseDraft, parseEntry, splitMessage } from "../message.ts";
-import { attrValue, formatNdb, parseNdb } from "../ndb.ts";
+import { attrValue, type Entry, formatNdb, type Pair, parseNdb } from "../ndb.ts";
 import { Client } from "../ninep/client.ts";
 import { OREAD, OTRUNC, QTFILE } from "../ninep/fcall.ts";
 import { NONE } from "../ninep/server.ts";
@@ -68,9 +69,9 @@ import {
 	qidPath,
 	textFile,
 } from "../ninep/tree.ts";
-import { type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
+import { ALL, type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
 import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
-import { type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
+import { type Came, type ReviewTasks, type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
 import { dueBy, withTask } from "./work.ts";
 
 export type BoardRequest =
@@ -124,6 +125,10 @@ export interface SwarmFilesSource {
 	suggest?: Node;
 	/** A member's status line, when it is not in its view here: another computer has it (remote/import.ts). */
 	status?(id: MemberId): Promise<string>;
+	/** What an agent of the run sees of its teammates' work (../controller/sharing.ts), as ndb. */
+	ns?(id: MemberId): string | undefined;
+	/** What the user's files say of a key (../keys/changes.ts aboutKey), for contacts/<name>. */
+	aboutKey?(pubkey: string): Pair[];
 	/** The agents outside the run (outside.ts), which its tree has after its own. */
 	outside?: {
 		/** Those that are up. */
@@ -227,6 +232,9 @@ function postRequest(text: string, agent?: MemberId): Extract<BoardRequest, { op
 	if (d.card) draft.card = d.card;
 	if (d.whole) draft.whole = true;
 	if (d.due !== undefined) draft.due = d.due;
+	if (d.review) draft.review = d.review;
+	if (d.copy) draft.copy = d.copy;
+	if (d.share) draft.share = d.share;
 	if (d.signed) draft.signed = d.signed;
 	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
 }
@@ -536,7 +544,9 @@ export function swarmFiles(src: SwarmFilesSource): {
 	waitingFor(id: MemberId): string;
 	/** What of the work that the run gave out has no result yet, and what came of the rest (tasks.ts). */
 	unfinished(): Unfinished[];
-	results(): { n: number; id: string; text: string }[];
+	results(): Came[];
+	/** What the run's reviews ask of its tasks; undefined without tasks. */
+	reviews?: ReviewTasks;
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */
 	contact(id: string): string | undefined;
 	/** The signed card of an agent of the run, or of one outside it that is up; empty when it has none. */
@@ -676,6 +686,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 							const now = src.views().find((x) => x.id === id);
 							return now ? statusLine(now) : "";
 						}),
+				...(src.ns ? [textFile(`/agents/${id}/ns`, () => src.ns!(id) ?? "")] : []),
 				office.postNode(`/agents/${id}/post`, id),
 				ctl,
 			];
@@ -710,16 +721,23 @@ export function swarmFiles(src: SwarmFilesSource): {
 			])
 		);
 	};
+	/** agents/all/post is what the user writes to everyone in the run. No agent has the name, so agents/ does not list it. */
+	const everyone = dir(`/agents/${ALL}`, () => [office.postNode(`/agents/${ALL}/post`, ALL)]);
 	const awayText = (id: string): string | undefined => {
 		const card = src.outside?.awayCard(id);
-		return card && formatNdb([[...cardToNdb(id, card), [OUTSIDE_MARK, MAILBOX_MARK]]]) + awayStatus(id);
+		return card && contactOf([...cardToNdb(id, card), [OUTSIDE_MARK, MAILBOX_MARK]], card.pubkey) + awayStatus(id);
 	};
 	const listed = (path: string, children: () => Node[], other: (name: string) => Node | undefined): Node => ({
 		...dir(path, children),
 		lookup: (name) => children().find((n) => n.name === name) ?? other(name),
 	});
 
-	// contacts/<name>: who each author of the board is, for anyone in doubt about a name.
+	// contacts/<name>: who each author of the board is, for anyone in doubt about a name, and what became
+	// of its key, if the user has revoked it or its agent had another before.
+	function contactOf(entry: Entry, pubkey: string | undefined): string {
+		const about = (pubkey && src.aboutKey?.(pubkey)) || [];
+		return formatNdb([about.length ? [...entry, about] : entry]);
+	}
 	const keys = () => new Map([...(src.keys?.() ?? []), ...(src.outside?.guests ?? [])]);
 	const people = () => {
 		const ids = [...agents().map((v) => v.id), ...keys().keys()];
@@ -729,29 +747,28 @@ export function swarmFiles(src: SwarmFilesSource): {
 		const card = src.card(id);
 		const v = src.views().find((x) => x.id === id);
 		const status = v ? statusLine(v) : "";
-		if (card) return cardText(id, card) + status;
+		if (card) return contactOf(cardToNdb(id, card), card.pubkey) + status;
 		const away = awayText(id);
 		if (away) return away;
 		const guest = src.outside?.guests.has(id);
 		const about =
 			ABOUT[id] ??
 			(guest ? "An agent outside this run that has posted here. It is not up now." : "An author on this board.");
-		return (
-			formatNdb([
-				[
-					[
-						{ attr: "agent", val: id },
-						{ attr: "pubkey", val: keys().get(id) ?? "" },
-					],
-					[{ attr: "description", val: about }],
-					...(guest ? [[OUTSIDE_MARK]] : []),
-				],
-			]) + status
-		);
+		const pubkey = keys().get(id) ?? "";
+		const entry = [
+			[
+				{ attr: "agent", val: id },
+				{ attr: "pubkey", val: pubkey },
+			],
+			[{ attr: "description", val: about }],
+			...(guest ? [[OUTSIDE_MARK]] : []),
+		];
+		return contactOf(entry, pubkey) + status;
 	};
 	const contactFile = (id: string) => textFile(`/contacts/${id}`, () => contactText(id));
 	/** One outside the run: its card, with the mark that says so. Its file has its status too, if it answers. */
-	const outsideText = (a: { id: string; card: AgentCard }) => formatNdb([[...cardToNdb(a.id, a.card), [OUTSIDE_MARK]]]);
+	const outsideText = (a: { id: string; card: AgentCard }) =>
+		contactOf([...cardToNdb(a.id, a.card), [OUTSIDE_MARK]], a.card.pubkey);
 	const outsideContact = (a: { id: string; card: AgentCard }) =>
 		askedFile(`/contacts/${a.id}`, async () => outsideText(a) + (await src.outside!.status(a.id).catch(() => "")));
 	const contacts: Node = listed(
@@ -786,7 +803,11 @@ export function swarmFiles(src: SwarmFilesSource): {
 		...(src.resolve ? [askFile("/cs", (_fid, request) => `${src.resolve!(request).join("\n")}\n`)] : []),
 		textFile("/goal", () => `${src.goal}\n`),
 		board,
-		listed("/agents", () => [...agents().map(agent), ...outside().map(outsider)], awayAgent),
+		listed(
+			"/agents",
+			() => [...agents().map(agent), ...outside().map(outsider)],
+			(id) => (id === ALL ? everyone : awayAgent(id)),
+		),
 		...office.nodes,
 		...(src.suggest ? [src.suggest] : []),
 		contacts,
@@ -820,6 +841,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 		waitingFor: (id) => tasks?.waitingFor(id) ?? "",
 		unfinished: () => tasks?.unfinished() ?? [],
 		results: () => tasks?.results() ?? [],
+		...(tasks ? { reviews: tasks.reviews } : {}),
 		contact(id) {
 			const far = outside().find((a) => a.id === id);
 			if (far) return outsideText(far);
@@ -894,13 +916,15 @@ const heldText = (t: Held | undefined): string =>
 			["Had", t?.had.join(" ") ?? ""],
 			["Asker", t?.asker ?? ""],
 			["Due", t?.due === undefined ? "" : new Date(t.due).toISOString()],
+			...(t?.review ? [["Review", t.review] as [string, string]] : []),
 		],
 		t?.text,
 	);
 
 function parseHeld(text: string): Held | undefined {
-	const { headers, body } = splitMessage(text, ["task", "had", "asker", "due"]);
-	const [task, had = "", asker, due] = ["task", "had", "asker", "due"].map((h) => headers.get(h)?.trim());
+	const fields = ["task", "had", "asker", "due", "review"];
+	const { headers, body } = splitMessage(text, fields);
+	const [task, had = "", asker, due, review] = fields.map((h) => headers.get(h)?.trim());
 	if (!task) return undefined;
 	return {
 		n: Number(task),
@@ -908,6 +932,7 @@ function parseHeld(text: string): Held | undefined {
 		had: had.split(/\s+/).filter(Boolean),
 		...(asker ? { asker } : {}),
 		...(due ? { due: Date.parse(due) } : {}),
+		...(review ? { review } : {}),
 	};
 }
 
@@ -976,6 +1001,8 @@ export class BoardFiles {
 	 */
 	async post(post: Draft): Promise<{ entry: BoardEntry; note?: string }> {
 		const c = await this.client();
+		// An agent outside the run may have a new key since the last post (../keys/changes.ts).
+		this.keys = undefined;
 		const draft = await withCard(post, (id) => this.signedCard(c, id));
 		const d = draft.kind === "brief" ? await this.aboutTask(c, draft) : draft;
 		const signed = this.signer ? await signDraft(c, this.signer, d, (id) => this.keyOf(c, id)) : d;
@@ -1017,13 +1044,17 @@ export class BoardFiles {
 		const t = parseHeld(await c.ask(`agents/${this.member}/ctl`, `task${d.ref ? ` ${d.ref}` : ""}`));
 		if (!t) return d;
 		const due = dueBy(d.due, t.due);
+		// To ask for a review is not to share the work out: no one had it before (store.ts, workOf).
+		const checks = d.review !== undefined && !d.whole;
+		const review = d.whole ? (d.review ?? t.review) : d.review;
 		return {
 			...d,
 			ref: d.ref ?? t.n,
 			text: d.whole ? withTask(cleanText(d.text).trim(), t.text) : d.text,
-			had: t.had,
+			...(checks ? {} : { had: t.had }),
 			...(t.asker ? { asker: t.asker } : {}),
 			...(due === undefined ? {} : { due }),
+			...(review ? { review } : {}),
 		};
 	}
 

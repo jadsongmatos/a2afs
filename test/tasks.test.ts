@@ -276,6 +276,25 @@ describe("tasks", () => {
 		}
 	});
 
+	it("of the session's agent waits for it to be told, since no prompt of the run's gave it one", async () => {
+		const s = await servedTasks({ lead: "user" });
+		try {
+			// A member's first brief is in its prompt, so a post of its may answer that at once.
+			const first = s.brief(["worker-1"], "Write the parser");
+			s.post("worker-1", { kind: "result", text: "It reads quoted fields" });
+			expect(await s.state(first)).toBe("completed");
+			s.be("worker-2", { session: true });
+			const asked = s.brief(["worker-2"], "Which rows are open?");
+			s.post("worker-2", { kind: "result", text: "The run is on its way" });
+			expect(await s.state(asked)).toBe("submitted");
+			s.be("worker-2", { told: asked });
+			s.post("worker-2", { kind: "result", text: "Rows 4 to 9" });
+			expect(await s.state(asked)).toBe("completed");
+		} finally {
+			await s.close();
+		}
+	});
+
 	it("goes from submitted to working, input-required and completed, as its member does", async () => {
 		const s = await servedTasks();
 		try {
@@ -1158,6 +1177,30 @@ describe("a task's artifacts and JSON", () => {
 			expect(s.asked.at(-1)).toEqual([{ id: "worker-1", from: START + 2000, until: Number.POSITIVE_INFINITY }]);
 			expect(s.asked[0]).toEqual([{ id: "worker-1", from: 0, until: START + 2000 }]);
 		} finally {
+			await s.close();
+		}
+	});
+
+	it("gives what is in a file that is closed to a reader to the others alone, and says to that one why", async () => {
+		const s = await servedTasks();
+		const teammate = await Client.dial(s.addr, { uname: "worker-2" });
+		try {
+			const n = s.brief(["worker-1"], "The parser");
+			let sent = false;
+			s.gave.artifacts.push({
+				...commit("worker-1", "folder-worker-1", "@worker-1's folder as it is now", { "src/csv.py": "import csv\n" }),
+				closed: (reader) => (reader === "worker-2" && !sent ? "ask @worker-1 for a copy" : undefined),
+			});
+			const file = `tasks/${n}/artifacts/1/files/src/csv.py`;
+			expect(await s.read(file)).toBe("import csv\n");
+			await expect(teammate.readText(file)).rejects.toThrow("permission denied: ask @worker-1 for a copy");
+			// That it is there, and how large, is no secret: a teammate has to know what to ask for.
+			expect((await teammate.readdir(`tasks/${n}/artifacts/1/files/src`)).map((d) => d.name)).toEqual(["csv.py"]);
+			expect(await teammate.readText(`tasks/${n}/artifacts/ndb`)).toContain("\tfile=src/csv.py size=11\n");
+			sent = true;
+			expect(await teammate.readText(file)).toBe("import csv\n");
+		} finally {
+			teammate.close();
 			await s.close();
 		}
 	});

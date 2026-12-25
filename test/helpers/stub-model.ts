@@ -52,6 +52,16 @@ export interface StubRequest {
 
 export type Script = (req: StubRequest) => Step;
 
+/** Where the files are that a member was sent copies of, the latest of each author, as its messages say it. */
+export const copiesSent = (r: StubRequest): Record<string, string> =>
+	Object.fromEntries(
+		[
+			...JSON.stringify(r.messages).matchAll(
+				/sends you a copy of its files: (\/[^\s"\\)]*\/copies\/([\w-]+)\/[0-9a-f]{12})/g,
+			),
+		].map(([, dir, by]) => [by!, dir!]),
+	);
+
 const textOf = (c: unknown): string =>
 	typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { text?: string }) => p.text ?? "").join("") : "";
 
