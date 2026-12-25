@@ -172,6 +172,7 @@ export async function startRun(
 			now: Date.now,
 			standing: (id) =>
 				ids.includes(id) ? { told: board.cursors.get(id) ?? 0, busy: false, activity: "parked" } : undefined,
+			verifies: (id) => id === "verifier",
 			outside,
 			delivered: async () => ({ artifacts: [], left: [] }),
 		},

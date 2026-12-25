@@ -1366,6 +1366,7 @@ export class SwarmController implements SwarmSource {
 			lead: this.lead,
 			now: () => this.clock(),
 			standing: (id) => this.standing(id),
+			verifies: (id) => this.members.get(id)?.plan.role === "verifier",
 			outside: this.outside,
 			delivered: deliveries({
 				team: () =>
@@ -2184,7 +2185,9 @@ export class SwarmController implements SwarmSource {
 						? [`The work is on \`${this.branch}\`. To merge it: \`git merge ${this.branch}\``]
 						: []),
 				];
-		const came = this.files.results().map(({ n, id, text }) => `- @${id}, #${n}: ${line(text)}`);
+		const came = this.files
+			.results()
+			.map(({ n, id, text, found }) => `- @${id}${found ? `'s review of #${n} (${found})` : `, #${n}`}: ${line(text)}`);
 		return [...came, "", ...where].join("\n");
 	}
 

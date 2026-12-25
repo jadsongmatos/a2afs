@@ -12,7 +12,8 @@
 // that author's own process puts there. Without git there is none: the task's file `checked` lists the
 // files as they were.
 //
-// Who may ask, who may answer, and which answers count, is the run's to say (../controller/reviews.ts).
+// Nobody has to ask: a result that says what was found, with a Ref to work of others, is a check of that
+// work. Who may ask, who may answer, and which checks count, is the run's to say (../controller/reviews.ts).
 import type { PostKind } from "../types.ts";
 
 /** What a review found, and at which commit. */
@@ -67,7 +68,7 @@ export function reviewIn(kind: PostKind | undefined, text: string): string {
 		);
 	if (kind === "result" && !answers)
 		throw new Error(
-			`Post not sent: a result says what a review found. Set review to ${FOUND}. To ask for a review, set kind to brief.`,
+			`Post not sent: a result says what a review found. Set review to ${FOUND}. Set ref to the post number of the task that you checked. To ask for a review, set kind to brief.`,
 		);
 	if (kind !== "brief" && kind !== "result")
 		throw new Error(

@@ -412,6 +412,32 @@ describe("a run without a coordinator, with real Pi members", () => {
 		expect(files.split("\n").filter(Boolean)).toEqual(["README.md", "reader.py", "writer.py"]);
 	}, 120_000);
 
+	it("signs off by what an agent found in work that it did not make, though nobody asked it to look", async () => {
+		const r = run(["worker-1", "worker-2", "verifier"], { policy: { resumeDelaysS: [] } });
+		const [look] = r.check(() => r.by("worker-1", "result").length > 0, "");
+		todo = {
+			// Its handoff wakes the other one, and asks for nothing.
+			"worker-1": [r.land(), { call: result("reader.py reads the rows, @worker-2.") }],
+			"worker-2": [
+				{ call: result("Nothing to write.") },
+				look!,
+				// It first leaves out which work it means, and is told how to say it.
+				{ call: result("It prints 1.", { review: "good" }) },
+				{ call: result("It prints 1.", { review: "good", ref: 1 }) },
+			],
+			verifier: [{ call: { tool: "bash", args: { command: "kill -9 $PPID" } } }],
+		};
+		await r.c.start();
+		await until(() => r.ends.length > 0);
+		// Nobody had to be asked for anything.
+		expect(r.asked()).toEqual([]);
+		const found = r.by("worker-2", "result").slice(1);
+		expect(found).toMatchObject([{ to: ["worker-1"], ref: 1, review: expect.stringMatching(/^good [0-9a-f]{40}$/) }]);
+		expect(r.ends[0]).toMatchObject({ outcome: "done" });
+		expect(r.ends[0]!.summary).toContain("- @worker-2, #2: Nothing to write.\n");
+		expect(r.ends[0]!.summary).toContain("- @worker-2's review of #1 (good): It prints 1.\n");
+	}, 90_000);
+
 	it("stops a member whose key the user revokes, tells the user, and has another one do its work", async () => {
 		const { revoked } = Registry.forAgentDir(env.PI_CODING_AGENT_DIR!);
 		// The model of worker-2 never answers: it is at work until something ends its turn.

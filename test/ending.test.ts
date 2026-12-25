@@ -35,7 +35,6 @@ const check = (more: Partial<Check> = {}): Check => ({
 	by: "verifier",
 	review: "all",
 	of: "all",
-	asked: false,
 	at: B,
 	ran: true,
 	named: true,
@@ -156,7 +155,7 @@ describe("what a run still lacks", () => {
 			expect(gaps[0]!.who).toEqual(["verifier"]);
 		}
 		// Another's review takes the place of no verifier that runs, and a second verifier signs off too.
-		const other = check({ by: "worker-3", asked: true, found: "good" });
+		const other = check({ by: "worker-3", found: "good" });
 		expect(who(now({ checks: [other] }))).toEqual([["verifier"]]);
 		const two = now({ members: [...now().members, { id: "verifier-2", role: "verifier", runs: true }] });
 		expect(who(two)).toEqual([["verifier-2"]]);
@@ -179,7 +178,7 @@ describe("what a run still lacks", () => {
 			text: "@verifier found a fault in #1: see #9. There is new work since: @verifier checks whether it is gone, and posts a result with review good, or fault when it is not.",
 			who: ["verifier"],
 		});
-		const theirs = { ...fault, by: "worker-3", asked: true };
+		const theirs = { ...fault, by: "worker-3" };
 		expect(who(now({ work: fixed, checks: [theirs] }))).toEqual([["worker-3"]]);
 		expect(who(now({ work: fixed, checks: [theirs] }, ["worker-3"]))).toEqual([["verifier"]]);
 		expect(who(now({ work: fixed, checks: [theirs] }, ["worker-3", "verifier"]))).toEqual([["coordinator"]]);
@@ -189,7 +188,7 @@ describe("what a run still lacks", () => {
 			texts(now({ work: fixed, checks: [fault, check({ seq: 10, at: C, ...more })] }));
 		expect(later({ found: "good" })).toEqual([]);
 		expect(later({})).toEqual([expect.stringContaining("found a fault in #1")]);
-		const by3 = { by: "worker-3", asked: true, found: "good" as const };
+		const by3 = { by: "worker-3", found: "good" as const };
 		const good = check({ seq: 11, at: C });
 		const standing = (c: Partial<Check>) =>
 			texts(now({ work: fixed, checks: [fault, check({ seq: 10, ...by3, ...c }), good] }));
@@ -211,7 +210,7 @@ describe("what a run still lacks", () => {
 				who: ["coordinator"],
 			},
 		]);
-		const review = (more: Partial<Check>) => check({ by: "worker-3", asked: true, found: "good", ...more });
+		const review = (more: Partial<Check>) => check({ by: "worker-3", found: "good", ...more });
 		expect(stillMissing(gone({ checks: [review({})] }))).toEqual([]);
 		expect(stillMissing(gone({ checks: [review({ of: [A] }), review({ of: [B] })] }))).toEqual([]);
 		for (const [c, why] of [
@@ -357,7 +356,11 @@ describe("which checks count", { timeout: 60_000 }, () => {
 	const IDS = ["worker-1", "worker-2", "worker-3", "verifier"];
 
 	/** A board whose coordinator gave worker-1 task #1 and worker-2 task #2, and the reviews of that work. */
-	async function reviewsOf(team: ReviewsHost["team"], place: (id: string) => Pick<Reviewer, "cwd" | "worktree">) {
+	async function reviewsOf(
+		team: ReviewsHost["team"],
+		place: (id: string) => Pick<Reviewer, "cwd" | "worktree">,
+		workers = ["worker-1", "worker-2"],
+	) {
 		const h = newHost();
 		cleanups.push(() => h.remove());
 		const run = await startRun(h, ["coordinator", ...IDS]);
@@ -380,8 +383,7 @@ describe("which checks count", { timeout: 60_000 }, () => {
 			team,
 		});
 		run.board.subscribe((e) => reviews.onPost(e));
-		for (const id of ["worker-1", "worker-2"])
-			run.board.postSync("coordinator", { kind: "brief", to: [id], text: `The work of ${id}` });
+		for (const id of workers) run.board.postSync("coordinator", { kind: "brief", to: [id], text: `The work of ${id}` });
 		/** Post as `id`'s own session does (controller.ts): checked first, and answered with a note, if any. */
 		const post = async (id: string, draft: Draft, ran: Parameters<Reviews["ranOn"]>[1] = {}) => {
 			await reviews.check(id, draft, ran);
@@ -400,12 +402,13 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		return { run, reviews, scratch, gone, post, told, brief };
 	}
 
-	async function inGit() {
+	async function inGit(workers?: string[]) {
 		const t = await repository(IDS);
 		const team = { root: t.root, branch: t.branch, base: t.base };
 		const r = await reviewsOf(
 			() => team,
 			(id) => ({ cwd: t.at(id), worktree: t.at(id) }),
+			workers,
 		);
 		return { ...t, ...r, tip: () => t.git("root", "rev-parse", t.branch) };
 	}
@@ -445,11 +448,10 @@ describe("which checks count", { timeout: 60_000 }, () => {
 			await expect(t.post("worker-1", t.brief("verifier", review!)), review).rejects.toThrow(why);
 	});
 
-	it("takes a review as good only from whoever was asked, and ran something on that work", async () => {
+	it("takes a review as good only from whoever ran something on that work", async () => {
 		const t = await inGit();
 		const a = t.commit("worker-1", "a.py", "a\n", "Add a");
 		const good = { kind: "result", text: "It works", review: "good" } as const;
-		await expect(t.post("worker-3", good, { tested: a })).rejects.toThrow("nobody asked you for a review.");
 		await t.post("worker-1", t.brief("worker-3", "1"));
 		await expect(t.post("worker-3", { kind: "result", text: "Looks fine" })).rejects.toThrow(
 			"#3 asks you for a review of #1. Set review to good, or to fault when something is wrong, and post this again with ref 3.",
@@ -491,6 +493,124 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		await expect(at(a)).rejects.toThrow("you made some of #1 yourself, and nobody signs off their own work.");
 	});
 
+	/** Two workers have landed a commit each, the second on top of the first. */
+	async function landedTwo() {
+		const t = await inGit();
+		const a = t.commit("worker-1", "a.py", "a\n", "Add a");
+		t.land("worker-1");
+		t.git("worker-2", "merge", "-q", "--ff-only", t.branch);
+		const b = t.commit("worker-2", "b.py", "b\n", "Add b");
+		t.land("worker-2");
+		/** `id` says what it found, after it ran something at the last commit. */
+		const found = (id: string, verdict: "good" | "fault", ref?: number) =>
+			t.post(
+				id,
+				{ kind: "result", text: "I ran it", review: `${verdict} ${b}`, ...(ref ? { ref } : {}) },
+				{ tested: b },
+			);
+		return { ...t, a, b, found };
+	}
+
+	it("takes what a member found in the work of others, asked or not, once it says in whose", async () => {
+		const t = await landedTwo();
+		// Which work it is, nobody guesses: a model may mean its own.
+		const which =
+			"Set ref to the number of the task whose work it was: #1 (@worker-1). In a report on your own work, leave review out: others check that.";
+		await expect(t.found("worker-2", "good")).rejects.toThrow(
+			`Post not sent: this does not say which work you checked. ${which}`,
+		);
+		await expect(t.found("worker-2", "fault", 2)).rejects.toThrow(
+			`Post not sent: #2 is your own work, and nobody signs off their own work. ${which}`,
+		);
+		await expect(t.found("worker-3", "good")).rejects.toThrow("whose work it was: #1 (@worker-1), #2 (@worker-2).");
+
+		// A handoff is enough, and so is what the coordinator says to both: for each, that is about the other's work.
+		const { entry: handoff } = await t.post("worker-1", { to: ["worker-2"], text: `a.py is at ${t.a}` });
+		const { entry, note } = await t.found("worker-2", "good", handoff.seq);
+		expect(entry).toMatchObject({ to: ["worker-1"], review: `good ${t.b}` });
+		expect(note).toBe("This counts as a review of the work in #1 (@worker-1).");
+		expect((await t.found("worker-3", "good", handoff.seq)).entry.to).toEqual(["worker-1"]);
+		const both = t.run.board.postSync("coordinator", { to: ["worker-1", "worker-2"], text: "Check each other's part" });
+		expect((await t.found("worker-1", "fault", both.seq)).entry.to).toEqual(["worker-2"]);
+		expect((await t.reviews.facts()).checks).toMatchObject([
+			{ by: "worker-2", found: "good", review: "1", of: [t.a], at: t.b, ran: true, named: true, authors: ["worker-1"] },
+			{ by: "worker-3", found: "good", review: "1" },
+			{ by: "worker-1", found: "fault", review: "2", of: [t.b], authors: ["worker-2"] },
+		]);
+
+		// It takes the same as when somebody had asked.
+		await expect(t.post("worker-3", { kind: "result", text: "Good", review: "good", ref: 1 })).rejects.toThrow(
+			"a review is of the commit that your last command ran at",
+		);
+		await expect(t.found("coordinator", "good", 1)).rejects.toThrow(
+			"you do not work where the team's work can be checked, so this would not count.",
+		);
+		t.commit("worker-3", "a.py", "a, better\n", "Improve a");
+		await expect(t.found("worker-3", "good", 1)).rejects.toThrow(
+			"you made some of #1 yourself, and nobody signs off their own work. Leave review out, and say what you found in a message to whoever made the work.",
+		);
+
+		const alone = await inGit(["worker-1"]);
+		await expect(alone.post("worker-1", { kind: "result", text: "It works", review: "good" })).rejects.toThrow(
+			"nobody signs off their own work, and there is no task here that you have no part in. Leave review out,",
+		);
+	});
+
+	it("signs the work off by what an agent with no part in it found, when no verifier is left", async () => {
+		const t = await landedTwo();
+		const missing = async () => texts(now(await t.reviews.facts(), ["verifier"]));
+		await t.found("worker-3", "good", 1);
+		expect(await missing()).toEqual([expect.stringContaining("@worker-3's review (#3) was not of all the work.")]);
+		await t.found("worker-3", "good", 2);
+		expect(await missing()).toEqual([]);
+		// A fault that nobody asked for holds it up like any other.
+		await t.found("worker-1", "fault", 2);
+		expect(await missing()).toEqual([
+			expect.stringMatching(/^@worker-1 found a fault in #2: see #5\. @worker-2 can fix it/),
+		]);
+	});
+
+	it("tells the answer to a review that was asked for from what its author found elsewhere", async () => {
+		const t = await landedTwo();
+		await t.post("worker-1", t.brief("worker-3", "1"));
+		const { entry: other } = await t.post("worker-2", { to: ["worker-3"], text: `b.py is at ${t.b}` });
+		// The review itself is no work that anyone could check.
+		await expect(t.found("worker-2", "good", 3)).rejects.toThrow("this does not say which work you checked.");
+		// Both could be meant while the review is open.
+		await expect(t.found("worker-3", "good", other.seq)).rejects.toThrow(
+			"you have an open review, #3, of #1. Set ref to 3 to answer it, or to 2 if you checked the work of @worker-2.",
+		);
+		expect((await t.found("worker-3", "good", 2)).note).toBe("This counts as a review of the work in #2 (@worker-2).");
+		// A Ref to the work that it was asked to check is an answer.
+		const answer = await t.found("worker-3", "good", 1);
+		expect(answer.entry.to).toEqual(["worker-1"]);
+		expect(answer.note).toBeUndefined();
+		await t.found("worker-3", "fault", other.seq);
+		// Without a Ref, it is a further result of the last review.
+		await t.found("worker-3", "good");
+		const { checks } = await t.reviews.facts();
+		expect(checks.map((c) => [c.found, c.review])).toEqual([
+			["good", "2"],
+			["good", "1"],
+			["fault", "2"],
+			["good", "1"],
+		]);
+		// A report on its own task is none, though a review is what its author still has to answer.
+		await t.post("worker-1", t.brief("worker-2", "1"));
+		t.told("worker-2");
+		await expect(t.found("worker-2", "good", 2)).rejects.toThrow("#2 is your own work, and nobody signs off their own");
+		expect((await t.found("worker-2", "good")).note).toBeUndefined();
+	});
+
+	it("a review of a commit says nothing of what its author made below it", async () => {
+		const t = await landedTwo();
+		await t.post("worker-2", t.brief("worker-1", t.b));
+		t.told("worker-1");
+		await t.found("worker-1", "good");
+		const { checks } = await t.reviews.facts();
+		expect(checks).toMatchObject([{ by: "worker-1", review: t.b, of: [t.b], authors: ["worker-2"] }]);
+	});
+
 	it("knows what each check was of, who made the work, and who could still check it", async () => {
 		const t = await inGit();
 		const a = t.commit("worker-1", "a.py", "a\n", "Add a");
@@ -521,7 +641,6 @@ describe("which checks count", { timeout: 60_000 }, () => {
 				found: "good",
 				review: "1",
 				of: [a],
-				asked: true,
 				at: a,
 				ran: true,
 				named: true,
@@ -532,7 +651,6 @@ describe("which checks count", { timeout: 60_000 }, () => {
 				by: "verifier",
 				review: "all",
 				of: "all",
-				asked: false,
 				at: a,
 				ran: true,
 				named: true,
@@ -607,10 +725,21 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		const { entry } = await t.post("worker-3", good, ran());
 		expect(entry).toMatchObject({ review: "good", to: ["worker-1"] });
 		expect(t.reviews.checked(entry.seq)).toEqual(files());
+		// Asked or not, it is the same.
+		const mine = join(t.scratch, "worker-2", "review");
+		const unasked = { ...good, ref: 1 };
+		await expect(t.post("worker-2", unasked)).rejects.toThrow("a.py (@worker-1's) is not in $TMPDIR/review.");
+		cpSync(copy, mine, { recursive: true });
+		expect((await t.post("worker-2", unasked, ran())).note).toBe(
+			"This counts as a review of the work in #1 (@worker-1).",
+		);
 		const { work, checks, free } = await t.reviews.facts();
 		// Whoever was asked for work has to have files; whoever was only asked for a review has none to save.
 		expect(work).toMatchObject({ kind: "folders", makers: ["worker-1"], empty: ["worker-2"] });
-		expect(checks).toMatchObject([{ by: "worker-3", found: "good", of: ["worker-1"], ran: true }]);
+		expect(checks).toMatchObject([
+			{ by: "worker-3", found: "good", of: ["worker-1"], ran: true },
+			{ by: "worker-2", found: "good", of: ["worker-1"], ran: true },
+		]);
 		expect(free).toEqual(["worker-2", "worker-3", "verifier"]);
 	});
 
@@ -623,6 +752,10 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		);
 		await expect(t.post("worker-1", t.brief("worker-3", "all"))).rejects.toThrow(
 			"the members of this run share one checkout, so who made what is not known, and only a verifier can review it. Ask @verifier.",
+		);
+		const fails = { kind: "result", text: "It fails", review: "fault", ref: 1 } as const;
+		await expect(t.post("worker-2", fails)).rejects.toThrow(
+			"so who made what is not known, and only a verifier can review it. Leave review out, and say what you found in a message to whoever made the work.",
 		);
 		await t.post("worker-1", t.brief("verifier", "all"));
 		await t.post("verifier", { kind: "result", text: "Good", review: "good" });

@@ -26,7 +26,7 @@ export const ASK_FIELDS = {
 	review: Type.Optional(
 		Type.String({
 			description:
-				"With a brief: ask for a review, a check of work. Say of which: the number of a task, a commit, or all for the team's work as it stands. With a result: what your review found, good or fault. Left out in any other post",
+				"With a brief: ask for a review, a check of work. Say of which: the number of a task, a commit, or all for the team's work as it stands. With a result: what you found when you checked others' work, good or fault, with the number of its task in `ref`. Left out in any other post",
 		}),
 	),
 };

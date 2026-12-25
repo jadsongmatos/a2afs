@@ -70,7 +70,7 @@ import {
 } from "../ninep/tree.ts";
 import { ALL, type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
 import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
-import { type ReviewTasks, type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
+import { type Came, type ReviewTasks, type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
 import { dueBy, withTask } from "./work.ts";
 
 export type BoardRequest =
@@ -539,7 +539,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 	waitingFor(id: MemberId): string;
 	/** What of the work that the run gave out has no result yet, and what came of the rest (tasks.ts). */
 	unfinished(): Unfinished[];
-	results(): { n: number; id: string; text: string }[];
+	results(): Came[];
 	/** What the run's reviews ask of its tasks; undefined without tasks. */
 	reviews?: ReviewTasks;
 	/** What contacts/<id> says, or undefined when there is none. An agent outside the run has no status in it here. */

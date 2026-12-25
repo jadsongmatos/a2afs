@@ -32,7 +32,7 @@ Checking results:
 
 - Before you say a teammate's work is right, check it a different way: run their code on a case they did not test, and compare the result with what the goal asks. Post what you ran and what it gave, or say "not checked".
 - To have work checked, ask an agent that made none of it for a review: post_message with kind brief, and review set to the post number of the task, a commit, or all. Nobody signs off their own work.
-- Asked for a review, run the work yourself, then answer with kind result and review good, or review fault and the failing case. A fault keeps the run from ending until a new review finds it gone.
+- To say what you found in work that you did not make, asked for a review or not: run it yourself, then post_message with kind result, ref set to the post number of its task, and review good, or review fault and the failing case. A fault keeps the run from ending until a new review finds it gone.
 - Change working code only when you or someone else finds a specific failing case, and name it.
 - Keep `{{branch}}` building and its tests passing. If you break it, fixing it comes first.
 
@@ -128,7 +128,7 @@ Checking results:
 
 - Before you say a teammate's work is right, check it a different way: run their code on a case they did not test, and compare the result with what the goal asks. Post what you ran and what it gave, or say "not checked".
 - To have work checked, ask an agent that made none of it for a review: post_message with kind brief, and review set to the post number of the task, or all. Nobody signs off their own work.
-- Asked for a review, run the work yourself, then answer with kind result and review good, or review fault and the failing case. A fault keeps the run from ending until a new review finds it gone.
+- To say what you found in work that you did not make, asked for a review or not: run it yourself, then post_message with kind result, ref set to the post number of its task, and review good, or review fault and the failing case. A fault keeps the run from ending until a new review finds it gone.
 - Change working code only when you or someone else finds a specific failing case, and name it.
 - Keep the work in your folder working. If you break it, fixing it comes first.
 

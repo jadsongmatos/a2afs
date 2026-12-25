@@ -1,6 +1,7 @@
-// Checks of the team's work: a verifier's sign-offs, and the reviews that agents ask of each other
-// (../board/review.ts). This module says who may be asked for one and who may answer, keeps what each
-// was made on, and puts together for ending.ts what the team has made and which checks there are of it.
+// Checks of the team's work: a verifier's sign-offs, and what other members find in work that they did
+// not make, asked for a review or not (../board/review.ts). This module says who may be asked for one and
+// whose counts, keeps what each was made on, and puts together for ending.ts what the team has made and
+// which checks there are of it.
 //
 // A check counts for what its author itself ran something on, and for nothing that came after. In git
 // that is a commit. Without git it is the workers' files as they were, in a copy that its author has: a
@@ -14,7 +15,7 @@ import type { BoardRequest } from "../board/files.ts";
 import { parseMentions } from "../board/mentions.ts";
 import { reviewIn, subjectOf, subjectWords, verdictOf } from "../board/review.ts";
 import type { BoardDraft, LocalBoard } from "../board/store.ts";
-import type { AskedReview, ReviewTasks, TaskWork } from "../board/tasks.ts";
+import type { ReviewTasks, TaskWork, Work } from "../board/tasks.ts";
 import { type BoardEntry, type MemberId, USER } from "../types.ts";
 import { history, keepsLog, type MadeCommit, type Team } from "./deliveries.ts";
 import { type Check, names, type RunNow, short, type TeamWork, UNTESTED, type Unmet } from "./ending.ts";
@@ -65,19 +66,23 @@ interface Scope {
 	needs?: string[];
 }
 
-/** What a check was made on. */
+/** What a check is of, and what it was made on. */
 interface Made {
+	/** What was checked (../board/review.ts): all, for a sign-off. */
+	review: string;
+	/** Nobody had asked its author for it, who is no verifier. */
+	unasked?: Work;
 	at?: string;
 	ran: boolean;
 	/** Without git: the files, by path, and why its author's copy did not have them as they were. */
 	files?: Map<string, string>;
 	gap?: Unmet;
-	/** The review that it answers. */
-	asked?: AskedReview;
 }
 
 const no = (why: string) => new Error(`Post not sent: ${why}`);
 const unique = <T>(xs: Iterable<T>): T[] => [...new Set(xs)];
+/** Work as a refusal names it, for whoever is to give its number. */
+const whose = (w: Work): string => `#${w.n} (${names(w.ids)})`;
 const lines = async (root: string, ...args: string[]): Promise<string[]> =>
 	(await git(root, ...args).catch(() => "")).split("\n").filter(Boolean);
 
@@ -91,7 +96,7 @@ export class Reviews {
 
 	/**
 	 * Refuse, before it is posted, a brief that asks someone for a review who cannot give it, and a result
-	 * that says what a review found when that cannot count. The refusal says what to do instead.
+	 * that says what its author found when that cannot count. The refusal says what to do instead.
 	 */
 	async check(author: string, draft: BoardDraft, ran: Ran = {}): Promise<void> {
 		if (draft.kind === "brief") await this.checkAsked(author, draft);
@@ -142,29 +147,59 @@ export class Reviews {
 			);
 		}
 		const m = this.host.members().find((x) => x.id === author);
-		if (!m || (!task && !m.verifier))
+		const inWords = "Leave review out, and say what you found in a message to whoever made the work.";
+		if (!m) throw no(`you do not work where the team's work can be checked, so this would not count. ${inWords}`);
+		if (!m.verifier && this.host.team() === "checkout")
 			throw no(
-				"nobody asked you for a review. Leave review out, and say what you found in a message to whoever made the work.",
+				`the members of this run share one checkout, so who made what is not known, and only a verifier can review it. ${inWords}`,
 			);
 		const open = tasks.openReviews(author);
 		if (!draft.ref && open.length > 1)
 			throw no(
 				`you have ${open.length} open reviews, ${open.map((r) => `#${r.n}`).join(" and ")}: set ref to the number of the one that this answers.`,
 			);
+		// Nobody has to ask: whoever checks work that it did not make may say what it found.
+		const review = task?.review ?? (m.verifier ? "all" : String(this.unasked(author, draft.ref).n));
 		// A fault is worth knowing, whoever finds it and however.
 		if (!verdict.good) return;
-		const review = task?.review ?? "all";
 		const now = await this.now();
 		const scope = await this.scope(review, now);
-		if (task && scope.authors.includes(author))
+		if ((task || !m.verifier) && scope.authors.includes(author))
 			throw no(
-				`you made some of ${subjectWords(review)} yourself, and nobody signs off their own work. Refuse #${task.n} (kind reject, ref ${task.n}) and say so, or hand it on to an agent that made none of it (kind brief, ref ${task.n}, whole true).`,
+				`you made some of ${subjectWords(review)} yourself, and nobody signs off their own work. ${task ? `Refuse #${task.n} (kind reject, ref ${task.n}) and say so, or hand it on to an agent that made none of it (kind brief, ref ${task.n}, whole true).` : inWords}`,
 			);
 		const why =
 			now.kind === "commits"
 				? await this.notAt(m, now, scope, review, verdict.at, ran.tested)
 				: now.kind === "folders" && this.notOn(m, now.files, scope, review, ran.ran);
 		if (why) throw no(why);
+	}
+
+	/**
+	 * The work that a member says it has checked, when nobody asked it to: a task of others, by its Ref.
+	 * Which one is never guessed. A result that says that all is good may be its author's report of its
+	 * own work, and would count as a review of a teammate's.
+	 */
+	private unasked(author: MemberId, ref?: number): Work {
+		const tasks = this.host.tasks();
+		const [work, more] = ref ? tasks.works(author, ref) : [];
+		const its = work?.ids.includes(author);
+		const one = work && !more && !its ? work : undefined;
+		const [open] = tasks.openReviews(author);
+		if (one && open && ref !== one.n)
+			throw no(
+				`you have an open review, #${open.n}, of ${subjectWords(open.review)}. Set ref to ${open.n} to answer it, or to ${one.n} if you checked the work of ${names(one.ids)}.`,
+			);
+		if (one) return one;
+		const others = tasks.works(author);
+		const some = `${others.slice(0, 8).map(whose).join(", ")}${others.length > 8 ? ` and ${others.length - 8} more` : ""}`;
+		if (!others.length)
+			throw no(
+				"nobody signs off their own work, and there is no task here that you have no part in. Leave review out, and say in the text what you did or found, and how you tested it.",
+			);
+		throw no(
+			`${its ? `#${work!.n} is your own work, and nobody signs off their own work.` : "this does not say which work you checked."} Set ref to the number of the task whose work it was: ${some}. In a report on your own work, leave review out: others check that.`,
+		);
 	}
 
 	/** In git: why nothing that a reviewer ran ran at a commit that has what it reviewed, and what to do. */
@@ -210,14 +245,14 @@ export class Reviews {
 
 	// ── What each check was made on ──────────────────────────────────────────
 
-	/** Keep what a check was made on, as it is posted: a verifier's result to the lead, or what a review found. */
+	/** Keep what a check is of and was made on, as it is posted: a verifier's result to the lead, or what anyone found. */
 	onPost(e: BoardEntry): void {
 		const m = this.host.members().find((x) => x.id === e.from);
 		if (!m || e.kind !== "result" || !(e.review || (m.verifier && e.to.includes(this.host.lead)))) return;
-		const asked = this.host.tasks().reviewAnswered(e);
-		const made: Made = { ran: true, ...(asked ? { asked } : {}) };
+		const { review = "all", unasked } = this.host.tasks().checked(e) ?? {};
+		const made: Made = { review, ran: true, ...(unasked ? { unasked } : {}) };
 		if (this.host.team() === "folders") {
-			const files = filesOf(this.teamFiles(), asked ? this.doersOf(asked.review) : "all");
+			const files = filesOf(this.teamFiles(), this.doersOf(review));
 			const gap = this.gap(m, files);
 			made.at = this.foldersState();
 			made.files = new Map([...files].map(([path, versions]) => [path, [...versions.keys()][0]!]));
@@ -228,11 +263,18 @@ export class Reviews {
 
 	/**
 	 * A check came from its author's own session, which says what its last command ran on. Gives what the
-	 * author is to know: why the check does not count, or not for the latest work.
+	 * author is to know: which work it counts for, when nobody had asked for it, and why it does not
+	 * count, or not for the latest work.
 	 */
-	async ranOn(e: BoardEntry, { tested, ran }: Ran): Promise<string | undefined> {
+	async ranOn(e: BoardEntry, ran: Ran): Promise<string | undefined> {
 		const made = this.made.get(e.seq);
 		if (!made) return undefined;
+		const of = made.unasked && `This counts as a review of the work in ${whose(made.unasked)}.`;
+		return [of, await this.shortOf(e, made, ran)].filter(Boolean).join(" ") || undefined;
+	}
+
+	/** Why a check does not count, or not for the latest work. */
+	private async shortOf(e: BoardEntry, made: Made, { tested, ran }: Ran): Promise<string | undefined> {
 		const team = this.host.team();
 		const found = verdictOf(e.review);
 		// What it says in words is for the lead to judge (ending.ts).
@@ -417,18 +459,18 @@ export class Reviews {
 		for (const e of this.host.board.entries) {
 			const made = this.made.get(e.seq);
 			if (!made) continue;
-			const { asked, at, ran, gap } = made;
+			const { review, at, ran, gap } = made;
 			const found = verdictOf(e.review);
-			const review = asked?.review ?? "all";
 			// What it was of may be gone, such as a commit that no branch has any more.
 			const { of, authors } = await this.scope(review, now).catch((): Scope => ({ of: [], authors: [] }));
+			// A commit has all that it was made on, which may be work of the one that checked it.
+			const own = now.kind === "commits" ? now.landed.filter((c) => c.by === e.from).map((c) => c.sha) : [];
 			checks.push({
 				seq: e.seq,
 				by: e.from,
 				...(found ? { found: found.good ? "good" : "fault" } : {}),
 				review,
-				of,
-				asked: asked !== undefined,
+				of: of === "all" ? of : of.filter((sha) => !own.includes(sha)),
 				...(at ? { at } : {}),
 				ran,
 				named: found !== undefined || now.kind !== "commits" || at !== now.head || (await this.namesHead(e, now)),

@@ -61,18 +61,16 @@ export type TeamWork =
 	/** The user's checkout, which the members share: who made what there is not known. */
 	| { kind: "checkout" };
 
-/** A check of the team's work, by its post: a verifier's sign-off, or the answer to a review. */
+/** A check of the team's work, by its post: a verifier's sign-off, or what another member found in work that it did not make. */
 export interface Check {
 	seq: number;
 	by: MemberId;
 	/** What it found; undefined for a verifier's sign-off in its own words, which are for its reader to judge. */
 	found?: "good" | "fault";
-	/** What was to be checked (../board/review.ts): all, for a sign-off that no one asked for. */
+	/** What was checked (../board/review.ts): all, for a sign-off that no one asked for. */
 	review: string;
 	/** The pieces of the work, as it is now, that this is. */
 	of: "all" | string[];
-	/** Its author was asked for it. */
-	asked: boolean;
 	/** The state of the work that it was made on: a commit, or without git the hash of the workers' files. */
 	at?: string;
 	/** Something that its author ran did run on that. */
@@ -256,7 +254,7 @@ function unsigned(run: RunNow): Unmet[] {
 /** Whether an agent's check can be the sign-off when no verifier is running: it checks work that it has no part in. */
 function maySign(run: RunNow, c: Check): boolean {
 	if (ofRole(run, "verifier").some((v) => v.id === c.by)) return true;
-	return c.asked && run.work.kind !== "checkout" && !run.work.makers.includes(c.by);
+	return run.work.kind !== "checkout" && !run.work.makers.includes(c.by);
 }
 
 /** Why a running verifier has not signed off on the work as it is now; undefined when it has. */

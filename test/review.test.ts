@@ -139,6 +139,53 @@ describe("a review as a task", () => {
 		expect(await run.status(1)).toMatchObject({ part: "2", state: "input-required" });
 	});
 
+	it("is not what a member finds without being asked, which goes to whoever has that work and ends no task", async () => {
+		const run = await team("worker-1", "worker-2", "verifier");
+		for (const id of ["worker-1", "worker-2"])
+			run.board.postSync("coordinator", { to: [id], kind: "brief", text: `The part of ${id}` });
+		const [one, two] = [run.member("worker-1"), run.member("worker-2")];
+		await Promise.all([one.read(), two.read()]);
+		await one.post({ to: ["worker-2"], text: "It is done" });
+		const wrong = { kind: "result", text: "Line 3 is wrong", ref: 3, review: `fault ${SHA}` } as const;
+		const { entry } = await two.post(wrong);
+		// Whoever made it is woken, though the post does not name it.
+		expect(entry).toMatchObject({ to: ["worker-1"], ref: 3 });
+		expect(entry.wake ?? entry.to).toEqual(["worker-1"]);
+		for (const n of [1, 2]) expect(await run.status(n)).toMatchObject({ state: "input-required" });
+		// It is in the history of the work that it is about, and not in that of its author's own.
+		const c = await run.dial();
+		const last = async (n: number) => JSON.parse(await c.readText(`tasks/${n}/json`)).history.at(-1).parts[0].text;
+		expect([await last(1), await last(2)]).toEqual(["Line 3 is wrong", "It is done"]);
+		expect(run.files.results()).toEqual([{ n: 1, id: "worker-2", text: "Line 3 is wrong", found: "fault" }]);
+
+		// A verifier is there for that: what it finds is the result of its own task, whatever its Ref.
+		run.board.postSync("coordinator", { to: ["verifier"], kind: "brief", text: "Check it all" });
+		await run.member("verifier").read();
+		await one.post({ to: ["verifier"], text: "Line 3 is right now" });
+		await run.member("verifier").post({ kind: "result", text: "It runs", ref: 6, review: `good ${SHA}` });
+		expect(await run.status(5)).toMatchObject({ state: "completed", post: "7" });
+	});
+
+	it("is answered by what its author found in a part of that work, and in the work that this is a part of", async () => {
+		const run = await team("worker-1", "worker-2", "worker-3");
+		run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Write the parser" });
+		await run.member("worker-1").post({ kind: "brief", to: ["worker-2"], text: "Its tests", ref: 1 });
+		run.board.postSync("coordinator", { to: ["worker-3"], kind: "brief", text: "Check it", review: "1" });
+		const three = run.member("worker-3");
+		const good = { kind: "result", text: "It runs", review: `good ${SHA}` } as const;
+		await three.post({ ...good, ref: 2 });
+		expect(await run.status(3)).toMatchObject({ state: "completed", post: "4" });
+		run.board.postSync("coordinator", { to: ["worker-3"], kind: "brief", text: "Check the tests", review: "2" });
+		await three.read();
+		await three.post({ ...good, ref: 1 });
+		expect(await run.status(5)).toMatchObject({ state: "completed", post: "6" });
+		// What was found in a part without being asked comes with what came of the whole.
+		await run.member("worker-1").post({ ...good, ref: 2 });
+		expect(run.files.results().filter((r) => r.found)).toEqual([
+			{ n: 2, id: "worker-1", text: "It runs", found: "good" },
+		]);
+	});
+
 	it("wakes the coordinator with the answer to a review that it asked for", async () => {
 		const run = await team("worker-1");
 		run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Check it all", review: "all" });
