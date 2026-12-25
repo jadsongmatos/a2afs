@@ -12,6 +12,7 @@ import {
 	lpad,
 	oneLine,
 	type RenderKit,
+	readers,
 	route,
 	spread,
 	stateText,
@@ -46,7 +47,7 @@ export function trayHeader(t: Th, snap: SwarmSnapshot, width: number): string {
 		head +=
 			t.fg("muted", " · ") +
 			t.fg("dim", `#${last.seq} `) +
-			route(last.from, last.to) +
+			route(last.from, readers(last)) +
 			" " +
 			t.fg("muted", oneLine(last.text));
 	}

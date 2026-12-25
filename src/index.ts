@@ -6,7 +6,14 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+	ExtensionUIContext,
+	InputEvent,
+	InputEventResult,
+	Theme,
+} from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import {
 	type AutocompleteItem,
@@ -19,7 +26,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, TEAM_WORK } from "./always.ts";
+import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, RUNS_WORK, TEAM_WORK } from "./always.ts";
 import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
@@ -72,6 +79,7 @@ import {
 	type SwarmPlan,
 	type SwarmSnapshot,
 	sessionUsage,
+	USER,
 	type Usage,
 	ZERO_USAGE,
 } from "./types.ts";
@@ -137,7 +145,14 @@ interface Ended {
 	outcome: string;
 	summary?: string;
 	checkout?: { root: string; changes: string[] };
+	output?: { dir: string; whole?: MemberId; error?: string };
 }
+
+/** Where a run that has ended left its work, for the coordinator to tell the user. */
+const leftIn = ({ output }: Ended): string =>
+	output
+		? `The members' files are in ${output.dir}, a folder for each${output.whole ? `; ${output.whole}/ there has all of the work together` : ""}. Tell the user where.${output.error ? ` Not all of them: ${output.error}.` : ""}`
+		: "Branches are kept for the merge.";
 
 /** A warning for the user when their checkout changed during the run, or "". */
 export const checkoutWarning = (r: Ended): string =>
@@ -448,6 +463,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		let planning: { again: string; only: boolean; called: boolean; nudged: boolean } | undefined;
 		// Whether the user chose to have the work done in this session, in the last plan's dialog.
 		let here = false;
+		// Whether this session's turn is for something the user asked its agent since the run started: only then
+		// does it write the project's files beside the run (RUNS_WORK in always.ts).
+		let userAsked = false;
 		// The model API error this session's last reply ended with, if any. A reply that ends well
 		// after it (Pi's own retry got through) clears it; once the turn settles, the swarm is told.
 		let replyError: string | undefined;
@@ -598,7 +616,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				// What it wrote here while planning would be in no commit: the members start without it, and the
 				// team's branch could not be merged over it.
 				if (planning?.only && !planning.called) return { block: true, reason: PLAN_ONLY };
-				if (always(ctx) && !here && typeof path === "string" && isTeamWork(path, ctx.cwd)) {
+				const work = typeof path === "string" && isTeamWork(path, ctx.cwd);
+				if (work && swarm && !userAsked) return { block: true, reason: RUNS_WORK };
+				if (work && always(ctx) && !here) {
 					planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
 					return { block: true, reason: TEAM_WORK };
 				}
@@ -675,8 +695,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 		// What the user types to an agent, its name first, goes to that agent and not to this session's
 		// model. Everything else is this session's, as in any Pi session (mail/typed.ts).
-		pi.on("input", async (event, ctx) => {
-			if (event.source === "extension") return;
+		const toAgents = async (event: InputEvent, ctx: ExtensionContext): Promise<InputEventResult | undefined> => {
 			await self.opened;
 			if (self.refused) {
 				// `pi -p --agent nobody "…"`: it was meant for an agent that this session is not.
@@ -714,7 +733,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				// What was typed is still to be sent: it goes back where it can be changed.
 				if (!own && !ctx.ui.getEditorText().trim()) ctx.ui.setEditorText(event.text);
 			} else mail.sent(named, event.text.trim(), note);
-			if (!own) return { action: "handled" };
+			return own ? undefined : { action: "handled" };
+		};
+		pi.on("input", async (event, ctx) => {
+			if (event.source === "extension") return;
+			const sent = await toAgents(event, ctx);
+			if (!sent) userAsked = true;
+			return sent;
 		});
 		// When Pi closes, nothing else keeps running: neither the swarm, nor what this session's own agent
 		// left in the background (programs.ts).
@@ -776,6 +801,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 		pi.on("agent_settled", (event, ctx) => {
 			sessionActive = false;
+			userAsked = false;
 			turnEnd = undefined;
 			repliesSinceTurnEnd = 0;
 			if (planning) {
@@ -813,6 +839,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					"swarmfs ended that turn; your queued message is sent now.",
 					"info",
 				);
+				userAsked = true;
 				pi.sendUserMessage(t);
 			}
 		});
@@ -929,6 +956,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// otherwise the posts join the session's current turn as follow-ups. A turn that resumes one
 		// the model's API cut short starts with the controller's note (`resumed`), and may have no posts.
 		const sendPosts = (entries: BoardEntry[], triggerTurn: boolean, resumed?: string) => {
+			// The user may ask it on the board too, by its name there.
+			if (entries.some((e) => e.from === USER)) userAsked = true;
 			const left = live?.timeLeftMs?.();
 			const clock = left === undefined ? "" : ` · about ${Math.round(left / 60_000)} minutes remain`;
 			const wake = live?.sessionWake ? live.sessionWake() : (live?.finishRule?.() ?? "");
@@ -1089,6 +1118,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			});
 			fixture.clear();
 			live = swarm;
+			// What the user asked for in this turn is the run's work now.
+			userAsked = false;
 			swarm.subscribe(refresh);
 			// Reserve the coordinator's slot before members start, and charge the planning turn so far.
 			usageTarget = swarm;
@@ -1451,7 +1482,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				if (moved) uiCtx?.ui.notify(moved, "warning");
 				return {
 					content: text(
-						`Swarm finished (${r.outcome}). Cost $${r.totals.costUsd.toFixed(3)}. Branches are kept for the merge.${moved ? ` ${moved}` : ""}`,
+						`Swarm finished (${r.outcome}). Cost $${r.totals.costUsd.toFixed(3)}. ${leftIn(r)}${moved ? ` ${moved}` : ""}`,
 					),
 					details: {},
 				};

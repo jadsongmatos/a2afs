@@ -1,5 +1,6 @@
 import {
 	chmodSync,
+	cpSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { collectFolder, folderFiles, folderState } from "../src/controller/folders.ts";
+import { collectFolder, folderFiles, folderState, wholeOf } from "../src/controller/folders.ts";
 
 const dir = (name: string) => realpathSync(mkdtempSync(join(tmpdir(), `swarm-${name}-`)));
 
@@ -87,6 +88,31 @@ describe("collecting member folders", () => {
 		} finally {
 			chmodSync(to, 0o755);
 		}
+	});
+
+	it("the whole of the work is in the folder that has every file of all, as they are", () => {
+		const { from: one } = setup();
+		const two = dir("member");
+		const verifier = dir("member");
+		const all = [
+			["worker-1", one],
+			["worker-2", two],
+			["verifier", verifier],
+		] as const;
+		// One alone has all there is, and that says nothing.
+		expect(wholeOf(all)).toBeUndefined();
+		writeFileSync(join(two, "c.txt"), "c\n");
+		expect(wholeOf(all)).toBeUndefined();
+		for (const d of [one, two]) cpSync(d, verifier, { recursive: true });
+		expect(wholeOf(all)).toBe("verifier");
+		// Files that tools generate are no one's work, and what it made itself is in no one's way.
+		mkdirSync(join(two, "__pycache__"));
+		writeFileSync(join(two, "__pycache__", "c.pyc"), "x");
+		writeFileSync(join(verifier, "check.py"), "y");
+		expect(wholeOf(all)).toBe("verifier");
+		// Another version of a file is not the work as it is.
+		writeFileSync(join(two, "c.txt"), "c, later\n");
+		expect(wholeOf(all)).toBeUndefined();
 	});
 
 	it("the folders' state changes with any edit", () => {

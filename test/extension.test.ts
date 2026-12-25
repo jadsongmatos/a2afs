@@ -92,6 +92,8 @@ function fakeFactory(
 		endOnItsOwn?: () => void;
 		leftMs?: number;
 		refusal?: { refused: string; endTurn?: boolean };
+		/** What else the results of a finished run say. */
+		ended?: { output: { dir: string; whole?: string; error?: string } };
 		/** SWARM.md's wake: coordinator, as the controller renders it; unset, the fake has none. */
 		wake?: string;
 		/** Why the swarm's files cannot be mounted; unset, they can. */
@@ -154,7 +156,7 @@ function fakeFactory(
 				if (seen.leftMs !== undefined && !blocker) return { refused: "swarm_finish refused: keep going" };
 				log.push(`finish ${summary}${blocker ? ` (blocker: ${blocker})` : ""}`);
 				f.stop();
-				return { totals: { ...ZERO_USAGE, costUsd: 0.01 }, outcome: "done" };
+				return { totals: { ...ZERO_USAGE, costUsd: 0.01 }, outcome: "done", ...seen.ended };
 			},
 			timeLeftMs: () => seen.leftMs,
 			finishRule: () =>
@@ -612,7 +614,24 @@ describe("extension wiring", () => {
 		expect(posted.content[0]?.text).not.toContain("card");
 		await expect(f.swarmPlan()).rejects.toThrow(/already running/);
 		const done = await f.tool("swarm_finish", { summary: "merged" });
-		expect(done.content[0]?.text).toContain("finished (done)");
+		expect(done.content[0]?.text).toBe("Swarm finished (done). Cost $0.010. Branches are kept for the merge.");
+	});
+
+	it("says at the end of a run without git where the files are, for the user to be told", async () => {
+		const dir = "/p/swarm-output/run";
+		for (const [output, says] of [
+			[{ dir }, `The members' files are in ${dir}, a folder for each. Tell the user where.`],
+			[
+				{ dir, whole: "verifier", error: "could not copy worker-1/a.py (EACCES)" },
+				`The members' files are in ${dir}, a folder for each; verifier/ there has all of the work together. Tell the user where. Not all of them: could not copy worker-1/a.py (EACCES).`,
+			],
+		] as const) {
+			const f = fakePi();
+			await f.swarmPlan();
+			f.seen.ended = { output };
+			const done = await f.tool("swarm_finish", { summary: "done" });
+			expect(done.content[0]?.text).toBe(`Swarm finished (done). Cost $0.010. ${says}`);
+		}
 	});
 
 	it("the coordinator's tools ask for work, hand it on and find who can do it, as a member's do", async () => {
@@ -1231,6 +1250,9 @@ describe("the turn-end abort and the user's queued input", () => {
 		expect(f.userMessages).toHaveLength(before);
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.userMessages.slice(before)).toEqual(["@worker-1 also add a README\n\nand a LICENSE"]);
+		// They are the user's words, whoever sends them: that turn may write what they ask for.
+		const write = { toolName: "write", input: { path: "LICENSE" } };
+		expect(f.handlers.get("tool_call")!(write, f.ctx)).toBeUndefined();
 		expect(f.notes.at(-1)).toBe("swarmfs ended that turn; your queued message is sent now.");
 		// Only once.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
@@ -1414,10 +1436,12 @@ describe("finishing and planning", () => {
 			expect(call(tool)?.reason).toMatch(/^Refused: this turn only plans the swarm, .* Call swarm_plan now\.$/);
 		}
 		expect(call("read")).toBeUndefined();
-		// The reminder is still for the plan. Once there is one, or no more try, it writes again.
+		// The reminder is still for the plan. Once there is one, the work is the run's until it is over.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(call("write")).toMatchObject({ block: true });
 		await f.swarmPlan();
+		expect(call("write")?.reason).toMatch(/^Refused: the swarm that is running does the work/);
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
 		expect(call("write")).toBeUndefined();
 	});
 
@@ -1998,9 +2022,46 @@ describe("work that the user asks for without /swarm", () => {
 		}
 		expect(call(f, "read", "src/a.py")).toBeUndefined();
 		await f.swarmPlan();
-		expect(call(f, "write", "src/a.py")).toBeUndefined();
+		// Nor once the swarm has started, for the rest of the turn that planned it.
+		expect(call(f, "write", "src/a.py")).toMatch(/^Refused: the swarm that is running does the work/);
 		await f.commands.get("swarm")!.handler("stop", f.ctx);
-		expect(call(f, "write", "src/a.py")).toBeDefined();
+		expect(call(f, "write", "src/a.py")).toMatch(/^Refused: a swarm does the work/);
+	});
+
+	it("is the run's while one goes: this session writes the project's files only when the user asks it to", async () => {
+		for (const policy of [{}, { always: false }, { coordinator: false }]) {
+			const f = fakePi(policy);
+			const input = (text: string, source = "interactive") => f.handlers.get("input")!({ text, source }, f.ctx);
+			const posts = (from: string) =>
+				f.seen.opts!.onSessionPosts!([{ seq: 9, ts: 0, from, to: [], kind: "message", text: "Fix it" }], {
+					triggerTurn: true,
+				});
+			const refused =
+				/^Refused: the swarm that is running does the work on this project's files, .* end your turn now: their posts wake you\./;
+			await input("Build it");
+			await f.swarmPlan();
+			// What they asked for in this turn is the run's work now.
+			for (const tool of WRITES) {
+				expect(call(f, tool, "src/a.py")).toMatch(refused);
+				for (const own of ["AGENTS.md", ".pi/swarm.json"]) expect(call(f, tool, own), own).toBeUndefined();
+			}
+			settle(f);
+			posts("worker-1");
+			expect(call(f, "edit", "README.md")).toMatch(refused);
+			settle(f);
+			await input("Fix the typo in the README");
+			for (const tool of WRITES) expect(call(f, tool, "README.md")).toBeUndefined();
+			// That turn's, and no longer.
+			settle(f);
+			expect(call(f, "edit", "README.md")).toMatch(refused);
+			// What they say to another agent is not asked of this one, and nor is what swarmfs itself sends it.
+			await input("@worker-1 fix the typo");
+			await input("Go on", "extension");
+			expect(call(f, "edit", "README.md")).toMatch(refused);
+			// They may ask it on the board.
+			posts("user");
+			expect(call(f, "edit", "README.md")).toBeUndefined();
+		}
 	});
 
 	it("gets one reminder when the session's agent tried to do it and planned nothing, and then the user is told", () => {
@@ -2199,7 +2260,7 @@ describe("/swarm hosts", () => {
 			] as const)
 				expect(call(tool, input)?.reason, tool).toMatch(/^Refused: .* says which other computers the user accepts/);
 			expect(call("bash", { command: "git status && ls ." })).toBeUndefined();
-			expect(call("write", { path: "hosts", content: "x" })).toBeUndefined();
+			expect(call("write", { path: ".pi/hosts", content: "x" })).toBeUndefined();
 		};
 		refused();
 		await f.swarmPlan();

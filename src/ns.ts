@@ -145,10 +145,14 @@ export function closedWork(file: string, landed?: string): (abs: string) => stri
 		const paths = [...ns.copies.flatMap((c) => pathOf(c) ?? []), ...ns.spaces.map((s) => spacePath(s.name))];
 		const opened = [...new Set(paths)].map((path) => join(run, path));
 		if (opened.some((dir) => inside(dir, p))) return undefined;
-		// Of a folder that has everyone's in it, an agent names the one it needs.
+		// A folder that has everyone's in it is closed as a whole: what a command does there cannot be told.
 		const all = p === run || !inside(run, p) || (!name && (WORKPLACES.has(part) || /^(copies|shared)$/.test(part)));
-		if (all)
-			return `${abs} has the work of every agent of the run in it, and each sees only its own and what others have opened to it${opened.length ? `: ${opened.join(", ")}` : ""}. Name the file you need.`;
+		if (all) {
+			const instead = opened.length
+				? `Look in what is open to you: ${opened.join(", ")}.`
+				: "Nothing of theirs is open to you yet: ask on the board for a copy.";
+			return `${abs} has the work of every agent of the run in it, and each sees only its own and what others have opened to it. ${instead}`;
+		}
 		if (part === "ns") return `${abs} says what an agent sees of its teammates' work: only the run uses it.`;
 		if (part === "shared") return `${abs} is a space that other agents share, and you have not agreed on it with them.`;
 		// An agent's name right in the run's folder is a guess at where it works. What anyone has put there,

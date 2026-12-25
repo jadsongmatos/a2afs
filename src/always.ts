@@ -19,6 +19,13 @@ export function isTeamWork(path: string, cwd: string): boolean {
 export const TEAM_WORK =
 	"Refused: a swarm does the work on this project's files, and the user starts it from your plan. Call swarm_plan now. They can also choose there that you do this work yourself.";
 
+/**
+ * Why it does not write one while a run goes, in a turn that the user did not ask it for anything in. In the
+ * project's folder every member sees the file, and takes it for the project's own instead of asking for a copy.
+ */
+export const RUNS_WORK =
+	"Refused: the swarm that is running does the work on this project's files, its members each in a workspace of their own. Do none of it here. Ask one of them with post_message, or end your turn now: their posts wake you. You write such a file yourself only when the user asks you to.";
+
 /** Whether a reply ends with a question: then the turn is the user's, and a reminder to plan would be in its way. */
 export const endsAsking = (reply: string): boolean => /\?[^\p{L}\p{N}]*$/u.test(reply);
 

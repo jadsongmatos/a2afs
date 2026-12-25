@@ -58,7 +58,7 @@ import {
 import { VERSION } from "../version.ts";
 import { deliveries } from "./deliveries.ts";
 import { names, type RunNow, stillMissing, type Unmet, unanswered } from "./ending.ts";
-import { type Collected, collectFolder } from "./folders.ts";
+import { type Collected, collectFolder, wholeOf } from "./folders.ts";
 import {
 	addScratchWorktree,
 	addWorktree,
@@ -284,8 +284,11 @@ export interface RunResults {
 	 * spend and budget then, and the explanation given to the user and the coordinator.
 	 */
 	cannotGoOn?: { reason: string; missing: string[]; spentUsd: number; budgetUsd?: number; explanation: string };
-	/** Subfolder mode: where members' folders were collected, what was copied, and what was not overwritten. */
-	output?: { dir: string; copied: string[]; skipped: string[]; error?: string };
+	/**
+	 * Subfolder mode: where members' folders were collected, whose has the files of all of them, what was
+	 * copied, and what was not overwritten.
+	 */
+	output?: { dir: string; whole?: MemberId; copied: string[]; skipped: string[]; error?: string };
 	/**
 	 * In a git repository, the user's checkout when the run started and ended. `changes` is empty
 	 * when nothing moved; otherwise it says what did (by a member, the coordinator or the user).
@@ -870,12 +873,18 @@ export class SwarmController implements SwarmSource {
 		});
 	}
 
+	/** Subfolder mode: the member whose folder has the files of all, as they are now. */
+	private wholeIn(): MemberId | undefined {
+		return wholeOf(this.plan.members.filter(isChildRole).map((m) => [m.id, this.folderOf(m.id)]));
+	}
+
 	/**
 	 * Subfolder mode, at the end of the run: copy each member's folder into
 	 * swarm-output/<run>/<member>/ in the project, never overwriting a file that is there.
 	 */
 	private collectOutputs(): NonNullable<RunResults["output"]> {
 		const dir = join(this.opts.cwd, "swarm-output", this.runId);
+		const whole = this.wholeIn();
 		const all: Collected = { copied: [], skipped: [], failed: [] };
 		for (const m of this.plan.members.filter(isChildRole)) {
 			const got = collectFolder(this.folderOf(m.id), join(dir, m.id), this.opts.cwd);
@@ -885,6 +894,7 @@ export class SwarmController implements SwarmSource {
 		}
 		return {
 			dir,
+			...(whole ? { whole } : {}),
 			copied: all.copied,
 			skipped: all.skipped,
 			...(all.failed.length
@@ -2235,8 +2245,9 @@ export class SwarmController implements SwarmSource {
 			return first.length > 300 ? `${first.slice(0, 299)}…` : first;
 		};
 		const some = (kind: "shared" | "worktree") => this.plan.members.some((m) => m.workspace.kind === kind);
+		const whole = this.noGit ? this.wholeIn() : undefined;
 		const where = this.noGit
-			? [`The files are in swarm-output/${this.runId}/.`]
+			? [`The files are in swarm-output/${this.runId}/${whole ? `, all of the work together in ${whole}/` : ""}.`]
 			: [
 					...(some("shared") ? [`The work is in your checkout, ${this.root}.`] : []),
 					...(some("worktree") && this.commit
@@ -3219,7 +3230,7 @@ export class SwarmController implements SwarmSource {
 		this.stall = undefined;
 		const out = this.output;
 		const trail = out
-			? `${out.copied.length} files collected in ${out.dir}${out.skipped.length ? `; kept the existing ${out.skipped.join(", ")} (not overwritten)` : ""}${out.error ? `; collecting failed: ${out.error}` : ""}`
+			? `${out.copied.length} files collected in ${out.dir}${out.whole ? `, all of the work together in ${out.whole}/` : ""}${out.skipped.length ? `; kept the existing ${out.skipped.join(", ")} (not overwritten)` : ""}${out.error ? `; collecting failed: ${out.error}` : ""}`
 			: `worktrees removed ${cleaned.removed.length}${cleaned.kept.length ? `, kept ${cleaned.kept.map((k) => `${k.worktree.member} (${k.reason})`).join(", ")}` : ""}`;
 		this.board.postSync("system", {
 			kind: "system",

@@ -17,6 +17,7 @@ import {
 	lpad,
 	oneLine,
 	type RenderKit,
+	readers,
 	route,
 	spread,
 	stateText,
@@ -712,7 +713,8 @@ function postsPane(posts: readonly BoardEntry[], count = posts.length, read = fa
 		facts: count ? `${count}${here}` : "none yet",
 		keys: posts.map((p) => `${p.seq}`),
 		row({ t, narrow, clock }, i) {
-			const { seq, ts, from, to, kind, text } = posts[i]!;
+			const { seq, ts, from, kind, text } = posts[i]!;
+			const to = readers(posts[i]!);
 			const w = narrow ? 22 : 25;
 			const who =
 				from === "system"
@@ -723,10 +725,10 @@ function postsPane(posts: readonly BoardEntry[], count = posts.length, read = fa
 			return `${lpad(`#${seq}`, 4)}  ${t.fg("dim", clock(ts))}  ${who} ${body}`;
 		},
 		full(l, i) {
-			const { seq, ts, from, to, ref, text } = posts[i]!;
+			const { seq, ts, from, ref, text } = posts[i]!;
 			return {
 				title: "Message",
-				facts: [`#${seq} ${route(from, to)}`, l.clock(ts, true), ...(ref ? [`ref #${ref}`] : [])],
+				facts: [`#${seq} ${route(from, readers(posts[i]!))}`, l.clock(ts, true), ...(ref ? [`ref #${ref}`] : [])],
 				body: l.kit.markdown(text, l.W, 3),
 			};
 		},

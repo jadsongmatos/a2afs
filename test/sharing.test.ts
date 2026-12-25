@@ -125,7 +125,9 @@ describe("the files that are closed to an agent", () => {
 			expect(why(join(dir, part)), part).toContain("has the work of every agent of the run in it");
 		}
 		for (const all of [dir, dirname(dir), join(dir, "copies"), join(dir, "shared")])
-			expect(why(all), all).toMatch(/opened to it\. Name the file you need\.$/);
+			expect(why(all), all).toMatch(
+				/opened to it\. Nothing of theirs is open to you yet: ask on the board for a copy\.$/,
+			);
 		expect(why(nsFile(dir, "worker-2"))).toContain("only the run uses it.");
 		expect(why(join(dir, "copies", "worker-1", "0123456789ab", "a.py"))).toContain("is @worker-1's work");
 		expect(why(join(dir, "copies", "worker-2", "0123456789ab", "a.py"))).toBeUndefined();
@@ -201,7 +203,7 @@ describe("the files that are closed to an agent", () => {
 			`${join(dir, "folders", "worker-1", "a.py")} is where @worker-1 works. You see the copy that it sent you in #6: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
 		);
 		expect(why(join(dir, "copies"))).toContain(
-			`opened to it: ${at(older)}, ${at(newer)}, ${join(dir, "shared", "parser")}.`,
+			`opened to it. Look in what is open to you: ${at(older)}, ${at(newer)}, ${join(dir, "shared", "parser")}.`,
 		);
 		for (const closed of [at("c".repeat(64)), join(dir, "shared", "docs"), join(dir, "folders", "worker-3")])
 			expect(why(closed), closed).toBeDefined();

@@ -3416,13 +3416,14 @@ describe("SwarmController with real Pi children", () => {
 			expect(existsSync(folder("worker-1"))).toBe(true);
 			expect(r.output).toEqual({
 				dir: join(cwd, "swarm-output", c.runId),
+				whole: "verifier",
 				copied: [join("worker-1", "notes", "a.txt"), join("verifier", "notes", "a.txt"), join("verifier", "reader.py")],
 				skipped: [join("worker-1", "reader.py")],
 			});
 			expect(readFileSync(join(out, "reader.py"), "utf8")).toBe("mine\n");
 			expect(readFileSync(join(out, "notes", "a.txt"), "utf8")).toBe("a\n");
 			expect(c.board.entries.at(-1)?.text).toMatch(
-				/3 files collected in .*kept the existing worker-1\/reader.py \(not overwritten\)/,
+				/3 files collected in .*, all of the work together in verifier\/; kept the existing worker-1\/reader.py \(not overwritten\)/,
 			);
 		} finally {
 			await c.stop();

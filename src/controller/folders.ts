@@ -61,6 +61,16 @@ export function folderFiles(dir: string): Map<string, string> {
 	return out;
 }
 
+/**
+ * Of these members' folders, the one that has the files of all of them, as they are, as a verifier's has
+ * once it has put them together: the whole of the work. None when fewer than two have any file.
+ */
+export function wholeOf(folders: readonly (readonly [member: string, dir: string])[]): string | undefined {
+	const files = folders.map(([member, dir]) => [member, folderFiles(dir)] as const).filter(([, f]) => f.size);
+	const has = (its: Map<string, string>, f: Map<string, string>) => [...f].every(([path, h]) => its.get(path) === h);
+	return files.length > 1 ? files.findLast(([, its]) => files.every(([, f]) => has(its, f)))?.[0] : undefined;
+}
+
 /** One hash of a folder's files (folderFiles), by relative path and content, whatever folder holds them. */
 export function stateOf(files: ReadonlyMap<string, string>): string {
 	const hash = createHash("sha256");

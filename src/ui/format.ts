@@ -129,5 +129,11 @@ export function bar(t: Th, frac: number, w: number): string {
 /** First line of a post, without Markdown backticks. */
 export const oneLine = (text: string): string => (text.split("\n")[0] ?? "").replace(/`/g, "");
 
+/** Whom a post's line names: of a brief, those that it asks, and not those that it only tells of the work. */
+export const readers = ({ to, told }: { to: readonly string[]; told?: readonly string[] }): readonly string[] => {
+	const asked = to.filter((id) => !told?.includes(id));
+	return asked.length ? asked : to;
+};
+
 export const route = (from: string, to: readonly string[]): string =>
 	from === "system" ? "system" : `${from} → ${to.length ? to.join(", ") : "all"}`;
