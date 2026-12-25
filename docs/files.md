@@ -462,7 +462,7 @@ In the event, these are tags: `["had", <key>]` for each agent that had the work,
 
 ### Reviews
 
-A review is a check of work that an agent asks of another. It is a task too, with one header more. In the brief, `Review:` says what to check:
+A review is an agent's check of work that it did not make. When one agent asks another for it, it is a task too, with one header more. In the brief, `Review:` says what to check:
 
 - `all`: the team's work, as it stands when it is checked;
 - `2`: what a task made, by the number of its brief;

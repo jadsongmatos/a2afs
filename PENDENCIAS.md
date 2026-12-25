@@ -43,7 +43,6 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 - Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
 - Entre duas máquinas de verdade, e no macOS.
-- Que os testes da execução sem coordenador falham quando se desfaz uma regra que ficou no controlador: quando pedir de novo e quando esperar por você. Isso foi conferido nas regras das tarefas (11 de 11) e nas da revisão e do fim (48 de 48).
 
 ### Decisões suas
 
@@ -134,7 +133,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 978 testes. Na última suíte completa, em 25 de dezembro, 976 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 979 testes. Na última suíte completa, em 25 de dezembro, 977 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -770,6 +769,8 @@ Escolhas que fiz (dá para mudar):
 - O prazo é só um limite: sem coordenador, ninguém procura mais o que melhorar, e a execução termina antes se o trabalho ficou pronto.
 - O que você escreve a um agente que recusou um brief seu conta como resposta à recusa, mesmo sem o número do post.
 - Um `result` com o número do brief de outro agente vale para a tarefa daquele agente, também numa execução com coordenador. Se o número é de um recado, o resultado é da tarefa de quem escreveu, como antes: nas execuções com modelo de verdade, foi assim que os agentes usaram o `Ref`.
+
+Conferido: `test/no-coordinator.test.ts`, com 15 testes com o Pi de verdade e um modelo falso. 13 defeitos postos de propósito nas regras de quando pedir de novo, quando esperar por você e quando acabar: os testes notaram todos.
 
 Rodou com um modelo de verdade em 24 de dezembro de 2026 e terminou sozinha, com o aval e a resposta na branch da equipe ([execuções](#execução-com-modelo-de-verdade)).
 

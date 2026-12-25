@@ -541,7 +541,8 @@ describe("a run without a coordinator, with real Pi members", () => {
 			],
 			"worker-2": [
 				{ call: says("@user which delimiter do I write?") },
-				{ when: () => r.by("user", "message").length > 1, call: result("writer.py is not needed.") },
+				// It reads the answer, and does nothing with it until it is asked for its part.
+				{ when: () => r.asked().length > 0, call: result("writer.py is not needed.") },
 			],
 		};
 		await r.c.start();
@@ -569,10 +570,13 @@ describe("a run without a coordinator, with real Pi members", () => {
 		r.c.board.postSync("user", { text: "@worker-1 a CSV reader", to: ["worker-1"], toOnly: true });
 		await until(() => r.notices.length > 1);
 		expect(r.notices[1]).toBe(waits(open));
+		expect(r.asked()).toEqual([]);
+		// Once it is answered, the question holds nothing: the run asks worker-2, and not the user, for what is missing.
 		r.c.board.postSync("user", { text: "@worker-2 none", to: ["worker-2"], toOnly: true });
 		await until(() => r.ends.length > 0);
 		expect(r.ends[0]).toMatchObject({ outcome: "done" });
-		expect(r.asked()).toEqual([]);
+		expect(r.asked().map((e) => e.to)).toEqual([["worker-2"]]);
+		expect(r.notices).toHaveLength(2);
 	}, 90_000);
 
 	it("gives the task of a member that is gone to another, whose result with its Ref closes it", async () => {
@@ -648,6 +652,30 @@ describe("a run without a coordinator, with real Pi members", () => {
 		expect(word!.to).toEqual(["worker-1"]);
 		expect(late.given).toEqual([]);
 	}, 90_000);
+
+	it("ends a while after its time limit though a member is still at work, and says what is missing", async () => {
+		let skipped = 0;
+		const r = run(["worker-1"], {
+			policy: { timeLimitMinutes: 60, warnMinutes: 10, finalMinutes: 5 },
+			monotonic: () => performance.now() + skipped * 60_000,
+		});
+		todo = { "worker-1": [{ call: { tool: "bash", args: { command: "sleep 85" } } }] };
+		const at = () => r.c.snapshot().members.find((m) => m.id === "worker-1")?.state;
+		await r.c.start();
+		await until(() => at() === "tool");
+		skipped = 61;
+		await until(() => r.posts().some((e) => /^The run is ending/.test(e.text)));
+		// It has the last minutes to end its turn.
+		await new Promise((done) => setTimeout(done, 700));
+		expect([at(), r.ends.length]).toEqual(["tool", 0]);
+		skipped = 67;
+		await until(() => r.ends.length > 0);
+		expect(r.ends[0]).toMatchObject({
+			outcome: "stopped",
+			summary:
+				"Time limit reached, and this is missing:\n- worker-1 is still working (a turn is in progress).\n- #1 has no result: worker-1 goes on with it, or posts what came of it with kind result and ref 1.",
+		});
+	}, 60_000);
 
 	it("the user's stop is told to nobody as an end of its own", async () => {
 		const r = run(["worker-1"]);
