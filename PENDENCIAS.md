@@ -43,7 +43,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 ### Nunca testado
 
-- Com um modelo de verdade, pedir e mandar uma cópia ou combinar um espaço ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Só rodou com o Pi de verdade e um modelo falso.
+- Com um modelo de verdade, dois agentes combinarem um espaço ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Pedir, mandar e revisar uma cópia [já rodou](#execução-com-modelo-de-verdade).
 - Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
 - Entre duas máquinas de verdade, e no macOS.
 
@@ -413,6 +413,13 @@ Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o
   - Cada worker conferiu o programa do outro e respondeu `good` sem pedido formal. As duas respostas foram aceitas. Isso foi antes da [regra das cópias](#cada-agente-só-vê-o-próprio-trabalho): hoje, cada um teria de receber a cópia primeiro.
   - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
   - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
+
+Na noite de 25 de dezembro de 2026, três execuções com um modelo pequeno da API da NVIDIA testam a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho). O resultado abaixo é parcial: elas ainda não terminaram.
+
+- **Quem precisa do trabalho de outro pede uma cópia.** Aconteceu nas três: para revisar o programa do outro, para usar um arquivo dele e para dar a você uma opinião sobre o que ele escrevia.
+- **As recusas ensinam o caminho.** Um agente deu parecer sobre um programa que só tinha visto na branch da equipe. O parecer foi recusado, ele pediu a cópia, recebeu e postou de novo. Outro esqueceu de anexar a cópia e a mandou na tentativa seguinte.
+- **Ninguém viu trabalho fechado,** em nenhuma das chamadas de ferramentas até aqui.
+- **Um defeito apareceu, ainda sem conserto:** um agente com duas tarefas abertas pediu a revisão da tarefa 2, e o quadro recusou o pedido por não saber de qual das duas ele falava. O modelo se perdeu ali e passou a postar textos vazios.
 
 ## Agentes: SOUL.md e memory.md
 
