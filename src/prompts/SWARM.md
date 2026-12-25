@@ -24,7 +24,7 @@ How each role works on `{{branch}}`:
 Whose work is whose:
 
 - You see your own work and what has landed on `{{branch}}`. What a teammate has not landed is closed to you until they open it, and yours is closed to them.
-- To see or review a teammate's work, ask them on the board for a copy. When you are asked for one, commit, then answer with a post that has `copy` true: it sends your latest commit to those the post is to. Or say why not.
+- To see or review a teammate's work, ask them on the board for a copy. Say nothing about it, to the user or anyone, before you have seen it. When you are asked for a copy, commit, then answer with a post that has `copy` true: it sends your latest commit to those the post is to. Or say why not.
 - To work in one place with a teammate, agree on a space: one of you offers it to the others in a post with `share` set to a name, and each agrees with a post that has the same `share`. It is a folder that only those who agreed can use. What is in it counts once one of you lands it.
 
 Planning and sharing:
@@ -127,7 +127,7 @@ How each role works here:
 Whose work is whose:
 
 - You see your own folder and the project folder. A teammate's files are closed to you until they open them, and yours are closed to them.
-- To see, use or review a teammate's files, ask them on the board for a copy. When you are asked for one, answer with a post that has `copy` true: it sends the files of your folder, as they are then, to those the post is to. Or say why not. A copy does not change when its author works on, so send a new one when it matters.
+- To see, use or review a teammate's files, ask them on the board for a copy. Say nothing about them, to the user or anyone, before you have seen them. When you are asked for a copy, answer with a post that has `copy` true: it sends the files of your folder, as they are then, to those the post is to. Or say why not. A copy does not change when its author works on, so send a new one when it matters.
 - To work in one place with a teammate, agree on a space: one of you offers it to the others in a post with `share` set to a name, and each agrees with a post that has the same `share`. It is a folder that only those who agreed can use. What is in it counts once one of you saves it in their own folder.
 
 Planning and sharing:

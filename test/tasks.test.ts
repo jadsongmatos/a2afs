@@ -900,7 +900,7 @@ describe("work that goes from agent to agent", () => {
 			// With two open tasks it has to say which.
 			s.be("worker-1", { told: s.brief(["worker-1"], "Another") });
 			await expect(ask("task")).rejects.toThrow(
-				"you have 2 open tasks, #1 and #2: set ref to the number of the one that this is about",
+				"Post not sent: you have 2 open tasks, #1 and #2. Set ref to the number of the one that this is about, and post again.",
 			);
 			// One that is with another is not among them.
 			s.ask("worker-1", "worker-2", 1, { whole: true });

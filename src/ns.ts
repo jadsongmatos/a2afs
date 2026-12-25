@@ -122,7 +122,7 @@ export const spacesIn = (file: string): string[] =>
 
 /** How an agent gets to see a teammate's work. `landed`: the team's branch, in a run that has one. */
 const askFor = (who: MemberId, landed: string | undefined): string =>
-	`Ask @${who} on the board to send you a copy, or to share a space with you.${landed ? ` What it has landed is on \`${landed}\`, which everyone sees.` : ""}`;
+	`Ask @${who} on the board to send you a copy, or to share a space with you.${landed ? ` On \`${landed}\` is what anyone has landed: a file there may not be @${who}'s.` : ""}`;
 
 /** The folders of a run that have one for each agent. */
 const WORKPLACES: ReadonlySet<string> = new Set(["worktrees", "folders", "scratch", "kept"]);
@@ -167,7 +167,10 @@ export function closedWork(file: string, landed?: string): (abs: string) => stri
 			const see = sent.what.startsWith("commit ")
 				? `see its files with git show ${sha}:<path>, or git checkout --detach ${sha}`
 				: `its files are in ${join(run, pathOf(sent)!)}`;
-			return `${abs} is ${guess ? "not " : ""}where @${who} works. You see the copy that it sent you in #${sent.post}: ${see}. For its work as it is now, ask @${who} for another.`;
+			// The folder of its copies has those that it sent to others too.
+			const what =
+				part === "copies" ? `has what @${who} sent to anyone` : `is ${guess ? "not " : ""}where @${who} works`;
+			return `${abs} ${what}. You see the copy that it sent you in #${sent.post}: ${see}. For its work as it is now, ask @${who} for another.`;
 		}
 		if (guess) return `${abs} is not where @${who} works, and nothing in it is its work. ${askFor(who, landed)}`;
 		return `${abs} is @${who}'s work, which no one else sees until @${who} opens it to them. ${askFor(who, landed)}`;

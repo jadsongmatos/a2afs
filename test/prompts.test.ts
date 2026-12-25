@@ -115,7 +115,7 @@ describe("SWARM.md", () => {
 		expect(v).toMatch(/Check each requirement in the goal on the real program.*run the tool on it/);
 		expect(v).toMatch(/If anything fails, do not sign off/);
 		expect(defaultSoul("worker")).toContain(
-			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board.",
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board. A stub is for your own tests: leave it out of what you deliver, since that file is your teammate's to make.",
 		);
 		expect(defaultSoul("worker")).toContain("Land your first working piece as soon as you have one, then improve it.");
 		expect(defaultSoul("coordinator")).toContain("write no code yourself");
@@ -539,7 +539,7 @@ describe("SWARM.md: starting and finishing reliably", () => {
 		for (const p of [git, noGit])
 			expect(p.sections.wake).toContain("claim your piece in one line, then start on it in this same turn.");
 		expect(defaultSoul("worker")).toContain(
-			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board.",
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board. A stub is for your own tests: leave it out of what you deliver, since that file is your teammate's to make.",
 		);
 		expect(git.sections.team).toContain("A worker lands small commits on `{{branch}}` often");
 		expect(noGit.sections.team).toContain("A worker saves small working steps in its own folder often");
@@ -580,7 +580,9 @@ describe("SWARM.md: starting and finishing reliably", () => {
 		for (const p of both()) {
 			const team = p.sections.team!;
 			for (const field of ["`copy` true", "`share`"]) expect(team).toContain(field);
-			expect(team).toMatch(/To see(, use)? or review a teammate's (work|files), ask them on the board for a copy\./);
+			expect(team).toMatch(
+				/To see(, use)? or review a teammate's (work|files), ask them on the board for a copy\. Say nothing about (it|them), to the user or anyone, before you have seen (it|them)\./,
+			);
 			const guide = p.tools.post_message!.guidelines!.join("\n");
 			expect(guide).toContain("Set `copy` to true");
 			expect(guide).toContain("Set `share` to a name");

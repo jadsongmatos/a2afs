@@ -1176,9 +1176,10 @@ describe("SwarmController with real Pi children", () => {
 		const c = controller(repo(), { userPosts: "direct" }, [], undefined, undefined, {
 			onUserPost: (e) => told.push(e),
 		});
+		// What a model fills in with a word for nothing is not there.
 		const asks: Call[] = [
-			{ tool: "whois", args: { name: "tester" } },
-			{ tool: "post_message", args: { text: "@tester which Python is there?" } },
+			{ tool: "whois", args: { name: "tester", skill: "None" } },
+			{ tool: "post_message", args: { text: "@tester which Python is there?", introduces: "none", share: "N/A" } },
 		];
 		hook = (r) => {
 			if (r.member === "worker-1" && r.turn === 0) return asks[r.step] ?? { tool: "swarm_wait" };
@@ -3093,6 +3094,10 @@ describe("SwarmController with real Pi children", () => {
 		try {
 			await d.start();
 			now += 3 * 60_000;
+			// A word that says there is none is no blocker.
+			expect(await d.finish("Stopped", "None")).toEqual({
+				refused: expect.stringContaining("swarm_finish refused: about 17 of the run's 20 minutes remain"),
+			});
 			const early = (await d.finish("Stopped", "the provider returns 503 for every request")) as RunResults;
 			expect(early.outcome).toBe("done");
 			expect(early.earlyFinish).toEqual({

@@ -27,7 +27,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, RUNS_WORK, TEAM_WORK } from "./always.ts";
-import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
+import { ASK_FIELDS, asked, given, userDraft } from "./asking.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { fewPaths, hasCommit, repoRoot, uncommitted } from "./controller/git.ts";
@@ -1326,7 +1326,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						text,
 						...(to ? { to: to.flatMap(namesIn) } : {}),
 						...(ref ? { ref } : {}),
-						...(introduces ? { introduces } : {}),
+						...(given(introduces) ? { introduces } : {}),
 						...asked(params),
 					};
 					const entry = swarm.post(swarm.withCard ? await swarm.withCard(draft) : draft);
@@ -1392,10 +1392,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			}),
 			async execute(_id, params) {
 				const swarm = needLive();
-				if (params.skill && swarm.whoCan) return { content: text(swarm.whoCan(params.skill)), details: {} };
-				if (!params.name?.trim()) throw new Error(WHOIS.neither);
+				const [name, skill] = [given(params.name), given(params.skill)];
+				if (skill && swarm.whoCan) return { content: text(swarm.whoCan(skill)), details: {} };
+				if (!name) throw new Error(WHOIS.neither);
 				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
-				return { content: text(swarm.whois(params.name)), details: {} };
+				return { content: text(swarm.whois(name)), details: {} };
 			},
 		});
 
@@ -1465,7 +1466,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				blocker: Type.Optional(
 					Type.String({
 						description:
-							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work",
+							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work. Left out otherwise",
 					}),
 				),
 			}),

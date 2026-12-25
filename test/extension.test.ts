@@ -651,6 +651,10 @@ describe("extension wiring", () => {
 		await f.tool("post_message", { text: "hi", to: ["[@worker-1, @worker-2]"] });
 		expect(f.seen.drafts?.at(-1)).toEqual({ text: "hi", to: ["worker-1", "worker-2"] });
 		expect((await f.tool("whois", { skill: "docs" })).content[0]?.text).toBe("who can docs");
+		// Nor are those that say there is nothing.
+		await f.tool("post_message", { text: "hi", introduces: "None", share: "none", review: "N/A" });
+		expect(f.seen.drafts?.at(-1)).toEqual({ text: "hi" });
+		await expect(f.tool("whois", { name: "none", skill: "None" })).rejects.toThrow("skill");
 		await expect(f.tool("whois", {})).rejects.toThrow("Give a name to look up, or a skill.");
 	});
 

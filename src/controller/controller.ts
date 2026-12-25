@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, w
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
-import { skillText } from "../asking.ts";
+import { given, skillText } from "../asking.ts";
 import {
 	authFor,
 	type BoardHandler,
@@ -3069,7 +3069,7 @@ export class SwarmController implements SwarmSource {
 		if (this.finishing || this.ended)
 			return { refused: "swarm_finish was already called and the run is ending. Do not call it again." };
 		this.finishing = true;
-		const reason = blocker?.trim();
+		const reason = given(blocker);
 		const left = this.timeLeftMs();
 		const early = left !== undefined && !this.ending && left > this.opts.policy.warnMinutes * 60_000;
 		const gaps = this.ending ? [] : await this.finishGaps(this.opts.finishGraceMs ?? 10_000);

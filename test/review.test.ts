@@ -206,7 +206,7 @@ describe("a review as a task", () => {
 		await two.read();
 		for (const review of [undefined, "1", "all"])
 			await expect(two.post({ ...ask, ...(review ? { review } : {}) }), review).rejects.toThrow(
-				"you have 3 open tasks, #2 and #3 and #7: set ref to the number of the one that this is about",
+				"Post not sent: you have 3 open tasks, #2 and #3 and #7. Set ref to the number of the one that this is about, and post again.",
 			);
 		expect((await two.post({ ...ask, review: "7" })).entry).toMatchObject({ seq: 8, ref: 7, review: "7" });
 	});

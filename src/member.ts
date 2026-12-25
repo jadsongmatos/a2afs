@@ -7,7 +7,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ASK_FIELDS, asked, askedWords, nextText, skillText } from "./asking.ts";
+import { ASK_FIELDS, asked, askedWords, given, nextText, skillText } from "./asking.ts";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
 import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
@@ -437,7 +437,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				...work,
 				...(sent ? { copy: sent.copy } : {}),
 				...(params.ref ? { ref: params.ref } : {}),
-				...(params.introduces ? { introduces: params.introduces } : {}),
+				...(given(params.introduces) ? { introduces: params.introduces } : {}),
 				...ran.said(work.review),
 			});
 			said.sent(params, entry.seq);
@@ -455,8 +455,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			skill: Type.Optional(Type.String({ description: WHOIS.skill })),
 		}),
 		async execute(_id, params) {
-			if (params.skill) return { content: text(skillText(params.skill, await board.agents(), member)), details: {} };
-			const name = (params.name ?? "").trim().replace(/^@/, "");
+			const skill = given(params.skill);
+			if (skill) return { content: text(skillText(skill, await board.agents(), member)), details: {} };
+			const name = (given(params.name) ?? "").replace(/^@/, "");
 			if (!name) throw new Error(WHOIS.neither);
 			const contacts = asNow(await meet());
 			const here = await board.contact(name);

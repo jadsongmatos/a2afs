@@ -2,7 +2,7 @@
 // brief reads, what the user types for one, and who has a skill. test/controller.test.ts has them in
 // real members.
 import { afterEach, describe, expect, it } from "vitest";
-import { asked, nextText, skillText, userDraft } from "../src/asking.ts";
+import { asked, given, nextText, skillText, userDraft } from "../src/asking.ts";
 import { memberCard } from "../src/card.ts";
 import { formatEntry, postedText } from "../src/member.ts";
 import type { BoardEntry } from "../src/types.ts";
@@ -36,6 +36,18 @@ describe("asking for work", () => {
 		expect(asked({ whole: true }, NOW)).toEqual({ kind: "brief", whole: true });
 		expect(asked({ kind: "result", whole: false, due: 0 }, NOW)).toEqual({ kind: "result" });
 		expect(asked({}, NOW)).toEqual({});
+		// A word that says there is nothing is nothing, and one that only begins so is not.
+		for (const nothing of ["", "  ", "None", "none.", "N/A", "null", '""', "[]", "-", "No blockers", "Nenhum"]) {
+			expect(given(nothing), nothing).toBeUndefined();
+			expect(asked({ review: nothing, share: nothing }, NOW), nothing).toEqual({});
+		}
+		for (const word of ["none of them answers", "no-op", "nothing-new", "O modelo caiu", "模型没有响应", "7"])
+			expect(given(` ${word} `)).toBe(word);
+		expect(asked({ review: " good: it runs ", share: "no-op" }, NOW)).toEqual({
+			kind: "result",
+			review: "good",
+			share: "no-op",
+		});
 		// A time, where the field asks for minutes.
 		expect(() => asked({ kind: "brief", due: NOW }, NOW)).toThrow(
 			`Post not sent: due is in how many minutes you need the result, such as 30, not ${NOW}.`,

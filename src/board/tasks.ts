@@ -595,7 +595,7 @@ export function taskFiles(
 		const mine = own.length === 1 ? own : open;
 		if (mine.length > 1)
 			throw new Error(
-				`you have ${mine.length} open tasks, ${mine.map((t) => `#${t.n}`).join(" and ")}: set ref to the number of the one that this is about`,
+				`Post not sent: you have ${mine.length} open tasks, ${mine.map((t) => `#${t.n}`).join(" and ")}. Set ref to the number of the one that this is about, and post again.`,
 			);
 		const t = ref ? referred({ ref }, id) : mine[0];
 		const p = t && partOf(t, id);

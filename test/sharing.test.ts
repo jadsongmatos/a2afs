@@ -118,7 +118,7 @@ describe("the files that are closed to an agent", () => {
 		const why = closedWork(nsFile(dir, "worker-2"), "swarm/run/main");
 		for (const part of ["worktrees", "folders", "scratch", "kept"]) {
 			expect(why(join(dir, part, "worker-1", "src", "a.py")), part).toBe(
-				`${join(dir, part, "worker-1", "src", "a.py")} is @worker-1's work, which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board to send you a copy, or to share a space with you. What it has landed is on \`swarm/run/main\`, which everyone sees.`,
+				`${join(dir, part, "worker-1", "src", "a.py")} is @worker-1's work, which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board to send you a copy, or to share a space with you. On \`swarm/run/main\` is what anyone has landed: a file there may not be @worker-1's.`,
 			);
 			// Its own is open, and is no reason to read the file that says what else is.
 			expect(why(join(dir, part, "worker-2", "a.py")), part).toBeUndefined();
@@ -201,6 +201,10 @@ describe("the files that are closed to an agent", () => {
 		// Where its author works on stays closed: what it sent is the copy.
 		expect(why(join(dir, "folders", "worker-1", "a.py"))).toBe(
 			`${join(dir, "folders", "worker-1", "a.py")} is where @worker-1 works. You see the copy that it sent you in #6: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
+		);
+		// Nor is the folder of all that it sent, to anyone, where it works.
+		expect(why(join(dir, "copies", "worker-1"))).toBe(
+			`${join(dir, "copies", "worker-1")} has what @worker-1 sent to anyone. You see the copy that it sent you in #6: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
 		);
 		expect(why(join(dir, "copies"))).toContain(
 			`opened to it. Look in what is open to you: ${at(older)}, ${at(newer)}, ${join(dir, "shared", "parser")}.`,
