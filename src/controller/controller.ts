@@ -3053,6 +3053,16 @@ export class SwarmController implements SwarmSource {
 			this.lastRefusal = { turn: this.sessionTurn, unmet: key };
 			// Members still working may end their turns without posting to the coordinator: wake it then.
 			if (busy) this.wakeWhenIdle = true;
+			// Nothing to look for or to ask: a question would only begin another turn to wait for.
+			if (gaps.every((g) => g.busy))
+				return {
+					refused: [
+						"swarm_finish refused for now: members are still at work, and nothing else is missing.",
+						unmet.map((u) => `- ${u}`).join("\n"),
+						"End your turn now, and ask them nothing: you are woken once every member has ended its turn. Call swarm_finish then.",
+						blockerHint,
+					].join("\n\n"),
+				};
 			return {
 				refused: [
 					"swarm_finish refused: the work is not done yet.",

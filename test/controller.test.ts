@@ -3093,7 +3093,7 @@ describe("SwarmController with real Pi children", () => {
 		const c = controller(cwd, {}, mentions, undefined, undefined, { finishGraceMs: 300 });
 		hook = (r) => {
 			if (r.member !== "worker-1") return undefined;
-			if (r.turn === 1 && r.step === 0) return { tool: "bash", args: { command: "sleep 2" } };
+			if (r.turn === 1 && r.step === 0) return { tool: "bash", args: { command: "sleep 4" } };
 			return undefined;
 		};
 		try {
@@ -3103,7 +3103,17 @@ describe("SwarmController with real Pi children", () => {
 			c.post({ text: "@worker-1 one more case" });
 			await until(() => c.snapshot().members.find((m) => m.id === "worker-1")!.state === "tool", 20_000, "bash");
 			const r = (await c.finish("Verified")) as FinishRefusal;
-			expect(r.refused).toContain("@worker-1 is still working (a turn is in progress).");
+			// The turn is all that is missing: the coordinator is not sent to look for more work.
+			expect(r.refused).toContain(
+				"nothing else is missing.\n\n- @worker-1 is still working (a turn is in progress).\n\nEnd your turn now",
+			);
+			expect(r.refused).not.toMatch(/Find more cases|Ask the members/);
+			// With work that nobody checked, there is something to do meanwhile.
+			land(c, cwd, false);
+			const more = (await c.finish("Verified")) as FinishRefusal;
+			expect(more.refused).toMatch(/^swarm_finish refused: the work is not done yet/);
+			expect(more.refused).toContain("@worker-1 is still working (a turn is in progress).");
+			expect(more.refused).toMatch(/Find more cases[\s\S]*Ask the members/);
 			await until(
 				() => mentions.some((e) => e.from === "system" && e.text.startsWith("Every member has ended its turn")),
 				20_000,
