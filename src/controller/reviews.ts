@@ -10,6 +10,11 @@
 // Nobody signs off their own work. The log of a member's worktree says which commits it made
 // (deliveries.ts), and who made a commit that touches a file is an author of that file. In a checkout
 // that the members share no one can tell, so only verifiers check the work there.
+//
+// Nor does a member review work that was not opened to it: by default each sees only its own
+// (../ns.ts). Its review counts for the work of those who have sent it a copy, or share a space with it,
+// and of whoever asked it for the review. The plan's verifiers check whatever the team has landed, and
+// the user may ask anyone for a review of anything.
 import { join } from "node:path";
 import type { BoardRequest } from "../board/files.ts";
 import { parseMentions } from "../board/mentions.ts";
@@ -19,7 +24,7 @@ import type { ReviewTasks, TaskWork, Work } from "../board/tasks.ts";
 import { type BoardEntry, type MemberId, USER } from "../types.ts";
 import { history, keepsLog, type MadeCommit, type Team } from "./deliveries.ts";
 import { type Check, names, type RunNow, short, type TeamWork, UNTESTED, type Unmet } from "./ending.ts";
-import { folderFiles, folderState } from "./folders.ts";
+import { filesState, folderFiles, folderState } from "./folders.ts";
 import { fewPaths, git, headSync, uncommitted } from "./git.ts";
 
 /** A member that works: a worker or a verifier. */
@@ -41,6 +46,10 @@ export interface ReviewsHost {
 	tasks(): ReviewTasks;
 	/** The run's workers and verifiers, stopped ones too. */
 	members(): Reviewer[];
+	/** Whether a member has opened its work to another (sharing.ts). */
+	opened(owner: MemberId, reader: MemberId): boolean;
+	/** Without git: the copies of its files that a member has sent to another, by their hash, and where each is. */
+	filesSent(owner: MemberId, reader: MemberId): { state: string; dir: string }[];
 	/** Where the team's work is: on its branch, in the user's checkout, or, without git, in folders. */
 	team(): Team | "checkout" | "folders";
 }
@@ -61,6 +70,9 @@ type Now =
 /** What a review is of, in the work as it is now, and who made that. */
 interface Scope {
 	of: Check["of"];
+	/** Those whose work it is. */
+	owners: MemberId[];
+	/** They, and with them whoever made something that is in the same files. */
 	authors: MemberId[];
 	/** In git, the commits that a checkout needs for this to be checked there; without them, any state of the branch will do. */
 	needs?: string[];
@@ -72,6 +84,8 @@ interface Made {
 	review: string;
 	/** Nobody had asked its author for it, who is no verifier. */
 	unasked?: Work;
+	/** Those whose work was open to its author when it was posted; undefined when all of it was. */
+	sees?: MemberId[];
 	at?: string;
 	ran: boolean;
 	/** Without git: the files, by path, and why its author's copy did not have them as they were. */
@@ -112,7 +126,8 @@ export class Reviews {
 		const named = board.addressed(author, draft).named.filter((id) => id !== USER);
 		const asked = named.length ? named : parseMentions(draft.text, board.roster).slice(0, 1);
 		const now = await this.now();
-		const { authors } = await this.scope(review, now);
+		const scope = await this.scope(review, now);
+		const { authors } = scope;
 		const members = this.host.members();
 		const others = members
 			.filter((m) => m.runs && m.id !== author && !asked.includes(m.id) && mayCheck(m, now, authors))
@@ -133,6 +148,44 @@ export class Reviews {
 					: `@${id} made some of ${subjectWords(review)} itself, and nobody signs off their own work. ${instead}`,
 			);
 		}
+		// Whoever asks for a review of its own work sends it along, unless the reviewer has it already.
+		const blind = asked.filter((id) => !this.has(id, author, now, scope));
+		if (blind.length && !draft.copy)
+			throw no(
+				`${names(blind)} cannot see your work, since no one does until you send a copy. Set copy to true in this post, and it goes along with it.`,
+			);
+	}
+
+	/** Whether a reviewer has what a review is of, as far as it is `owner`'s: it is landed, or the owner has sent it. */
+	private has(id: MemberId, owner: MemberId, now: Now, { owners, needs }: Scope): boolean {
+		if (!owners.includes(owner) || now.kind === "checkout") return true;
+		if (now.kind === "folders") return this.lacking(id, [owner]).late.length === 0;
+		return !needs || needs.every((sha) => now.landed.some((c) => c.sha === sha)) || this.host.opened(owner, id);
+	}
+
+	/**
+	 * Without git: of those whose files a reviewer needs as they are now, the ones that have not sent it
+	 * these files (`late`), and the folders where it finds those of the others.
+	 */
+	private lacking(reader: MemberId, owners: readonly MemberId[]): { late: MemberId[]; from: string[] } {
+		const late: MemberId[] = [];
+		const from: string[] = [];
+		for (const m of this.host.members().filter((x) => owners.includes(x.id))) {
+			const state = filesState(m.cwd);
+			const sent = this.host.filesSent(m.id, reader).find((c) => c.state === state);
+			if (sent) from.push(sent.dir);
+			// Nobody can ask it any more, so its folder is open.
+			else if (!m.runs) from.push(m.cwd);
+			else late.push(m.id);
+		}
+		return { late, from };
+	}
+
+	/** Of those whose work a review is of, the ones that have not opened it to the reviewer. */
+	private closedTo(m: Reviewer, owners: readonly MemberId[], asker?: string): MemberId[] {
+		if (m.verifier || asker === USER) return [];
+		const team = this.host.members().map((x) => x.id);
+		return owners.filter((id) => team.includes(id) && id !== m.id && id !== asker && !this.host.opened(id, m.id));
 	}
 
 	private async checkFound(author: string, draft: BoardDraft, ran: Ran): Promise<void> {
@@ -158,12 +211,18 @@ export class Reviews {
 			throw no(
 				`you have ${open.length} open reviews, ${open.map((r) => `#${r.n}`).join(" and ")}: set ref to the number of the one that this answers.`,
 			);
-		// Nobody has to ask: whoever checks work that it did not make may say what it found.
+		// Nobody has to ask: whoever was shown work that it did not make may say what it found there.
 		const review = task?.review ?? (m.verifier ? "all" : String(this.unasked(author, draft.ref).n));
-		// A fault is worth knowing, whoever finds it and however.
-		if (!verdict.good) return;
+		// A fault is worth knowing, however it was found.
+		if (!verdict.good && m.verifier) return;
 		const now = await this.now();
 		const scope = await this.scope(review, now);
+		const closed = this.closedTo(m, scope.owners, task?.by);
+		if (closed.length && scope.owners.every((id) => id === author || closed.includes(id)))
+			throw no(
+				`${names(closed)} ${closed.length > 1 ? "have" : "has"} not opened ${closed.length > 1 ? "their" : "its"} work to you, and nobody reviews work that is not open to them. Ask ${names(closed)} to send you a copy or to share a space with you, check that, then post this again. If you only came across something, tell ${closed.length > 1 ? "them" : "it"} in a message.`,
+			);
+		if (!verdict.good) return;
 		if ((task || !m.verifier) && scope.authors.includes(author))
 			throw no(
 				`you made some of ${subjectWords(review)} yourself, and nobody signs off their own work. ${task ? `Refuse #${task.n} (kind reject, ref ${task.n}) and say so, or hand it on to an agent that made none of it (kind brief, ref ${task.n}, whole true).` : inWords}`,
@@ -226,7 +285,7 @@ export class Reviews {
 	}
 
 	/** Without git: why nothing that a reviewer ran ran on the files that it reviewed, and what to do. */
-	private notOn(m: Reviewer, all: TeamFiles, { of }: Scope, review: string, ran: Ran["ran"]): string | undefined {
+	private notOn(m: Reviewer, all: TeamFiles, { of }: Scope, review: string, had: Ran["ran"]): string | undefined {
 		const what = subjectWords(review);
 		const files = filesOf(all, of);
 		if (!files.size) return `there is no file of ${what} yet. Wait until whoever makes it has saved some.`;
@@ -234,13 +293,14 @@ export class Reviews {
 		if (conflict)
 			return `${conflict}, so there is no telling which one you checked. Ask whoever does not own the file to delete its copy.`;
 		const here = m.verifier ? "your folder" : "$TMPDIR/review";
-		const gap = [ran?.before, ran?.after].map((had) => differs(files, new Map(Object.entries(had ?? {})), here));
+		const gap = [had?.before, had?.after].map((x) => differs(files, new Map(Object.entries(x ?? {})), here));
 		if (!gap[0] && !gap[1]) return undefined;
-		const from = this.host
-			.members()
-			.filter((x) => [...files.values()].some((v) => [...v.values()].flat().includes(x.id)));
-		const copy = `cp -r ${from.map((x) => `${x.cwd}/.`).join(" ")} ${m.verifier ? "." : "$TMPDIR/review/"}`;
-		return `a review is of the files that your last command ran on, from before it started until it ended, and ${gap[0] ?? gap[1]}. Copy them there unchanged (${m.verifier ? "" : "mkdir -p $TMPDIR/review && "}${copy}), run the checks there in your next command, then post this again.`;
+		const { late, from } = this.lacking(m.id, unique([...files.values()].flatMap((v) => [...v.values()].flat())));
+		const ran = `a review is of the files that your last command ran on, from before it started until it ended, and ${gap[0] ?? gap[1]}.`;
+		if (late.length)
+			return `${ran} ${names(late)} ${late.length > 1 ? "have" : "has"} not sent you a copy of ${late.length > 1 ? "their" : "its"} files as they are now: ask for one, then check that.`;
+		const copy = `cp -r ${from.map((dir) => `${dir}/.`).join(" ")} ${m.verifier ? "." : "$TMPDIR/review/"}`;
+		return `${ran} Copy them there unchanged (${m.verifier ? "" : "mkdir -p $TMPDIR/review && "}${copy}), run the checks there in your next command, then post this again.`;
 	}
 
 	// ── What each check was made on ──────────────────────────────────────────
@@ -249,8 +309,11 @@ export class Reviews {
 	onPost(e: BoardEntry): void {
 		const m = this.host.members().find((x) => x.id === e.from);
 		if (!m || e.kind !== "result" || !(e.review || (m.verifier && e.to.includes(this.host.lead)))) return;
-		const { review = "all", unasked } = this.host.tasks().checked(e) ?? {};
+		const { review = "all", by, unasked } = this.host.tasks().checked(e) ?? {};
 		const made: Made = { review, ran: true, ...(unasked ? { unasked } : {}) };
+		const all = this.host.members().map((x) => x.id);
+		const closed = this.closedTo(m, all, by);
+		if (closed.length) made.sees = all.filter((id) => !closed.includes(id));
 		if (this.host.team() === "folders") {
 			const files = filesOf(this.teamFiles(), this.doersOf(review));
 			const gap = this.gap(m, files);
@@ -270,7 +333,17 @@ export class Reviews {
 		const made = this.made.get(e.seq);
 		if (!made) return undefined;
 		const of = made.unasked && `This counts as a review of the work in ${whose(made.unasked)}.`;
-		return [of, await this.shortOf(e, made, ran)].filter(Boolean).join(" ") || undefined;
+		const closed = await this.unseen(made).catch(() => []);
+		const not =
+			closed.length &&
+			`It does not count for the work of ${names(closed)}, which was not opened to you: ask for a copy to review that too.`;
+		return [of, not, await this.shortOf(e, made, ran)].filter(Boolean).join(" ") || undefined;
+	}
+
+	/** Whose work a check was to be of, and was not open to its author. */
+	private async unseen({ review, sees }: Made): Promise<MemberId[]> {
+		if (!sees) return [];
+		return (await this.scope(review, await this.now())).owners.filter((id) => !sees.includes(id));
 	}
 
 	/** Why a check does not count, or not for the latest work. */
@@ -371,12 +444,18 @@ export class Reviews {
 				who: [this.host.lead === USER ? id : this.host.lead],
 			};
 		const what = differs(files, folderFiles(verifier ? cwd : join(scratch, "review")), "its folder");
-		return what
-			? {
-					text: `@${id} did not check the workers' files as they are: ${what}. It copies each worker's folder into its own unchanged (cp -r <their folder>/. .), runs the checks there, then signs off again.`,
-					who: [id],
-				}
-			: undefined;
+		if (!what) return undefined;
+		const { late } = this.lacking(id, unique([...files.values()].flatMap((v) => [...v.values()].flat())));
+		const said = `@${id} did not check the workers' files as they are: ${what}.`;
+		if (late.length)
+			return {
+				text: `${said} ${names(late)} ${late.length > 1 ? "have" : "has"} not sent @${id} a copy of ${late.length > 1 ? "their" : "its"} files as they are now, with a post to @${id} that has copy true. Then @${id} checks them, and signs off again.`,
+				who: late,
+			};
+		return {
+			text: `${said} It copies the files that each worker sent it into its own folder, unchanged (cp -r <the copy>/. .), runs the checks there, then signs off again.`,
+			who: [id],
+		};
 	}
 
 	/** The team branch's latest commit, or undefined without one. */
@@ -425,9 +504,10 @@ export class Reviews {
 			if ("commit" in s)
 				throw no("this run has no team branch, so a review here is of a task, or of all the work, not of a commit.");
 			const doers = this.doersOf(review);
-			if (now.kind === "checkout") return { of: doers, authors: [] };
-			const owners = [...filesOf(now.files, doers).values()].flatMap((versions) => [...versions.values()].flat());
-			return { of: doers, authors: unique([...(doers === "all" ? [] : doers), ...owners]) };
+			if (now.kind === "checkout") return { of: doers, owners: [], authors: [] };
+			const its = [...filesOf(now.files, doers).values()].flatMap((versions) => [...versions.values()].flat());
+			const owners = doers === "all" ? unique(its) : doers;
+			return { of: doers, owners, authors: unique([...owners, ...its]) };
 		}
 		const { team, landed, beside, unknown } = now;
 		/** Who made these commits, or others that touch the same files, and those of whom that is not known. */
@@ -441,12 +521,14 @@ export class Reviews {
 			if (!sha) throw no(`there is no commit ${s.commit} here. Give one as git log --oneline shows it.`);
 			const of = await lines(team.root, "rev-list", `${team.base}..${sha}`);
 			if (!of.length) throw no(`commit ${short(sha)} was there before this run, so it is not the team's work.`);
-			return { of, needs: [sha], authors: authorsOf([...landed, ...beside].filter((c) => c.sha === sha)) };
+			const its = [...landed, ...beside].filter((c) => c.sha === sha);
+			return { of, needs: [sha], owners: madeBy(its), authors: authorsOf(its) };
 		}
-		if (!task) return { of: "all", authors: authorsOf(landed) };
+		if (!task) return { of: "all", owners: madeBy(landed), authors: authorsOf(landed) };
 		const mine = landed.filter((c) => task.shares.some((x) => x.id === c.by && c.at > x.from && c.at <= x.until));
 		const of = mine.map((c) => c.sha);
-		return { of, needs: of, authors: unique([...task.shares.map((x) => x.id), ...authorsOf(mine)]) };
+		const owners = unique(task.shares.map((x) => x.id));
+		return { of, needs: of, owners, authors: unique([...owners, ...authorsOf(mine)]) };
 	}
 
 	// ── For the decision of whether the run may end ──────────────────────────
@@ -454,23 +536,29 @@ export class Reviews {
 	/** The team's work, the checks of it, and who could make another (ending.ts). */
 	async facts(): Promise<Pick<RunNow, "work" | "checks" | "free">> {
 		const now = await this.now();
-		const { authors: makers } = await this.scope("all", now);
+		const { authors: makers, owners } = await this.scope("all", now);
+		const work = this.work(now, makers);
+		const pieces = work.kind === "checkout" ? [] : work.pieces;
 		const checks: Check[] = [];
 		for (const e of this.host.board.entries) {
 			const made = this.made.get(e.seq);
 			if (!made) continue;
-			const { review, at, ran, gap } = made;
+			const { review, at, ran, gap, sees } = made;
 			const found = verdictOf(e.review);
 			// What it was of may be gone, such as a commit that no branch has any more.
-			const { of, authors } = await this.scope(review, now).catch((): Scope => ({ of: [], authors: [] }));
-			// A commit has all that it was made on, which may be work of the one that checked it.
+			const { of, authors } = await this.scope(review, now).catch((): Scope => ({ of: [], owners: [], authors: [] }));
+			// A commit has all that it was made on, which may be work of the one that checked it, or not open to it.
 			const own = now.kind === "commits" ? now.landed.filter((c) => c.by === e.from).map((c) => c.sha) : [];
+			const closed = sees ? pieces.filter((p) => p.by && !sees.includes(p.by)).map((p) => p.id) : [];
+			const partial = closed.some((id) => of === "all" || of.includes(id));
+			const all = of === "all" && partial ? pieces.map((p) => p.id) : of;
 			checks.push({
 				seq: e.seq,
 				by: e.from,
 				...(found ? { found: found.good ? "good" : "fault" } : {}),
 				review,
-				of: of === "all" ? of : of.filter((sha) => !own.includes(sha)),
+				of: all === "all" ? all : all.filter((id) => !own.includes(id) && !closed.includes(id)),
+				...(partial ? { partial: true } : {}),
 				...(at ? { at } : {}),
 				ran,
 				named: found !== undefined || now.kind !== "commits" || at !== now.head || (await this.namesHead(e, now)),
@@ -479,7 +567,9 @@ export class Reviews {
 			});
 		}
 		const free = this.host.members().filter((m) => m.runs && mayCheck(m, now, makers));
-		return { work: this.work(now, makers), checks, free: free.map((m) => m.id) };
+		const closed = (m: Reviewer) =>
+			now.kind === "folders" ? this.lacking(m.id, owners).late : this.closedTo(m, owners);
+		return { work, checks, free: free.map((m) => ({ id: m.id, closed: closed(m) })) };
 	}
 
 	private work(now: Now, makers: MemberId[]): TeamWork {
@@ -498,6 +588,10 @@ export class Reviews {
 			makers,
 			// Whoever was only asked to check work, or has handed its own on, has none to save.
 			empty: empty!.filter((m) => this.host.tasks().owes(m.id)).map((m) => m.id),
+			unsent: this.host
+				.members()
+				.filter((m) => m.verifier && m.runs)
+				.flatMap((m) => this.lacking(m.id, [...owners]).late.map((by) => ({ by, to: m.id }))),
 		};
 	}
 
@@ -512,6 +606,9 @@ export class Reviews {
 /** Whether a member can check work that `authors` made. */
 const mayCheck = (m: Reviewer, now: Now, authors: readonly MemberId[]): boolean =>
 	now.kind === "checkout" ? m.verifier : !authors.includes(m.id);
+
+/** Who made these commits, as far as it is known. */
+const madeBy = (commits: readonly MadeCommit[]): MemberId[] => unique(commits.flatMap((c) => c.by ?? []));
 
 /** The workers' files that are of a review: those of its doers, or all. */
 const filesOf = (files: TeamFiles, of: Check["of"]): TeamFiles =>

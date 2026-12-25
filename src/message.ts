@@ -9,6 +9,7 @@
 //	Kind: result
 //	Ref: 10
 //	Introduces: tester
+//	Copy: commit 3f2a9c1…
 //	Id: 5c83…
 //	Pubkey: 3bf0…
 //	Created: 1766072400
@@ -23,7 +24,7 @@
 // signed card (introduction.ts) of the agent that the post introduces.
 import type { Message } from "./a2a.ts";
 import { parseReview } from "./board/review.ts";
-import { parseDue, type Work } from "./board/work.ts";
+import { parseCopy, parseDue, parseShare, type Work } from "./board/work.ts";
 import { POST_KINDS } from "./identity.ts";
 import type { BoardEntry, MemberId, PostKind, PostSignature } from "./types.ts";
 
@@ -66,6 +67,8 @@ const ENTRY_HEADERS = [
 	"whole",
 	"due",
 	"review",
+	"copy",
+	"share",
 	"wake",
 	"id",
 	"pubkey",
@@ -82,6 +85,8 @@ const DRAFT_HEADERS = [
 	"whole",
 	"due",
 	"review",
+	"copy",
+	"share",
 	"tested",
 	"ran",
 	"pubkey",
@@ -169,16 +174,21 @@ const workHeaders = (w: Work): string[] => [
 	...(w.whole ? ["Whole: yes"] : []),
 	...(w.due === undefined ? [] : [`Due: ${new Date(w.due).toISOString()}`]),
 	...(w.review ? [`Review: ${w.review}`] : []),
+	...(w.copy ? [`Copy: ${w.copy}`] : []),
+	...(w.share ? [`Share: ${w.share}`] : []),
 ];
 
 /** The same, from its headers. */
-function parseWork(h: Map<string, string>): { whole?: true; due?: number; review?: string } {
+function parseWork(h: Map<string, string>): Pick<BoardEntry, "whole" | "due" | "review" | "copy" | "share"> {
 	const [whole, due, review] = [h.get("whole")?.trim(), h.get("due"), h.get("review")];
+	const [copy, share] = [h.get("copy"), h.get("share")];
 	if (whole && whole !== "yes") throw new Error(`Whole must be yes, or left out, not ${JSON.stringify(whole)}`);
 	return {
 		...(whole ? { whole: true } : {}),
 		...(due?.trim() ? { due: parseDue(due) } : {}),
 		...(review?.trim() ? { review: parseReview(review) } : {}),
+		...(copy?.trim() ? { copy: parseCopy(copy) } : {}),
+		...(share?.trim() ? { share: parseShare(share) } : {}),
 	};
 }
 
@@ -347,6 +357,8 @@ export function entryToA2a(e: BoardEntry, contextId: string): Message {
 			kind: e.kind,
 			...(e.ref ? { ref: e.ref } : {}),
 			...(e.review ? { review: e.review } : {}),
+			...(e.copy ? { copy: e.copy } : {}),
+			...(e.share ? { share: e.share } : {}),
 		},
 	};
 }

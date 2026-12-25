@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
 import { skillText } from "../asking.ts";
 import {
@@ -30,6 +30,7 @@ import { type Mount, mountRun } from "../mount.ts";
 import { Client } from "../ninep/client.ts";
 import { mirror } from "../ninep/mirror.ts";
 import { type AuthConversation, NONE, Server } from "../ninep/server.ts";
+import { closedCommits, closedWork, nsFile, readNs } from "../ns.ts";
 import { shellPath } from "../paths.ts";
 import { isSession, leadOf, planMember, relativeBrief, sessionOf } from "../plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
@@ -80,6 +81,7 @@ import { clockTime, ENDED, endedText, lastingError, shortError, waitText } from 
 import { type Reviewer, Reviews } from "./reviews.ts";
 import { mayTakePart, RevokedInRun } from "./revoked.ts";
 import { RpcChild, type RpcEvent } from "./rpc.ts";
+import { Sharing } from "./sharing.ts";
 import { failureWords, SilenceWatch } from "./silence.ts";
 import { Suggestions } from "./suggestions.ts";
 
@@ -321,11 +323,10 @@ export const runIdFor = (plan: SwarmPlan, now: number): string => {
  */
 export function workspaceText(m: PlanMember, cwd: string, noGit = false, root = cwd, branch?: string): string {
 	if (noGit) {
-		const others = `your teammates' folders next to it (${dirname(cwd)}/<name>)`;
 		if (m.workspace.kind === "folder")
 			return m.role === "verifier"
-				? `your own folder at ${cwd}, for your tests and notes. Read the workers' work in ${others} and the project folder at ${root}, but never change their files: to run it, copy their files into your own folder.`
-				: `your own folder at ${cwd}. Write files only there. You may read the project folder at ${root} and ${others}. When the run ends, every member's folder is copied into ${root}/swarm-output/.`;
+				? `your own folder at ${cwd}, for your tests and notes. You may read the project folder at ${root}, but never change its files. The workers send you copies of theirs: to run those, copy them into your own folder.`
+				: `your own folder at ${cwd}. Write files only there. You may read the project folder at ${root}. When the run ends, every member's folder is copied into ${root}/swarm-output/.`;
 		return `this session, in the project folder at ${root}. It is not a git repository: each member works in a folder of its own, under ${join(root, ".pi", "swarms")}.`;
 	}
 	const team = branch ? `\`${branch}\`` : "the team branch";
@@ -616,6 +617,8 @@ export class SwarmController implements SwarmSource {
 	readonly branch: string;
 	/** The checks of the team's work: the verifiers' sign-offs, and the reviews that agents ask of each other. */
 	private readonly reviews: Reviews;
+	/** What the agents have opened to each other of their work. */
+	private readonly sharing: Sharing;
 	results: RunResults | undefined;
 
 	constructor(private opts: ControllerOptions) {
@@ -680,11 +683,20 @@ export class SwarmController implements SwarmSource {
 				mail: mailboxes(opts.cwd, this.env),
 			});
 		this.board.outside = this.outside;
+		this.sharing = new Sharing({
+			runDir: this.runDir,
+			board: this.board,
+			workOf: (id) => this.workOf(this.members.get(id)),
+			gone: () =>
+				[...this.members.values()].filter((m) => m.state !== "starting" && !this.runs(m)).map((m) => m.plan.id),
+		});
 		this.reviews = new Reviews({
 			board: this.board,
 			lead: this.lead,
 			tasks: () => this.files.reviews!,
 			members: () => this.reviewers(),
+			opened: (owner, reader) => this.sharing.opened(owner, reader),
+			filesSent: (owner, reader) => this.sharing.filesSent(owner, reader),
 			team: () => {
 				if (this.noGit) return "folders";
 				return this.landsCommits ? { root: this.root, branch: this.branch, base: this.commit! } : "checkout";
@@ -697,6 +709,7 @@ export class SwarmController implements SwarmSource {
 			goal: this.plan.goal,
 			views: () => this.snapshot().members,
 			card: (id) => this.cardOf(id),
+			ns: (id) => this.sharing.text(id),
 			keys: () => [...this.pubkeys],
 			aboutKey: (pubkey) => aboutKey(pubkey, this.env),
 			signed: (id) => this.signedHere(id),
@@ -725,6 +738,7 @@ export class SwarmController implements SwarmSource {
 			...(opts.revokedLookMs ? { lookMs: opts.revokedLookMs } : {}),
 		});
 		this.board.subscribe((e) => this.onPost(e));
+		this.subscribe(() => this.sharing.look());
 		this.subscribe(() => this.files.changed());
 		this.board.subscribe((e) => this.outside?.onPost(e));
 	}
@@ -814,6 +828,31 @@ export class SwarmController implements SwarmSource {
 	/** A member's own folder in subfolder mode. */
 	private folderOf(id: MemberId): string {
 		return join(this.runDir, "folders", id);
+	}
+
+	/**
+	 * Where a member's own work is, which it can send copies of. A verifier has none, since what it has is
+	 * others' work; nor does one that works in a checkout that the members share, which all of them see.
+	 */
+	private workOf(m: Member | undefined): { worktree: string } | { folder: string } | undefined {
+		if (m?.plan.workspace.kind === "folder" && m.plan.role === "worker") return { folder: m.cwd };
+		return m?.plan.workspace.kind === "worktree" && m.worktree ? { worktree: m.worktree.path } : undefined;
+	}
+
+	/** The file that says what this session's agent sees of its teammates' work (../ns.ts). */
+	get ns(): string {
+		return nsFile(this.runDir, this.self);
+	}
+
+	/** Why a path, or what a git command shows, is work that a teammate has not opened to this session's agent. */
+	closed(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined } {
+		const { ns, branch: team } = this;
+		const branches = this.plan.members.flatMap((m) => m.workspace.branch ?? []);
+		const refs = `swarm/${this.runId}/`;
+		return {
+			work: closedWork(ns, this.landsCommits ? team : undefined),
+			commits: (words) => closedCommits(words, { cwd: this.root, refs, team, branches, ns: readNs(ns) }),
+		};
 	}
 
 	/** The workers and verifiers, for the checks of their work (reviews.ts). */
@@ -907,6 +946,7 @@ export class SwarmController implements SwarmSource {
 			latest: (key) => latestKey(key, env),
 		};
 		this.sessionContacts = this.meetTheTeam();
+		this.sharing.meet(this.self);
 		// Keep run files (board, sessions, worktrees) out of the user's git status.
 		const ignore = join(this.opts.cwd, ".pi", "swarms", ".gitignore");
 		if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
@@ -1037,6 +1077,7 @@ export class SwarmController implements SwarmSource {
 				mkdirSync(cwd, { recursive: true });
 			}
 		}
+		this.sharing.meet(pm.id);
 		return {
 			plan: pm,
 			state: "starting",
@@ -1170,6 +1211,7 @@ export class SwarmController implements SwarmSource {
 		if (pm.workspace.branch && base) await tidy("update-ref", "-d", `refs/heads/${pm.workspace.branch}`, base);
 		for (const part of ["worktrees", "folders", "scratch", "sessions"])
 			rmSync(join(this.runDir, part, pm.id), { recursive: true, force: true });
+		this.sharing.forget(pm.id);
 	}
 
 	/**
@@ -1377,6 +1419,7 @@ export class SwarmController implements SwarmSource {
 						...(m.worktree ? { worktree: m.worktree.path } : {}),
 						...(this.noGit ? { folder: m.cwd } : {}),
 					})),
+				closed: (owner, reader) => this.sharing.closedTo(owner, reader),
 			}),
 			checked: (seq) => this.reviews.checked(seq),
 		};
@@ -1465,6 +1508,7 @@ export class SwarmController implements SwarmSource {
 		const gen = m.generation;
 		const scratch = join(this.runDir, "scratch", m.plan.id);
 		mkdirSync(scratch, { recursive: true });
+		const work = this.workOf(m);
 		const child = new RpcChild({
 			command: pi.command,
 			args,
@@ -1489,6 +1533,9 @@ export class SwarmController implements SwarmSource {
 				TEMP: scratch,
 				// It has no terminal: git takes the message there is, as after a conflict in a rebase, and asks no editor.
 				GIT_EDITOR: "true",
+				// What its teammates have opened to it, and what of its own work it can send them (../ns.ts, ../copy.ts).
+				SWARMFS_NS: nsFile(this.runDir, m.plan.id),
+				SWARMFS_COPIES: work ? ("worktree" in work ? "commit" : "files") : "",
 				...this.gitPin(m, scratch),
 				...(this.suggestions.on ? { SWARMFS_SUGGEST: "1" } : {}),
 				...this.reports(m, scratch),
@@ -1622,6 +1669,7 @@ export class SwarmController implements SwarmSource {
 		const m = this.members.get(member)!;
 		if (req.op === "post") {
 			await this.reviews.check(member, req.draft, req);
+			await this.sharing.check(member, req.draft);
 			this.board.checkRules(member, this.board.wordsOf(member, req.draft));
 			const entry = this.board.postSync(member, req.draft);
 			m.posts++;
@@ -1661,19 +1709,24 @@ export class SwarmController implements SwarmSource {
 
 	/**
 	 * A post that is made in this process, by the session's agent or the user, with the signed card of the
-	 * agent it introduces. A review is asked only of an agent that can give it.
+	 * agent it introduces. A review is asked only of an agent that can give it, and a space is shared only
+	 * with those it was offered to.
 	 */
 	async withCard<T extends BoardDraft>(draft: T, author = this.self): Promise<T> {
 		await this.reviews.check(author, draft);
+		await this.sharing.check(author, draft);
 		return withCard(draft, (id) => this.files.signed(id));
 	}
 
-	/** What the author of a post is to know about it: that it waits in the mailbox of an agent that is not up. */
+	/** What the author of a post is to know about it: what it opened, and that it waits in the mailbox of an agent that is not up. */
 	noteOn(seq: number): string | undefined {
-		return this.outside?.note(seq);
+		const e = this.board.entries[seq - 1];
+		return [e && this.sharing.note(e), this.outside?.note(seq)].filter(Boolean).join("\n\n") || undefined;
 	}
 
 	private onPost(e: BoardEntry): void {
+		// First, so that whoever this post wakes finds what it opens.
+		this.sharing.onPost(e);
 		if (e.introduces) this.introduceToSession(e);
 		const author = this.members.get(e.from);
 		this.reviews.onPost(e);
@@ -2852,7 +2905,7 @@ export class SwarmController implements SwarmSource {
 		const entries = this.board.entries.filter((e) => unread.includes(e.seq));
 		await m.child.send({
 			type: "steer",
-			message: `New board posts for you:\n\n${entries.map(formatEntry).join("\n\n")}`,
+			message: `New board posts for you:\n\n${entries.map((e) => formatEntry(e, nsFile(this.runDir, id))).join("\n\n")}`,
 		});
 		this.board.markRead(id, unread.at(-1)!);
 		this.clearStall();
@@ -3141,6 +3194,7 @@ export class SwarmController implements SwarmSource {
 			m.activity = outcome === "done" ? "done" : "stopped";
 		}
 		await this.closeFiles(outcome === "done" && !this.earlyFinish);
+		this.sharing.end();
 		const trees = ms.flatMap((m) => (m.worktree ? [m.worktree] : []));
 		const cleaned = trees.length ? await cleanupWorktrees(this.root, trees) : { removed: [], kept: [] };
 		if (this.commit) this.branchHead = await git(this.root, "rev-parse", this.branch).catch(() => undefined);

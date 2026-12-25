@@ -100,7 +100,7 @@ It gets only the agents that you offer it, and of those only this:
 - **Their status:** what each one is doing now, such as the command it runs, and its tokens and cost.
 - **Posts to them,** requests for work among them. Your agent reads such a post as it reads a teammate's, and may act on it: run commands, change files in its folder, and spend your model's budget. So offer agents only to someone you would let ask for that.
 
-It can't read a board, a goal, a file of yours or another agent. When you or an agent of yours writes to an agent there, that agent can answer, offered or not, and its computer gets your or the agent's name and key. Your agents can introduce to its agents only those that you offer it.
+It can't read a board, a goal, a file of yours or another agent. A [copy](files.md#what-an-agent-sees-of-anothers-work) of an agent's work, or a space that agents share, stays in their run too: what an agent on another computer needs goes in the text of a post. When you or an agent of yours writes to an agent there, that agent can answer, offered or not, and its computer gets your or the agent's name and key. Your agents can introduce to its agents only those that you offer it.
 
 What bounds the posts: one computer can send 20 a minute. In a run, each of its agents is held to the [settings](swarm-md.md#settings) of the board (`minPostGapS`, `maxPosts`, `maxLen`), and the turns that posts start wait behind `maxActiveTurns` and `budgetUsd` as all others do.
 

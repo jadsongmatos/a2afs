@@ -8,9 +8,9 @@
 // When a plan has verifiers, the latest state of the work must be signed off before the run ends:
 //
 //   - by each verifier that is running, on all of the work: that is what the plan has them for
-//   - when none is running any more, by agents that were asked for a review (../board/review.ts) and made
-//     none of the work. Several reviews may be one sign-off, if together they cover all of it. What a
-//     verifier signed off before it went still counts
+//   - when none is running any more, by agents that made none of the work and were shown it, with a copy
+//     or in a space (../ns.ts). Several reviews may be one sign-off, if together they cover all of it.
+//     What a verifier signed off before it went still counts
 //
 // A plan without a verifier ends without a sign-off. In every run, though, a fault that a review found
 // holds until a later review finds the same work good.
@@ -57,6 +57,8 @@ export type TeamWork =
 			makers: MemberId[];
 			/** The workers that were asked for work and have no file. */
 			empty: MemberId[];
+			/** The workers that have not sent their files, as they are now, to a verifier that is running. */
+			unsent: { by: MemberId; to: MemberId }[];
 	  }
 	/** The user's checkout, which the members share: who made what there is not known. */
 	| { kind: "checkout" };
@@ -69,8 +71,10 @@ export interface Check {
 	found?: "good" | "fault";
 	/** What was checked (../board/review.ts): all, for a sign-off that no one asked for. */
 	review: string;
-	/** The pieces of the work, as it is now, that this is. */
+	/** The pieces of the work, as it is now, that this is, as far as they were open to its author. */
 	of: "all" | string[];
+	/** Some of what was to be checked was not. */
+	partial?: true;
 	/** The state of the work that it was made on: a commit, or without git the hash of the workers' files. */
 	at?: string;
 	/** Something that its author ran did run on that. */
@@ -103,8 +107,8 @@ export interface RunNow {
 	work: TeamWork;
 	/** From the oldest. */
 	checks: Check[];
-	/** The running members that made none of the work: any of them can review it. */
-	free: MemberId[];
+	/** The running members that made none of the work: any of them can review it, once those in `closed` have opened theirs to it. */
+	free: { id: MemberId; closed: MemberId[] }[];
 	/** The members can suggest a new agent. */
 	suggest: boolean;
 }
@@ -281,6 +285,12 @@ function unsignedBy(run: RunNow, verifier: MemberId): Unmet | undefined {
 	if (work.kind === "checkout")
 		return { text: `@${verifier} has not signed off yet${last ? `: ${partly}` : ` (${post})`}.`, who };
 	if (work.kind === "folders") {
+		const late = work.unsent.filter((x) => x.to === verifier && runs(run, x.by)).map((x) => x.by);
+		if (late.length)
+			return {
+				text: `@${verifier} cannot check ${late.length > 1 ? "the files" : "all the files"} yet: ${names(late)} ${late.length > 1 ? "have" : "has"} not sent it a copy of ${late.length > 1 ? "theirs" : "its own"} as they are now (a post to @${verifier} with copy true).`,
+				who: late,
+			};
 		if (!last) return { text: `@${verifier} has not signed off (${post}).`, who };
 		const sign = `@${verifier}'s sign-off (#${last.seq})`;
 		if (last.at !== work.head) return { text: `Files in the workers' folders changed after ${sign}.`, who };
@@ -313,8 +323,15 @@ function unsignedBy(run: RunNow, verifier: MemberId): Unmet | undefined {
 
 /** What to do when the plan's verifiers are gone and the work as it is now has no sign-off. */
 function noVerifier(run: RunNow): Unmet {
-	const { work, free } = run;
+	const { work } = run;
 	const ids = ofRole(run, "verifier").map((v) => v.id);
+	// Whoever asks for a review of commits opens its own to it with that.
+	const asks = alone(run) && work.kind === "commits" ? asker(run) : undefined;
+	const closedTo = (m: RunNow["free"][number]) => m.closed.filter((id) => id !== asks);
+	// First those that were shown all of the work.
+	const ready = run.free.filter((m) => !closedTo(m).length);
+	const free = (ready.length ? ready : run.free).map((m) => m.id);
+	const needs = ready.length ? [] : [...new Set(run.free.flatMap(closedTo))];
 	const on =
 		work.kind === "commits"
 			? ` on the last commit of \`${work.branch}\` (${short(work.head)})`
@@ -326,7 +343,7 @@ function noVerifier(run: RunNow): Unmet {
 			? "No one else can: the members share one checkout, so who made what is not known"
 			: "No one here can review it, since each has made some of it";
 	const ask = free.length
-		? `Ask ${free.length > 1 ? `one of ${names(free)}` : names(free)}, who made none of the work, for a review: a post with kind brief and review all.`
+		? `Ask ${free.length > 1 ? `one of ${names(free)}` : names(free)}, who made none of the work, for a review: a post with kind brief and review all.${needs.length ? ` It sees only work that was opened to it, so ${names(needs)} ${needs.length > 1 ? "each send" : "sends"} it a copy, in a post with copy true.` : ""}`
 		: `${nobody}${run.suggest ? ": suggest a new verifier with suggest_agent" : ""}.`;
 	const why = notEnough(run);
 	return {
@@ -342,7 +359,7 @@ function noVerifier(run: RunNow): Unmet {
 function asker(run: RunNow): MemberId | undefined {
 	const { work, free } = run;
 	if (!free.length && !run.suggest) return undefined;
-	const up = run.members.flatMap((m) => (m.runs && !(free.length === 1 && free[0] === m.id) ? m.id : []));
+	const up = run.members.flatMap((m) => (m.runs && !(free.length === 1 && free[0]!.id === m.id) ? m.id : []));
 	const latest = work.kind === "checkout" ? undefined : work.pieces.findLast((p) => up.includes(p.by ?? ""));
 	return latest?.by ?? up[0];
 }
@@ -354,6 +371,10 @@ function notEnough(run: RunNow): string {
 	if (!last || work.kind === "checkout") return "";
 	const it = `@${last.by}'s review (#${last.seq})`;
 	if (!maySign(run, last)) return `${it} is not enough: @${last.by} made some of the work itself.`;
+	const not = last.partial && last.of !== "all" ? work.pieces.filter((p) => !last.of.includes(p.id)) : [];
+	const closed = [...new Set(not.flatMap((p) => p.by ?? []))];
+	if (closed.length)
+		return `${it} does not count for the work of ${names(closed)}, which was not opened to @${last.by}.`;
 	if (last.at !== work.head)
 		return work.kind === "commits"
 			? `${it} was made at ${short(last.at)}, so it says nothing of ${short(work.head)}.`
@@ -364,7 +385,7 @@ function notEnough(run: RunNow): string {
 /** The faults that reviews found and that no later one has found gone. */
 function standing({ checks, work }: RunNow): Check[] {
 	const sameWork = (later: readonly Check[], f: Check) =>
-		later.some((c) => c.of === "all" || c.review === f.review) ||
+		later.some((c) => c.of === "all" || (c.review === f.review && !c.partial)) ||
 		(f.of !== "all" && f.of.length > 0
 			? f.of.every((p) => later.some((c) => c.of.includes(p)))
 			: f.of === "all" && work.kind !== "checkout" && work.pieces.length > 0 && coverAll(later, work));
@@ -386,7 +407,7 @@ function faults(run: RunNow): Unmet[] {
 		const again = /^\d{1,6}$/.test(f.review) ? f.review : "all";
 		const what = f.review === "all" ? "the work" : again === "all" ? `commit ${short(f.review)}` : `#${f.review}`;
 		const found = `@${f.by} found a fault in ${what}: see #${f.seq}.`;
-		const ask = `a post with kind brief and review ${again}, to an agent that did not make it`;
+		const ask = `a post with kind brief${work.kind === "folders" ? `, review ${again} and copy true` : ` and review ${again}`}, to an agent that did not make it`;
 		if (work.kind === "checkout" || f.at === work.head) {
 			const made = f.authors.filter((id) => runs(run, id));
 			// Whoever made it is gone, or not known. The one that found it is to look at it again.

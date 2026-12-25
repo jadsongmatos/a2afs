@@ -353,6 +353,21 @@ describe("signed posts", () => {
 		expect(post({ ...whole, text })()).toMatchObject({ whole: true, text, to: ["worker-2"] });
 	});
 
+	it("takes what a post opens of its author's work as its author signed it", () => {
+		const { board, signed } = signedBoard();
+		const [mine, other] = ["a", "b"].map((x) => `commit ${x.repeat(40)}`);
+		const draft = signed("worker-1", { text: "Here", to: ["worker-2"], copy: mine, share: "parser" });
+		for (const changed of [{ copy: other }, { copy: undefined }, { share: "docs" }, { share: undefined }])
+			expect(() => board.postSync("worker-1", { ...draft, ...changed }), JSON.stringify(changed)).toThrow(
+				"its signature does not check",
+			);
+		const plain = signed("worker-1", { text: "Here", to: ["worker-2"] });
+		expect(() => board.postSync("worker-1", { ...plain, copy: mine })).toThrow("its signature does not check");
+		const e = board.postSync("worker-1", draft);
+		expect(e).toMatchObject({ copy: mine, share: "parser", to: ["worker-2"] });
+		expect(new LocalBoard(board.dir, ROSTER).readSync(0).entries).toEqual([e]);
+	});
+
 	it("signs a post with its author's key when the board holds it, and checks a member's own signature", () => {
 		const { board, signers, signed } = signedBoard();
 		const brief = board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Parse CSV" });

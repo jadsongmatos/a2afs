@@ -34,6 +34,9 @@ export interface BoardDraft {
 	due?: number;
 	/** Of a brief: it asks for a review of this. Of a result: what a review found (review.ts). */
 	review?: string;
+	/** The copy of its author's work that it sends to those it is to, and the space that it shares with them (../ns.ts). */
+	copy?: string;
+	share?: string;
 	/**
 	 * The author's signature, for a post its author signed elsewhere (a member, through the files).
 	 * The text is then taken as it is, since the signature covers it.
@@ -340,16 +343,20 @@ export class LocalBoard implements BoardBackend {
 		return { ...draft, to: [...new Set([...to.filter((id) => id !== ALL), ...all])] };
 	}
 
-	/** What a draft says of the work it asks for: who had it before, whether it is all of a task, and by when. */
+	/**
+	 * What a draft says of work: what it opens of its author's and, of the work it asks for, who had it
+	 * before, whether it is all of a task, and by when.
+	 */
 	private workOf(
 		author: BoardEntry["from"],
-		draft: Pick<BoardDraft, "kind" | "ref" | "whole" | "due" | "review">,
+		draft: Pick<BoardDraft, "kind" | "ref" | "whole" | "due" | "review" | "copy" | "share">,
 		named: MemberId[],
 	): { work: Work; task?: Held } {
-		const { whole } = draft;
+		const { whole, copy, share } = draft;
+		const opens = { ...(copy ? { copy } : {}), ...(share ? { share } : {}) };
 		const own = draft.review === undefined ? undefined : reviewIn(draft.kind, draft.review);
 		if (draft.kind !== "brief") {
-			if (!whole && draft.due === undefined) return { work: own ? { review: own } : {} };
+			if (!whole && draft.due === undefined) return { work: { ...(own ? { review: own } : {}), ...opens } };
 			throw new Error(
 				"Post not sent: only a post that asks for work has whole or due. Set kind to brief, or leave them out.",
 			);
@@ -396,6 +403,7 @@ export class LocalBoard implements BoardBackend {
 			...(whole ? { whole, ...(task?.asker ? { asker: task.asker } : {}) } : {}),
 			...(due === undefined ? {} : { due }),
 			...(review ? { review } : {}),
+			...opens,
 		};
 		return { work, ...(task ? { task } : {}) };
 	}
@@ -450,6 +458,8 @@ export class LocalBoard implements BoardBackend {
 			...(work.whole ? { whole: true } : {}),
 			...(work.due === undefined ? {} : { due: work.due }),
 			...(work.review ? { review: work.review } : {}),
+			...(work.copy ? { copy: work.copy } : {}),
+			...(work.share ? { share: work.share } : {}),
 		};
 		if (!draft.toOnly) entry.to = this.recipients({ ...entry, text: this.wordsOf(author, { ...draft, text }) });
 		if (entry.kind === "brief" && !entry.to.length)

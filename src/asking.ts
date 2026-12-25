@@ -1,15 +1,16 @@
 // What an agent's tools have for work that agents ask of each other (board/work.ts), the same in a
 // member (member.ts) and in the coordinator's session (index.ts): the fields of post_message, how a
-// brief reads to those who get it and to its author, and who has a skill.
+// brief reads to those who get it and to its author, and who has a skill. A post may also offer a space
+// to share work in (ns.ts).
 import { Type } from "typebox";
 import type { AgentCard } from "./a2a.ts";
 import { parseReview, reviewWords } from "./board/review.ts";
-import { DUE_MAX } from "./board/work.ts";
+import { DUE_MAX, parseShare } from "./board/work.ts";
 import { waitText } from "./controller/resume.ts";
 import type { Draft } from "./message.ts";
 import { type BoardEntry, USER } from "./types.ts";
 
-/** The fields of post_message that only a post about work has. */
+/** The fields of post_message that only a post about work has, and the one that shares a space. */
 export const ASK_FIELDS = {
 	whole: Type.Optional(
 		Type.Boolean({
@@ -29,6 +30,12 @@ export const ASK_FIELDS = {
 				"With a brief: ask for a review, a check of work. Say of which: the number of a task, a commit, or all for the team's work as it stands. With a result: what you found when you checked others' work, good or fault, with the number of its task in `ref`. Left out in any other post",
 		}),
 	),
+	share: Type.Optional(
+		Type.String({
+			description:
+				"A name, such as parser, for a space that you offer to the agents in `to`: a folder that you all read and write once they agree. To agree to a space that you were offered, post with its name here",
+		}),
+	),
 };
 
 /**
@@ -37,9 +44,9 @@ export const ASK_FIELDS = {
  * any, is no more than words: the text of the post is for those.
  */
 export function asked(
-	p: { kind?: Draft["kind"]; whole?: boolean; due?: number; review?: string },
+	p: { kind?: Draft["kind"]; whole?: boolean; due?: number; review?: string; share?: string },
 	now = Date.now(),
-): Pick<Draft, "kind" | "whole" | "due" | "review"> {
+): Pick<Draft, "kind" | "whole" | "due" | "review" | "share"> {
 	const found = /^\s*(good|fault)\b/i.exec(p.review ?? "")?.[1]?.toLowerCase();
 	const review = found ?? (p.review?.trim() ? parseReview(p.review) : undefined);
 	const kind = p.kind ?? (found ? "result" : p.whole || review ? "brief" : undefined);
@@ -52,6 +59,7 @@ export function asked(
 		...(p.whole ? { whole: true } : {}),
 		...(due === undefined ? {} : { due }),
 		...(review ? { review } : {}),
+		...(p.share?.trim() ? { share: parseShare(p.share) } : {}),
 	};
 }
 

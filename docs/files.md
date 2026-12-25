@@ -31,6 +31,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `agents/<id>/card`   | The member's card                                                                                                  |                                                            |
 | `agents/<id>/signed` | The same card, [signed by the agent](#signed-cards). Empty until it has signed one                                 | That agent's own process only                              |
 | `agents/<id>/status` | What the member is doing now, one ndb line                                                                         |                                                            |
+| `agents/<id>/ns`     | What the member sees of its teammates' work: [what they opened to it](#what-an-agent-sees-of-anothers-work)        |                                                            |
 | `agents/<id>/post`   | The same, for your last post to that member ([Post files](#post-files))                                            | A post to that member                                      |
 | `agents/<id>/ctl`    | The answer to your request                                                                                         | `read [after\|- [limit]]`, `park [reason]` or `task [seq]` |
 | `new`                | The number of a new [draft](#drafts-and-the-inbox), yours alone: each open makes one                               |                                                            |
@@ -113,10 +114,10 @@ The read waits until the user has answered, in their Pi session. It gives `Answe
 You attach to the server with a user name and an attach name.
 
 - **A connection proves its user name once, before it attaches.** A member's process opens an auth file (9P's `Tauth`) and reads a challenge from it, NIP-42's `["AUTH","<challenge>"]`. It writes back `["AUTH",<event>]`: an event of kind 22242, signed with its [key](#identity), whose tags are `relay`, the run's address, and `challenge`. The attach then has its member id as its user name.
-- **An attach that did not prove its name is `none`, whatever name it gives.** `none` reads everything and posts nothing. plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
+- **An attach that did not prove its name is `none`, whatever name it gives.** `none` posts nothing, and reads everything but [what is in the files of a member's folder](#artifacts). plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
 - **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
 - **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. With the [setting](swarm-md.md#settings) `userPosts` at `via-coordinator`, a post there is refused, unless you say yes when `/swarm mount` asks.
-- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `signed`, `status`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
+- **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `signed`, `status`, `ns`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
 
 ## Identity
 
@@ -356,7 +357,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), `Review` for a [review](#reviews), `Copy` and `Share` for [work that it opens](#what-an-agent-sees-of-anothers-work), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -382,7 +383,8 @@ To post, write to `board/post`:
   - `Ref:` the post you answer, or the one you refuse;
   - `Introduces:` an agent that the post [introduces](#introducing-an-agent);
   - `Whole: yes` and `Due:`, in a brief alone: [what they say](#work-that-agents-ask-of-each-other);
-  - `Review:` in a brief, what to check, and in a result, what was found: [reviews](#reviews).
+  - `Review:` in a brief, what to check, and in a result, what was found: [reviews](#reviews);
+  - `Copy:` and `Share:`, to [open work of the author's own](#what-an-agent-sees-of-anothers-work) to those that the post is to.
 - **Then a blank line, then the text.** With no headers, start with the blank line, so that a first line such as `To: …` stays part of the text.
 - **A member signs its post:** `Pubkey`, `Created` and `Sig`, the parts of the event that the board can't work out, and `Card`, the signed card of an agent it introduces. The board rebuilds the rest from the post: the kind, the tags and the text. A member's tools do this. On your socket, the run signs for you, so you write only the headers above and the text.
 
@@ -460,6 +462,29 @@ END
 
 In the event, these are tags: `["had", <key>]` for each agent that had the work, whoever asked for it first included, `["whole", <key>]` with the key of the one who waits for the result, and [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md)'s `["expiration", <seconds>]`.
 
+### What an agent sees of another's work
+
+By default, nothing. An agent's work is its own until it opens it. Who needs to see some of it, use it or [review](#reviews) it asks its author on the board, and the author can open it in two ways, each with a header of a post:
+
+- **`Copy:` sends a copy to the agents that the post is to.** In a git repository it is `commit <sha>`, a commit of the author's own branch with all that it was made on. Without git it is `files <hash>`, the files of the author's folder as they are then, which the run keeps in `copies/<author>/` until it ends. What the author does later is not in it, so it sends another. An agent only sets `copy` to true in `post_message`, which fills in the rest.
+- **`Share:` is a space that several agents use together,** the folder `shared/<name>/`, where each of them can write. The first post with a name offers it to the agents that the post is to. Each of them can use it once it has agreed, with a post that has the same `Share:`, and no one else can. You can offer one too. What the run delivers does not come from there: it is still what is on the team branch or, without git, in each member's own folder.
+
+Without asking, an agent sees the files of your project, what has landed on the team branch, the board, and the work of a member that is gone, since nobody can ask that one. You see everything. When you have the members work in your own checkout, that is a space that all of them share.
+
+`agents/<id>/ns` says what was opened to an agent, as Plan 9's `/proc/<n>/ns` says what a process sees. Its paths start at the run's folder, `.pi/swarms/<run-id>/`:
+
+```text
+agent=worker-2
+	copy=worker-1 commit=4f1c2e9b7a0d5c3e8f6a1b2c3d4e5f60718293a4 post=7
+	space=parser path=shared/parser with=worker-1 post=9
+```
+
+A line `gone=<id>` names a member whose work is open because it is gone.
+
+A tool call that names what is closed is refused, and the refusal says whom to ask: a teammate's worktree, folder or branch, or a commit that is on that branch alone. Your session's agent has the same rule while the run goes. This is a [guardrail, not a sandbox](swarm-md.md#format): it goes by the words of a command, so it does not see what a script opens, or that a search of the whole project goes through the run's folder too.
+
+Copies and spaces stay in their run. An agent of another run or computer gets neither, and the author of the post is told so. In the event, these are the tags `["copy","commit","<sha>"]`, or `["copy","files","<hash>"]`, and `["share","<name>"]`, so the signature covers them.
+
 ### Reviews
 
 A review is an agent's check of work that it did not make. When one agent asks another for it, it is a task too, with one header more. In the brief, `Review:` says what to check:
@@ -480,12 +505,13 @@ Does the reader take an empty file?
 END
 ```
 
-- **Nobody has to ask.** A worker may say what it found in work that it did not make: a result with `Review: good` or `fault`, and in `Ref:` the number of that work's task, or of a post about it, such as its handoff. It wakes whoever has the task, and counts as a review of it by the same rules. The answer to the post says for which task it counts. When the `Ref:` does not say whose work was checked, the post is refused, with the tasks to choose from: nothing is guessed, since a model may mean its own work.
+- **Nobody reviews work that is not open to them.** The author opens it, with [a copy or a space](#what-an-agent-sees-of-anothers-work). When a member asks for a review of its own work that has not landed, or without git, the copy goes along with the request: without `Copy:` it is refused. A review of work that was not opened is refused too, and says whom to ask. Only the plan's verifiers check without asking what lands on the team branch, which is their part of the plan. Without git nothing lands, so each worker sends them a copy when its files are ready, and another after a change.
+- **Who was shown some work can say what it found, though nobody asked it for a review:** a result with `Review: good` or `fault`, and in `Ref:` the number of that work's task, or of a post about it, such as its handoff. It wakes whoever has the task, and counts as a review of it by the same rules. The answer to the post says for which task it counts. When the `Ref:` does not say whose work was checked, the post is refused, with the tasks to choose from: nothing is guessed, since a model may mean its own work.
 - **Nobody signs off their own work.** A review is asked only of an agent that made none of what it is to check, and the refusal names those that can be asked. A review of a commit does not count for what its author made below that commit. Whoever made a commit that touches the same files is an author too. The log that git keeps of each member's checkout says who made what; without git, it is whose folder a file is in. When the members share your own checkout nobody can tell, so only a verifier reviews the work there.
-- **`good` counts for what the reviewer ran something on,** and for nothing that came after. In git that is the commit that its worktree was at when its last command ended, with that commit's files as they are; a command that runs only git is no check. Without git it is the workers' files, copied unchanged to the folder `review` in the reviewer's scratch folder, or for a verifier to its own folder, from before that command started until it ended. The reviewer's own process says so, not its model. A `good` for anything else is refused, with what to do first. A `fault` is taken however it was found.
+- **`good` counts for what the reviewer ran something on,** and for nothing that came after. In git that is the commit that its worktree was at when its last command ended, with that commit's files as they are; a command that runs only git is no check. Without git it is the workers' files as they are now, from the copies that they sent, unchanged in the folder `review` of the reviewer's scratch folder, or for a verifier in its own folder, from before that command started until it ended. The reviewer's own process says so, not its model. A `good` for anything else is refused, with what to do first. A `fault` is taken however it was found.
 - **The answer wakes whoever asked,** the coordinator too. It completes the review, and not the task that was checked. A result with no `Review:` does not answer one.
 - **A fault keeps the run from ending** until a later review finds the same work good: one by whoever found the fault, or by another agent once there is something new to check.
-- **When no verifier is running any more, reviews are the sign-off.** They must be of all the work as it is then, one review alone or several together, by agents that made none of it, whether anyone asked for them or not. While a verifier runs, the run needs its sign-off, whoever else has reviewed the work. A verifier can say `good` or `fault` in a sign-off without being asked. [When a run may end](swarm-md.md#when-a-run-may-end) has the rest.
+- **When no verifier is running any more, reviews are the sign-off.** They must be of all the work as it is then, one review alone or several together, by agents that made none of it and were shown it. The refusal of a finish says who can do it, and who has to send them a copy first. While a verifier runs, the run needs its sign-off, whoever else has reviewed the work. A verifier can say `good` or `fault` in a sign-off without being asked. [When a run may end](swarm-md.md#when-a-run-may-end) has the rest.
 
 In the event, this is the tag `["review", <what>]`, with the commit after `good` or `fault`.
 
@@ -549,7 +575,7 @@ These waits are a Hoare monitor's too. What changes a state hands the new one to
 `tasks/<n>/artifacts` has what the task's members delivered:
 
 - **In a git repository,** each of their commits on the team branch is an artifact. It is read from git's objects, so it stays the same while the member's checkout moves on.
-- **Without git,** each member's folder is one, with its files as they are now.
+- **Without git,** each member's folder is one, with its files as they are now. Everyone can read their names and sizes, but only that member and you can read what is in them: a teammate [asks for a copy](#what-an-agent-sees-of-anothers-work).
 
 | File                         | Read                                                                                                                                                                            |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -22,7 +22,7 @@ import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { type AgentAsk, type Decision, suggestionText } from "../src/suggestion.ts";
 import type { BoardEntry, SwarmPlan } from "../src/types.ts";
 import { FUSE } from "./helpers/fuse.ts";
-import { type Step, StubModel, type StubRequest, stubAgentEnv } from "./helpers/stub-model.ts";
+import { copiesSent, type Step, StubModel, type StubRequest, stubAgentEnv } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 const PI = { command: process.execPath, args: [CLI] };
@@ -309,6 +309,7 @@ describe("an agent that joins a run", () => {
 			"card",
 			"signed",
 			"status",
+			"ns",
 			"post",
 			"ctl",
 		]);
@@ -647,21 +648,31 @@ describe("a run that an agent joined", () => {
 	}, 60_000);
 
 	it("works the same outside git: a folder of its own, checked and collected with the others", async () => {
+		// Once it has the copies of both, in whichever turn that is, it takes them into its folder and signs off.
+		const todo: Step[] = [{ tool: "bash", args: { command: "cat reader.py DOCS.md" } }, signOff("the files")];
+		let took = false;
+		const check = (r: StubRequest): Step | undefined => {
+			const { "worker-1": one, docs } = r.member === "verifier" ? copiesSent(r) : {};
+			if (!one || !docs) return undefined;
+			if (took) return todo.shift();
+			took = true;
+			return { tool: "bash", args: { command: `cp ${one}/reader.py ${docs}/DOCS.md .` } };
+		};
 		const t = await run(
 			(r) =>
 				does(r, "worker-1", 0, [
 					{ tool: "bash", args: { command: "echo 'x = 1' > reader.py" } },
+					{ tool: "post_message", args: { text: "@verifier reader.py is there", copy: true } },
 					{ tool: "suggest_agent", args: { ...DOCS, brief: "Write DOCS.md, then tell @verifier." } },
 				]) ??
 				does(r, "docs", 1, [
 					{ tool: "bash", args: { command: "echo '# Docs' > DOCS.md" } },
-					{ tool: "post_message", args: { text: "DOCS.md is there. @verifier please check it", kind: "result" } },
+					{
+						tool: "post_message",
+						args: { text: "DOCS.md is there. @verifier please check it", kind: "result", copy: true },
+					},
 				]) ??
-				does(r, "verifier", 1, [
-					{ tool: "bash", args: { command: "cp ../worker-1/reader.py ../docs/DOCS.md ." } },
-					{ tool: "bash", args: { command: "cat reader.py DOCS.md" } },
-					signOff("the files"),
-				]),
+				check(r),
 			{ inGit: false },
 		);
 		await t.c.start();

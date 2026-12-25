@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 24 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 25 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Para continuar
 
@@ -17,7 +17,8 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - A execução servida como arquivos por 9P, o ndb, os cartões e o registro do host ([Fase 1](#fase-1)).
 - Uma chave por agente, cada post assinado, e os contatos com o `whois` ([identidade](#identidade-no-estilo-nostr), [contatos](#assinatura-transparente-e-contatos)).
 - [Revogar e trocar chaves](#revogar-e-trocar-chaves): `/swarm revoke` e `/swarm new-key`.
-- [Revisão e conclusão como tarefas](#revisão-e-conclusão-como-tarefas): um agente confere o trabalho de outro, e uma regra só diz quando a execução pode acabar.
+- [Cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho), até o colega mandar uma cópia ou os dois combinarem um espaço.
+- [Revisão e conclusão como tarefas](#revisão-e-conclusão-como-tarefas): um agente confere o trabalho que outro abriu para ele, e uma regra só diz quando a execução pode acabar.
 - Rascunhos e `inbox` no estilo de Hoare ([monitor](#postar-com-um-monitor-de-hoare)).
 - SOUL.md, memory.md, AGENTS.md e a recusa de um pedido mal especificado ([agentes](#agentes-soulmd-e-memorymd), [hierarquia](#sem-hierarquia-rígida)).
 - A retomada depois de uma queda da API ([quedas](#quedas-da-api-do-modelo)).
@@ -38,9 +39,11 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 2. Guardar as tarefas de uma execução terminada e mostrar de que projeto é a execução de outro Pi ([painel](#painel-de-todas-as-execuções)).
 3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)).
 4. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
+5. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
 
 ### Nunca testado
 
+- Com um modelo de verdade, pedir e mandar uma cópia ou combinar um espaço ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Só rodou com o Pi de verdade e um modelo falso.
 - Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
 - Entre duas máquinas de verdade, e no macOS.
 
@@ -404,10 +407,10 @@ Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o
 - **Três defeitos apareceram, já corrigidos:**
   - O modelo da sessão punha os workers no seu checkout por conta própria. Agora só você escolhe isso, no menu do plano ou num arquivo de plano.
   - Com o checkout dividido, o verificador era mandado conferir o commit de antes da execução.
-  - Os dois workers conferiram o trabalho um do outro, e a resposta formal era recusada, porque o pedido tinha sido feito em palavras. Agora [ninguém precisa pedir](#revisão-e-conclusão-como-tarefas).
+  - Os dois workers conferiram o trabalho um do outro, e a resposta formal era recusada, porque o pedido tinha sido feito em palavras. Agora [basta ter recebido o trabalho](#revisão-e-conclusão-como-tarefas).
 - **Com os consertos, a primeira tarefa rodou de novo em 25 de dezembro:** as 7 conferências do enxame passaram, e ele terminou como `done` em 9 min. As do trabalho pequeno na sessão, que tinham passado na primeira vez, não rodaram de novo: a API passou a recusar todos os pedidos (429).
   - O plano deu uma worktree a cada worker, e não o seu checkout.
-  - Cada worker conferiu o programa do outro e respondeu `good` sem pedido formal. As duas respostas foram aceitas.
+  - Cada worker conferiu o programa do outro e respondeu `good` sem pedido formal. As duas respostas foram aceitas. Isso foi antes da [regra das cópias](#cada-agente-só-vê-o-próprio-trabalho): hoje, cada um teria de receber a cópia primeiro.
   - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
   - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
 
@@ -590,12 +593,44 @@ Escolhas que fiz (dá para mudar):
 2. O computador de outra pessoa não segue sozinho a chave nova do dono dele: quem troca a linha no arquivo é você.
 3. Um membro com a chave revogada não volta na mesma execução, nem com a chave nova.
 
+## Cada agente só vê o próprio trabalho
+
+Feito em 25 de dezembro de 2026. Pedido: "os agentes não podem revisar o trabalho de outro agente ele precisa pedir para agente enviar cópia ou eles combinarem de usar espaço compartilhando mas por padrão não". Referência: [docs/files.md](docs/files.md#what-an-agent-sees-of-anothers-work).
+
+- **Por padrão, nada é compartilhado.** Um agente vê o próprio trabalho, os arquivos do projeto e o que já entrou na branch da equipe. A pasta, a branch e os commits de um colega são recusados, e a recusa diz a quem pedir. O agente da sua sessão segue a mesma regra enquanto a execução roda. Você vê tudo.
+- **Cópia:** o dono do trabalho posta com `copy`, e quem recebe o post passa a ver o commit dele daquele momento. Sem git, a execução guarda uma cópia dos arquivos. O que o dono fizer depois não está nela.
+- **Espaço combinado:** um agente oferece uma pasta com um nome (`share`), e cada um dos chamados só entra depois de concordar, com um post que tem o mesmo `share`. Os dois escrevem nela.
+- **Revisão:** só vale para o trabalho que o dono abriu para o revisor. Antes disso, o parecer é recusado e diz a quem pedir a cópia.
+- **É como o espaço de nomes do Plan 9.** `agents/<id>/ns` diz o que foi aberto para cada agente, como o `/proc/<n>/ns` de lá.
+- **A assinatura cobre isso.** A cópia e o espaço são campos do evento assinado, então ninguém abre o trabalho de outro.
+
+O código está em `src/ns.ts`, `src/copy.ts` e `src/controller/sharing.ts`.
+
+Conferido:
+
+- `test/sharing.test.ts`, com 15 testes: o que cada agente vê, quais arquivos e commits estão fechados, a cópia e o espaço. Os testes das revisões, do fim da execução, das proteções e dos arquivos servidos têm casos da regra.
+- Com o Pi de verdade e um modelo falso: um agente é recusado, pede a cópia, recebe e só então vê, com e sem git; dois agentes combinam um espaço; e, sem git, o verificador confere o que os outros lhe mandaram.
+- 52 defeitos postos de propósito, um de cada vez. Os testes notaram 50 na primeira vez. Faltavam dois casos, que entraram nos testes, e os outros dois também são notados.
+
+Consertado no caminho: o aviso de que a execução terminou antes, por um bloqueio, citava os agentes com `@` e os acordava na hora em que ela acabava.
+
+Limites:
+
+- **É uma proteção contra enganos, não um isolamento.** Ela lê as palavras do comando. Não vê o que um script abre, nem que uma busca no projeto inteiro (`grep -r` na raiz) passa pela pasta da execução.
+- **Uma cópia não sai da execução.** Um agente de outra execução ou de outro computador não recebe, e o autor é avisado para pôr no texto o que ele precisa.
+
+Escolhas que fiz (dá para mudar):
+
+1. O verificador do plano confere sem pedir o que entra na branch da equipe, porque essa é a parte dele no plano. Sem git nada entra numa branch, então cada agente manda a cópia ao verificador.
+2. Um pedido de revisão vale como permissão: quem pede a revisão do próprio trabalho abre o trabalho para o revisor. Um pedido seu também vale.
+3. O trabalho de um agente que saiu fica aberto, porque ninguém pode mais pedir a ele.
+
 ## Revisão e conclusão como tarefas
 
 Feita em 24 de dezembro de 2026. É a peça 6 do plano das fases. Referência: [docs/files.md](docs/files.md#reviews) e [docs/swarm-md.md](docs/swarm-md.md#when-a-run-may-end).
 
 - **Uma revisão é uma tarefa.** Qualquer agente pede a outro que confira um trabalho, com um cabeçalho a mais no post. No pedido, `Review:` diz o que conferir: `all` (o trabalho da equipe), o número de uma tarefa ou um commit. Na resposta, diz o que foi achado: `good` ou `fault`.
-- **Ninguém precisa pedir.** Desde 25 de dezembro de 2026, um agente também pode conferir por conta própria um trabalho que não fez. Ele responde com `good` ou `fault` e diz em `Ref:` de qual tarefa é. As regras são as mesmas, e quem tem a tarefa é avisado. Sem dizer de qual trabalho é, o post é recusado com a lista das tarefas: o swarmfs não adivinha, porque o modelo pode estar falando do próprio trabalho.
+- **Só se revisa o que o dono abriu,** com uma cópia ou um espaço combinado ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Quem recebeu a cópia pode dar o parecer mesmo sem um pedido de revisão: responde com `good` ou `fault` e diz em `Ref:` de qual tarefa é. Quem tem a tarefa é avisado. Sem dizer de qual trabalho é, o post é recusado com a lista das tarefas: o swarmfs não adivinha, porque o modelo pode estar falando do próprio trabalho.
 - **Ninguém aprova o próprio trabalho.** O pedido só vai para quem não fez nada do que será conferido, e a recusa diz quem pode. Quem fez um commit nos mesmos arquivos também é autor. A revisão de um commit não vale para o que o revisor fez antes dele.
 - **Um `good` só vale para o que o revisor rodou.** Quem diz isso é o processo dele, não o modelo: o commit em que a pasta estava quando o último comando terminou ou, sem git, os arquivos como estavam.
 - **Uma falha segura o fim da execução** até uma nova revisão achar o mesmo trabalho bom.
@@ -604,8 +639,8 @@ Feita em 24 de dezembro de 2026. É a peça 6 do plano das fases. Referência: [
 
 Conferido:
 
-- `test/review.test.ts`, com 10 testes, `test/ending.test.ts`, com 23, e `test/ran.test.ts`, com 4.
-- Quatro testes com o Pi de verdade e um modelo falso: o verificador sai, outro agente acha uma falha, o autor conserta e a nova revisão libera o fim, com e sem coordenador; um aval só em palavras não basta sem coordenador; e a revisão que ninguém pediu serve de aval quando o verificador sai.
+- `test/review.test.ts`, com 10 testes, `test/ending.test.ts`, com 27, e `test/ran.test.ts`, com 4.
+- Quatro testes com o Pi de verdade e um modelo falso: o verificador sai, outro agente acha uma falha, o autor conserta e a nova revisão libera o fim, com e sem coordenador; um aval só em palavras não basta sem coordenador; e a revisão de quem recebeu uma cópia serve de aval quando o verificador sai.
 - 48 defeitos postos de propósito nas regras, um de cada vez: os testes notaram todos.
 
 Consertado no caminho: um segundo parecer sem o número da revisão ia para a que foi pedida por último, e não para a que o agente respondeu por último.

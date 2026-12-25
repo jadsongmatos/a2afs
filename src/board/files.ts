@@ -18,6 +18,7 @@
 //	agents/<id>/signed the same card, signed by the agent (../introduction.ts); empty until it has signed one.
 //	                   Only the agent's own process writes it, whole, in one write
 //	agents/<id>/status what it is doing now, one ndb line
+//	agents/<id>/ns     what its teammates have opened to it of their work (../ns.ts)
 //	agents/<id>/post   the same, for a post to that agent: the path is the address
 //	agents/<id>/ctl    the agent's own requests: "read [after|- [limit]]", "park [reason]" and
 //	                   "task [seq]"
@@ -124,6 +125,8 @@ export interface SwarmFilesSource {
 	suggest?: Node;
 	/** A member's status line, when it is not in its view here: another computer has it (remote/import.ts). */
 	status?(id: MemberId): Promise<string>;
+	/** What an agent of the run sees of its teammates' work (../controller/sharing.ts), as ndb. */
+	ns?(id: MemberId): string | undefined;
 	/** What the user's files say of a key (../keys/changes.ts aboutKey), for contacts/<name>. */
 	aboutKey?(pubkey: string): Pair[];
 	/** The agents outside the run (outside.ts), which its tree has after its own. */
@@ -230,6 +233,8 @@ function postRequest(text: string, agent?: MemberId): Extract<BoardRequest, { op
 	if (d.whole) draft.whole = true;
 	if (d.due !== undefined) draft.due = d.due;
 	if (d.review) draft.review = d.review;
+	if (d.copy) draft.copy = d.copy;
+	if (d.share) draft.share = d.share;
 	if (d.signed) draft.signed = d.signed;
 	return { op: "post", draft, ...(d.tested ? { tested: d.tested } : {}), ...(d.ran ? { ran: d.ran } : {}) };
 }
@@ -681,6 +686,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 							const now = src.views().find((x) => x.id === id);
 							return now ? statusLine(now) : "";
 						}),
+				...(src.ns ? [textFile(`/agents/${id}/ns`, () => src.ns!(id) ?? "")] : []),
 				office.postNode(`/agents/${id}/post`, id),
 				ctl,
 			];

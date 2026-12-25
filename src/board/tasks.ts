@@ -132,10 +132,10 @@ export interface ReviewTasks {
 	 */
 	reviewFor(id: string, result: { ref?: number; found: boolean }): AskedReview | undefined;
 	/**
-	 * What a result on the board says that its author has checked (review.ts): what it was asked to or,
-	 * when nobody had asked, the work that its Ref leads to. Undefined for a verifier's sign-off.
+	 * What a result on the board says that its author has checked (review.ts): what it was asked to, and
+	 * by whom, or, when nobody had asked, the work that its Ref leads to. Undefined for a verifier's sign-off.
 	 */
-	checked(e: BoardEntry): { review: string; unasked?: Work } | undefined;
+	checked(e: BoardEntry): { review: string; by?: string; unasked?: Work } | undefined;
 	/**
 	 * The work that `id` may mean when it says that it has checked some: what the post `ref` is about or,
 	 * without one, all that others have.
@@ -930,11 +930,11 @@ export function taskFiles(
 	const asWork = (t: TaskRecord): Work => ({ n: t.n, ids: t.parts.map((p) => p.id) });
 	const works = (id: string, ref?: number): Work[] =>
 		(ref ? workIn(id, ref) : tasks.filter((t) => isWork(t) && !partOf(t, id))).map(asWork);
-	function checkedIn(e: BoardEntry): { review: string; unasked?: Work } | undefined {
+	function checkedIn(e: BoardEntry): { review: string; by?: string; unasked?: Work } | undefined {
 		const work = unasked.get(e);
 		if (work) return { review: String(work.n), unasked: asWork(work) };
-		const review = answers.get(e)?.find((t) => t.brief.review)?.brief.review;
-		return review ? { review } : undefined;
+		const brief = answers.get(e)?.find((t) => t.brief.review)?.brief;
+		return brief && { review: brief.review!, by: brief.from };
 	}
 	const owes = (id: string): boolean =>
 		tasks.some((t) => {

@@ -12,8 +12,9 @@
 // that author's own process puts there. Without git there is none: the task's file `checked` lists the
 // files as they were.
 //
-// Nobody has to ask: a result that says what was found, with a Ref to work of others, is a check of that
-// work. Who may ask, who may answer, and which checks count, is the run's to say (../controller/reviews.ts).
+// A result that says what was found, with a Ref to work of others, is a check of that work even when no
+// brief asked for it, if its author was shown that work: by default nobody sees a teammate's (../ns.ts).
+// Who may ask, who may answer, and which checks count, is the run's to say (../controller/reviews.ts).
 import type { PostKind } from "../types.ts";
 
 /** What a review found, and at which commit. */

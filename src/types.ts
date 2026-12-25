@@ -134,6 +134,10 @@ export interface BoardEntry {
 	due?: number;
 	/** Of a brief that asks for a review: what to check. Of a result that answers one: what was found (board/review.ts). */
 	review?: string;
+	/** The copy of its author's work that it sends to those it is to: "commit <sha>" or, without git, "files <hash>" (ns.ts). */
+	copy?: string;
+	/** The space that it founds with those it is to, or agrees to use (ns.ts). */
+	share?: string;
 	/** Members the post wakes, when the board's wake rules reach beyond `to` (threads, channel). */
 	wake?: MemberId[];
 	/**

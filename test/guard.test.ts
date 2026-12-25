@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bashRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
 import { othersFiles, usersFiles } from "../src/home.ts";
+import { closedWork, copyPath, emptyNs, nsFile, nsText } from "../src/ns.ts";
 import { loadPrompts } from "../src/prompts.ts";
 
 const root = mkdtempSync(join(tmpdir(), "swarm-guard-"));
@@ -132,7 +133,7 @@ describe("bashRefusal: what members still do", () => {
 			`printf 'a\\n' > ${scratch}/t.txt && mkdir -p sub/dir && touch sub/dir/a`,
 			"cd sub && cd .. && rm -f sub/dir/a",
 			`cd ${scratch} && echo hi > x`,
-			`cat ${join(runDir, "worktrees", "worker-1", "wordcount.py")} && ls -la ${root}`,
+			`cat ${join(root, "wordcount.py")} && ls -la ${root}`,
 			"git show HEAD~1:wordcount.py | head",
 			"git branch -a && git branch --show-current && git branch --contains HEAD",
 			`git branch ${`swarm/${run}/worker-2-fix`} && git branch -D ${`swarm/${run}/worker-2-fix`}`,
@@ -354,21 +355,119 @@ describe("bashRefusal: repositories nested in the workspace", () => {
 	});
 });
 
+describe("bashRefusal: a teammate's work that is not open to the agent", () => {
+	const closed = "is @worker-1's work, which no one else sees until @worker-1 opens it to them";
+	const theirs = join(runDir, "worktrees", "worker-1");
+	const file = nsFile(runDir, "worker-2");
+	const asked: string[][] = [];
+	const ctx: GuardContext = {
+		...worker,
+		others: closedWork(file, team),
+		// What it is asked of each git command: its subcommand and what follows.
+		commits: (words) => {
+			asked.push([...words]);
+			return words.includes("closed") ? "closed is @worker-1's work alone" : undefined;
+		},
+	};
+
+	it("is refused to every command that names it", () => {
+		for (const command of [
+			`cat ${theirs}/wordcount.py`,
+			"cat ../worker-1/wordcount.py",
+			"cp -r ../worker-1/. .",
+			"diff wordcount.py ../worker-1/wordcount.py",
+			"grep -rn def ../worker-1",
+			`bash -c "cat ../worker-1/wordcount.py"`,
+			"cd src && cat ../../worker-1/wordcount.py",
+			"python3 ../worker-1/wordcount.py < in.txt",
+		])
+			expect(refused(command, ctx), command).toContain(closed);
+		expect(refused("ls ..", ctx)).toContain("has the work of every agent of the run in it");
+		// Its own files and the project's are not, whatever its own path has in it.
+		for (const command of [`cat ${ws}/a.py`, "ls -la . src", `cat ${root}/README.md`, `ls ${root}`])
+			expect(refused(command, ctx), command).toBeUndefined();
+	});
+
+	it("is refused to the git commands that show it, wherever they stand in a command", () => {
+		for (const command of [
+			"git show closed",
+			"git --no-pager log -p closed",
+			"git -C . show closed",
+			"cd src && git diff closed",
+			"git status && (git show closed | head)",
+			`echo "$(git show closed)"`,
+			`bash -c "git show closed"`,
+			"GIT_PAGER=cat git show closed",
+		]) {
+			expect(refused(command, ctx), command).toBe("Refused: closed is @worker-1's work alone");
+			// The session's agent has the same rule, and few others.
+			expect(
+				othersRefusal(command, ws, () => undefined, worker.env, ctx.commits),
+				command,
+			).toBe("Refused: closed is @worker-1's work alone");
+		}
+		asked.length = 0;
+		expect(refused("git -c color.ui=never log --oneline -3", ctx)).toBeUndefined();
+		expect(asked).toContainEqual(["log", "--oneline", "-3"]);
+		// Without a run there is nothing of a teammate's.
+		expect(othersRefusal("git show closed", ws, () => undefined, worker.env)).toBeUndefined();
+	});
+
+	it("is written in only in a space that they share", () => {
+		const space = join(runDir, "shared", "parser");
+		mkdirSync(space, { recursive: true });
+		expect(refused(`echo x > ${space}/a.py`, ctx)).toContain("is a space that other agents share");
+		mkdirSync(join(runDir, "ns"), { recursive: true });
+		writeFileSync(file, nsText({ ...emptyNs("worker-2"), spaces: [{ name: "parser", with: ["worker-1"], post: 4 }] }));
+		const sharing: GuardContext = { ...ctx, spaces: [space] };
+		for (const command of [
+			`echo x > ${space}/a.py`,
+			`mkdir -p ${space}/src && cp a.py ${space}/src/`,
+			`cd ${space} && ls`,
+		])
+			expect(refused(command, sharing), command).toBeUndefined();
+		expect(refused(`echo x > ${root}/a.py`, sharing)).toContain(` or a space you share (${space})`);
+		expect(refused(`cp a.py ${theirs}/`, sharing)).toContain(closed);
+	});
+});
+
 describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", () => {
-	it("copies the workers' files into its own folder at their paths and runs them there; it cannot cd into theirs", () => {
+	it("copies the files that the workers sent it into its own folder at their paths, and runs them there", () => {
 		const project = mkdtempSync(join(tmpdir(), "swarm-nogit-"));
-		const folders = join(project, ".pi", "swarms", run, "folders");
-		const w1 = join(folders, "worker-1");
-		const w2 = join(folders, "worker-2");
+		const itsRun = join(project, ".pi", "swarms", run);
+		const folders = join(itsRun, "folders");
+		const [h1, h2] = ["1".repeat(64), "2".repeat(64)];
+		const w1 = join(itsRun, copyPath("worker-1", h1));
+		const w2 = join(itsRun, copyPath("worker-2", h2));
 		// A nested layout: code in src/, tests in test/, config at the top.
-		for (const d of [join(folders, "verifier"), join(w1, "src", "wordcount"), join(w2, "test")])
+		for (const d of [
+			join(folders, "verifier"),
+			join(folders, "worker-1"),
+			join(w1, "src", "wordcount"),
+			join(w2, "test"),
+		])
 			mkdirSync(d, { recursive: true });
+		mkdirSync(join(itsRun, "ns"));
+		writeFileSync(
+			nsFile(itsRun, "verifier"),
+			nsText({
+				...emptyNs("verifier"),
+				copies: [
+					{ by: "worker-1", what: `files ${h1}`, post: 4 },
+					{ by: "worker-2", what: `files ${h2}`, post: 5 },
+				],
+			}),
+		);
 		const own = join(folders, "verifier");
-		const folder: GuardContext = { cwd: own, scratch, env: worker.env };
+		const folder: GuardContext = {
+			cwd: own,
+			scratch,
+			env: worker.env,
+			others: closedWork(nsFile(itsRun, "verifier")),
+		};
 		const role = loadPrompts(project, {}).sections["team (no git)"]!;
-		expect(role).toContain("it cannot cd into theirs");
 		expect(role).toContain(
-			"copies every worker's whole folder into its own, unchanged, so each file keeps its path (`cp -r <their folder>/. .` once for each worker)",
+			"takes the latest copy that each worker sent it into that folder, unchanged, so each file keeps its path (`cp -r <the copy>/. .` once for each worker)",
 		);
 		// The prompt's flow, with real folders: every step is allowed.
 		for (const cmd of [
@@ -384,9 +483,13 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		]) {
 			expect(refused(cmd, folder), cmd).toBeUndefined();
 		}
-		// What the prompt used to say ("in their folder") is refused, and so is copying into theirs.
+		// It neither works in a copy nor changes one.
 		expect(refused(`cd ${w1} && python3 -m unittest -v`, folder)).toMatch(/leaves your workspace/);
 		expect(refused(`cp test/test_wordcount.py ${join(w1, "test")}/`, folder)).toMatch(/is outside/);
+		// The folder that a worker works in is that worker's: the refusal says where the copy is.
+		expect(refused("cp -r ../worker-1/. .", folder)).toBe(
+			`Refused: ${join(folders, "worker-1")} is where @worker-1 works. You see the copy that it sent you in #4: its files are in ${w1}. For its work as it is now, ask @worker-1 for another.`,
+		);
 	});
 
 	it("the prompt's copy recipe keeps a nested folder at its path", () => {
@@ -399,10 +502,10 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		writeFileSync(join(theirs, "src", "wordcount", "__init__.py"), "x\n");
 		writeFileSync(join(theirs, "test", "test_wordcount.py"), "t\n");
 		const role = loadPrompts(project, {}).sections["team (no git)"]!;
-		// The recipe in the prompt, with <their folder> filled in, run twice.
-		const recipes = [...role.matchAll(/`(cp -r <their folder>[^`]*)`/g)].map((m) => m[1]!);
-		expect(recipes).toEqual(["cp -r <their folder>/. ."]);
-		const cmd = recipes[0]!.replace("<their folder>", theirs);
+		// The recipe in the prompt, with <the copy> filled in, run twice.
+		const recipes = [...role.matchAll(/`(cp -r <the copy>[^`]*)`/g)].map((m) => m[1]!);
+		expect(recipes).toEqual(["cp -r <the copy>/. ."]);
+		const cmd = recipes[0]!.replace("<the copy>", theirs);
 		for (const c of [cmd, cmd]) execFileSync("bash", ["-c", c], { cwd: own });
 		expect(readFileSync(join(own, "src", "wordcount", "__init__.py"), "utf8")).toBe("x\n");
 		expect(readFileSync(join(own, "test", "test_wordcount.py"), "utf8")).toBe("t\n");

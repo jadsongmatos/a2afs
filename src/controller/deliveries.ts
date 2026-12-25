@@ -36,6 +36,8 @@ export interface DeliverySource {
 	/** Undefined without git. */
 	team(): Team | undefined;
 	places(): Workplace[];
+	/** Without git: why `reader` does not get to read a member's files (sharing.ts); undefined when it does. */
+	closed?(owner: MemberId, reader: string): string | undefined;
 }
 
 const EMPTY = Buffer.alloc(0);
@@ -392,7 +394,7 @@ export const keepsLog = (worktree: string): Promise<boolean> =>
 // ── Folders ──────────────────────────────────────────────────────────────────
 
 /** A member's folder as it is now, as one artifact; none when it holds no file. */
-async function folderNow(id: MemberId, folder: string): Promise<Delivery> {
+async function folderNow(id: MemberId, folder: string, closed: DeliverySource["closed"]): Promise<Delivery> {
 	const files: DeliveredFile[] = [];
 	const left: Left[] = [];
 	const unread = (path: string, err: unknown) => {
@@ -424,7 +426,17 @@ async function folderNow(id: MemberId, folder: string): Promise<Delivery> {
 	if (!files.length) return { artifacts: [], left };
 	const at = Math.max(...files.map((f) => f.at!));
 	return {
-		artifacts: [{ id: `folder-${id}`, name: `@${id}'s folder as it is now`, by: id, at, files, left }],
+		artifacts: [
+			{
+				id: `folder-${id}`,
+				name: `@${id}'s folder as it is now`,
+				by: id,
+				at,
+				files,
+				left,
+				...(closed ? { closed: (reader: string) => closed(id, reader) } : {}),
+			},
+		],
 		left: [],
 	};
 }
@@ -472,7 +484,7 @@ export function deliveries(src: DeliverySource): (shares: Share[]) => Promise<De
 		const all = await Promise.all(
 			shares.map(({ id }) => {
 				const folder = places.find((p) => p.id === id)?.folder;
-				return folder ? folderNow(id, folder) : { artifacts: [], left: [] };
+				return folder ? folderNow(id, folder, src.closed) : { artifacts: [], left: [] };
 			}),
 		);
 		return { artifacts: all.flatMap((d) => d.artifacts), left: all.flatMap((d) => d.left) };

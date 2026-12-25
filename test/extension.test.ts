@@ -100,6 +100,8 @@ function fakeFactory(
 		suggestions?: Suggestions;
 		/** What the coordinator posted, as the board got it. */
 		drafts?: Parameters<LiveSwarm["post"]>[0][];
+		/** The work that the coordinator's teammates have not opened to it. */
+		closed?: ReturnType<NonNullable<LiveSwarm["closed"]>>;
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -175,7 +177,8 @@ function fakeFactory(
 				log.push(`post ${d.text}${"card" in d ? ` with ${d.card}` : ""}`);
 				return e;
 			},
-			withCard: async (d) => ({ ...d, card: `the card of ${d.introduces}` }),
+			closed: () => seen.closed ?? { work: () => undefined, commits: () => undefined },
+			withCard: async (d) => (d.introduces ? { ...d, card: `the card of ${d.introduces}` } : d),
 			// Like the board: posts after `after` (all of them by default), at most `limit`.
 			read: (after = 0, limit?: number) => {
 				const entries = posts.filter((e) => e.seq > after).slice(0, limit);
@@ -988,6 +991,37 @@ describe("loads in real Pi", () => {
 		child.kill("SIGTERM");
 		expect(names).toContain("swarm");
 	}, 40_000);
+});
+
+describe("the work of the session's teammates", () => {
+	it("is closed to its agent as to any other, while the swarm runs", async () => {
+		const f = fakePi();
+		const read = (toolName: string, input: Record<string, unknown>) =>
+			(f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as { reason?: string } | undefined)?.reason;
+		const theirs = "/run/worktrees/worker-1/a.py";
+		expect(read("read", { path: theirs })).toBeUndefined();
+		await f.swarmPlan();
+		f.seen.closed = {
+			work: (abs) => (abs.startsWith("/run/worktrees/worker-1") ? `${abs} is @worker-1's work` : undefined),
+			commits: (words) => (words.includes("swarm/run/worker-1") ? "that is @worker-1's work alone" : undefined),
+		};
+		f.handlers.get("agent_start")?.({}, f.ctx);
+		expect(read("read", { path: theirs })).toBe(`Refused: ${theirs} is @worker-1's work`);
+		expect(read("grep", { pattern: "x", path: "/run/worktrees/worker-1" })).toContain("is @worker-1's work");
+		expect(read("bash", { command: `cat ${theirs}` })).toBe(`Refused: ${theirs} is @worker-1's work`);
+		expect(read("bash", { command: "git show swarm/run/worker-1" })).toBe("Refused: that is @worker-1's work alone");
+		for (const command of ["git log --oneline -3", "cat README.md"]) expect(read("bash", { command })).toBeUndefined();
+		// Once the run is over, nobody can be asked for a copy any more.
+		await f.tool("swarm_finish", { summary: "merged" });
+		expect(read("read", { path: theirs })).toBeUndefined();
+	});
+
+	it("is said where to find once it was sent, and shared by the agent's own post", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		await f.tool("post_message", { text: "@worker-1 let us work there", share: "docs" });
+		expect(f.seen.drafts?.at(-1)).toEqual({ text: "@worker-1 let us work there", share: "docs" });
+	});
 });
 
 describe("a coordinator waiting for members", () => {

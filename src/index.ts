@@ -176,6 +176,10 @@ export interface LiveSwarm extends SwarmSource {
 	unmount?(): Promise<void>;
 	/** New agents for this run, suggested by its agents or asked for by the user. */
 	readonly suggestions?: Suggestions;
+	/** The file that says what this session's agent sees of its teammates' work (ns.ts). */
+	readonly ns?: string;
+	/** Why a path, or what a git command shows, is work that a teammate has not opened to this session's agent. */
+	closed?(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined };
 	/** Looks now at which keys the user has revoked (controller/revoked.ts). */
 	readonly revoked?: { look(): void };
 	/** Whether the user posts in this run without the coordinator; takeUserPosts lets them from now on. */
@@ -199,8 +203,13 @@ export interface LiveSwarm extends SwarmSource {
 		introduces?: string;
 		whole?: boolean;
 		due?: number;
+		review?: string;
+		share?: string;
 	}): BoardEntry;
-	/** A post with the signed card of the agent that it introduces, if it does, which that agent's own run gives. */
+	/**
+	 * A post as it can be made: with the signed card of the agent that it introduces, if it does, which that
+	 * agent's own run gives. Throws when it asks for a review that would not count, or shares what it may not.
+	 */
 	withCard?<T extends BoardDraft>(draft: T): Promise<T>;
 	/**
 	 * After a post by this session's agent, or an attempt the board refused (`failed`): a note for it
@@ -566,18 +575,21 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (turnEnd) return { block: true, reason: `${TURN_OVER} ${turnEnd}`, terminate: true };
 			const command = event.toolName === "bash" ? (event.input as { command?: unknown }).command : undefined;
 			// This session's agent reads no other agent's own files (home.ts), with a swarm or without one.
-			// And which other computers are accepted is the user's to say, and no agent's.
+			// And which other computers are accepted is the user's to say, and no agent's. In a swarm, it sees
+			// no more of its teammates' work than they have opened to it (ns.ts).
 			const swarm = running();
+			const closed = swarm?.closed?.();
 			const ownFolder = self.folder();
-			const others = othersFiles(self.names(), {
+			const secret = othersFiles(self.names(), {
 				...(ownFolder ? { defaultHome: ownFolder } : {}),
 				...(swarm ? { sessions: { root: join(ctx.cwd, swarm.snapshot().plan.boardPath, "sessions") } } : {}),
 				...(swarm?.userSocket ? { userSocket: swarm.userSocket } : {}),
 			});
+			const others = (abs: string) => secret(abs) ?? closed?.work(abs);
 			const path = (event.input as { path?: unknown }).path;
 			const why =
 				typeof command === "string"
-					? othersRefusal(command, ctx.cwd, others)
+					? othersRefusal(command, ctx.cwd, others, process.env, closed?.commits)
 					: PATH_TOOLS.has(event.toolName) && typeof path === "string"
 						? others(toolPath(path, ctx.cwd))
 						: undefined;
@@ -923,7 +935,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const posts = entries.length
 				? [
 						`Board posts for you (@${live ? sessionOf(live.snapshot().plan) : "coordinator"})${resumed ? ", that turn's again and any since" : ""}${clock}:`,
-						entries.map(formatEntry).join("\n\n"),
+						entries.map((e) => formatEntry(e, live?.ns)).join("\n\n"),
 						...(wake ? [wake] : []),
 					]
 				: [];
@@ -1286,7 +1298,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						...(introduces ? { introduces } : {}),
 						...asked(params),
 					};
-					const entry = swarm.post(introduces && swarm.withCard ? await swarm.withCard(draft) : draft);
+					const entry = swarm.post(swarm.withCard ? await swarm.withCard(draft) : draft);
 					const note = swarm.noteOn?.(entry.seq);
 					said = note ? `${postedText(entry)}\n\n${note}` : postedText(entry);
 				} catch (err) {
@@ -1400,11 +1412,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				const last = page.entries.at(-1)?.seq ?? 0;
 				const polled = pagesThisTurn.has(at) && pagesThisTurn.get(at)! >= last;
 				pagesThisTurn.set(at, last);
-				if (page.entries.length && !polled) return { content: text(formatPage(page)), details: {} };
+				const shown = formatPage(page, live?.ns);
+				if (page.entries.length && !polled) return { content: text(shown), details: {} };
 				const w = waited(
 					page.entries.length
-						? `${formatPage(page)}\n\nYou read this same page earlier in this turn, and nothing has been posted since.`
-						: formatPage(page),
+						? `${shown}\n\nYou read this same page earlier in this turn, and nothing has been posted since.`
+						: shown,
 				);
 				return { content: text(w.note), details: {}, ...(w.endTurn ? { terminate: true } : {}) };
 			},

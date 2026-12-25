@@ -289,12 +289,14 @@ export const howToPlan = (opts: PlanningOptions = {}): string[] => [
 	...(opts.git === false
 		? [
 				"This folder is not a git repository: each member will work in a subfolder of its own, with no",
-				"branches or commits, and may read this folder. Give each worker distinct outputs, named by their",
+				"branches or commits, and may read this folder. No member sees another's files until that one sends",
+				"it a copy, so say in the briefs who needs whose. Give each worker distinct outputs, named by their",
 				"path in its own subfolder. At the end, the subfolders are copied into swarm-output/ here.",
 			]
 		: [
 				"Name files by their path relative to the repository root (src/app.py), never by absolute path:",
-				"each member works in its own checkout, so an absolute path would point outside it.",
+				"each member works in its own checkout, so an absolute path would point outside it. What a member has",
+				"landed on the team's branch is there for all, and the rest only for those it sends a copy.",
 			]),
 ];
 

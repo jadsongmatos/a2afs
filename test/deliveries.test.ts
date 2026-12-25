@@ -377,6 +377,16 @@ describe("a member's folder, without git", () => {
 		open.close();
 	});
 
+	it("is closed to those that its owner has not opened it to, while a commit that has landed is not", async () => {
+		const folder = join(tmp(), "worker-1");
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, "a.py"), "a\n");
+		const closed = (owner: string, reader: string) => (reader === owner ? undefined : `${owner} has it, not ${reader}`);
+		const places = () => [{ id: "worker-1", folder }];
+		const [a] = (await deliveries({ team: () => undefined, places, closed })([whole("worker-1")])).artifacts;
+		expect(["worker-1", "worker-2"].map((id) => a!.closed!(id))).toEqual([undefined, "worker-1 has it, not worker-2"]);
+	});
+
 	it("does not follow a link put in place of a file or of a folder, and does not say where it is", async () => {
 		const parent = tmp();
 		const folder = join(parent, "worker-1");

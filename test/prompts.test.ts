@@ -59,6 +59,11 @@ describe("SWARM.md", () => {
 		expect(text).toContain(
 			"A worker lands small commits on `swarm/run/main` often, and @mentions @verifier with the commit SHA when a piece is ready for checking.",
 		);
+		// By default nobody sees a teammate's work, and it says how to be shown it.
+		expect(text).toContain(
+			"What a teammate has not landed is closed to you until they open it, and yours is closed to them.",
+		);
+		expect(text).toContain("Only a verifier checks what lands without asking.");
 		const v = memberPrompt(plan, plan.members.find((m) => m.id === "verifier")!, "/tmp/s", p, "b");
 		expect(v).toContain("without file-editing tools");
 		expect(v).toContain("Its checkout is detached at the latest commit of `b`");
@@ -67,7 +72,10 @@ describe("SWARM.md", () => {
 		);
 		const nv = memberPrompt(plan, plan.members.find((m) => m.id === "verifier")!, "/tmp/s", p, "b", true);
 		// Without git it tests copies of every worker's whole folder, so its sign-off can cover them.
-		expect(nv).toContain("copies every worker's whole folder into its own, unchanged, so each file keeps its path");
+		expect(nv).toContain(
+			"takes the latest copy that each worker sent it into that folder, unchanged, so each file keeps its path",
+		);
+		expect(nv).toContain("A teammate's files are closed to you until they open them, and yours are closed to them.");
 		expect(nv).toContain("If two workers have different files at the same path, it does not sign off");
 		expect(nv).not.toContain("detached");
 	});
@@ -105,7 +113,7 @@ describe("SWARM.md", () => {
 		expect(v).toMatch(/Check each requirement in the goal on the real program.*run the tool on it/);
 		expect(v).toMatch(/If anything fails, do not sign off/);
 		expect(defaultSoul("worker")).toContain(
-			"Start on your piece now; do not wait for teammates. If you need a teammate's part, stub it and say so on the board.",
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board.",
 		);
 		expect(defaultSoul("worker")).toContain("Land your first working piece as soon as you have one, then improve it.");
 		expect(defaultSoul("coordinator")).toContain("write no code yourself");
@@ -515,7 +523,7 @@ describe("SWARM.md: starting and finishing reliably", () => {
 		for (const p of [git, noGit])
 			expect(p.sections.wake).toContain("claim your piece in one line, then start on it in this same turn.");
 		expect(defaultSoul("worker")).toContain(
-			"Start on your piece now; do not wait for teammates. If you need a teammate's part, stub it and say so on the board.",
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board.",
 		);
 		expect(git.sections.team).toContain("A worker lands small commits on `{{branch}}` often");
 		expect(noGit.sections.team).toContain("A worker saves small working steps in its own folder often");
@@ -549,6 +557,17 @@ describe("SWARM.md: starting and finishing reliably", () => {
 			// By the names that the tools have (src/asking.ts, src/member.ts).
 			expect(rule).toMatch(/post_message with kind brief and ref .*`whole`.*whois with a skill/);
 			expect(rule.length).toBeLessThan(330);
+		}
+	});
+
+	it("tells every member how to be shown a teammate's work, by the names that the tool has", () => {
+		for (const p of both()) {
+			const team = p.sections.team!;
+			for (const field of ["`copy` true", "`share`"]) expect(team).toContain(field);
+			expect(team).toMatch(/To see(, use)? or review a teammate's (work|files), ask them on the board for a copy\./);
+			const guide = p.tools.post_message!.guidelines!.join("\n");
+			expect(guide).toContain("Set `copy` to true");
+			expect(guide).toContain("Set `share` to a name");
 		}
 	});
 

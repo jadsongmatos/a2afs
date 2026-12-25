@@ -28,6 +28,7 @@ import {
 	SwarmController,
 } from "../src/controller/controller.ts";
 import type { Acceptance, ComputerAsk } from "../src/controller/introductions.ts";
+import { copyNow } from "../src/copy.ts";
 import { copyTemplate } from "../src/default-agent.ts";
 import { defaultHome, mailboxOf, makeHome } from "../src/home.ts";
 import {
@@ -49,6 +50,7 @@ import { parseNdb } from "../src/ndb.ts";
 import { Client } from "../src/ninep/client.ts";
 import { DMDIR, OREAD } from "../src/ninep/fcall.ts";
 import { dir, type Node, textFile } from "../src/ninep/tree.ts";
+import { copyPath } from "../src/ns.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { Registry } from "../src/registry.ts";
@@ -67,7 +69,7 @@ import {
 import { toggleWorkspaces } from "../src/ui/plan.ts";
 import { FUSE } from "./helpers/fuse.ts";
 import { until as eventually, newHost, startRun } from "./helpers/run.ts";
-import { type Call, type Script, StubModel } from "./helpers/stub-model.ts";
+import { type Call, copiesSent, type Script, StubModel } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 const MEMBER_EXT = resolve("src/member.ts");
@@ -158,6 +160,7 @@ function memberPost(c: SwarmController, id: string, draft: BoardDraft): BoardEnt
 			text,
 			to: draft.to ?? [],
 			...(draft.ref ? { ref: draft.ref } : {}),
+			...(draft.copy ? { copy: draft.copy } : {}),
 			created_at: Math.floor(Date.now() / 1000),
 		},
 		(x) => keys.pubkeyOf(x),
@@ -165,6 +168,15 @@ function memberPost(c: SwarmController, id: string, draft: BoardDraft): BoardEnt
 	);
 	const e = signer.sign(template);
 	return c.board.postSync(id, { ...draft, text, signed: { pubkey: e.pubkey, created_at: e.created_at, sig: e.sig } });
+}
+
+/** A member of a run without git sends others a copy of its files, as its post_message does; gives where that is. */
+async function sendCopy(c: SwarmController, id: string, ...to: string[]): Promise<string> {
+	const { copy } = await copyNow("files", join(c.runDir, "folders", id));
+	const draft = { text: "Here are my files", to, copy };
+	await c.withCard(draft, id);
+	memberPost(c, id, draft);
+	return join(c.runDir, copyPath(id, copy.slice("files ".length)));
 }
 
 /** The verifier's checkout moves to `commit` (as a wake does), then it reports `text` from there. */
@@ -1581,6 +1593,95 @@ describe("SwarmController with real Pi children", () => {
 			}
 		}, 120_000);
 
+		it("a member sees a teammate's work once it is sent a copy, or in a space they agreed on, and not before", async () => {
+			const cwd = repo();
+			const c = controller(cwd, {}, [], undefined, undefined, { plan: withWorker2() });
+			const its = `swarm/${c.runId}/worker-1`;
+			const [tree, space] = [join(c.runDir, "worktrees", "worker-1"), join(c.runDir, "shared", "docs")];
+			const sha = (ref: string) => execFileSync("git", ["rev-parse", ref], { cwd, encoding: "utf8" }).trim();
+			const run = (command: string) => ({ call: { tool: "bash", args: { command } } });
+			const write = (name: string) => ({ call: { tool: "write", args: { path: join(space, name), content: "A\n" } } });
+			/** A step for once its member has read something. */
+			const read = (text: string) => (told: string) => told.includes(text);
+			const next: Record<string, { when?: (told: string) => boolean; call: Call }[]> = {
+				"worker-1": [
+					run("echo 'print(1)' > reader.py && git add reader.py && git commit -qm reader && echo draft > notes"),
+					{ call: post({ text: "@worker-2 my reader runs, and has not landed" }) },
+					{ when: read("May I see"), call: post({ text: "@worker-2 here it is", copy: true }) },
+					{ call: post({ text: "@worker-2 shall we write the docs together?", share: "docs" }) },
+					{ when: read("@worker-1 Yes"), ...write("a.md") },
+					run(`echo B >> ${space}/a.md && echo 'print(2)' > reader.py && git commit -qam better`),
+					{ call: post({ text: "@worker-2 it is better now" }) },
+				],
+				"worker-2": [
+					{ when: read("my reader runs"), ...run(`cat ${tree}/reader.py`) },
+					{ call: { tool: "read", args: { path: join(tree, "reader.py") } } },
+					run(`git show ${its}:reader.py`),
+					{ call: post({ text: "@worker-1 May I see your reader?" }) },
+					{ when: read("@worker-2 here it is"), ...run(`git show ${its}:reader.py`) },
+					{ when: read("shall we"), ...write("b.md") },
+					{ call: post({ text: "@worker-1 Yes", share: "docs" }) },
+					{ when: read("it is better now"), ...run(`cat ${space}/a.md && echo C > ${space}/c.md`) },
+					run(`git show ${its}:reader.py`),
+					run(`git show ${its}~1:reader.py`),
+				],
+			};
+			/** What each of a member's calls gave it, in order. */
+			const got: Record<string, string[]> = { "worker-1": [], "worker-2": [] };
+			const called = new Set<string>();
+			hook = (r) => {
+				if (called.delete(r.member)) got[r.member]!.push(lastTold(r));
+				const step = next[r.member]?.[0];
+				if (!step || step.when?.(JSON.stringify(r.messages)) === false) return { tool: "swarm_wait" };
+				called.add(r.member);
+				next[r.member]!.shift();
+				return step.call;
+			};
+			try {
+				await c.start();
+				await until(() => got["worker-2"]!.length === 10 && got["worker-1"]!.length === 7, 60_000, "all the calls");
+				const first = sha(`${its}~1`);
+				const closed = "which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board";
+				expect(got["worker-2"]).toEqual([
+					expect.stringContaining(`Refused: ${tree}/reader.py is @worker-1's work, ${closed}`),
+					expect.stringContaining(`Refused: ${tree}/reader.py is @worker-1's work, ${closed}`),
+					expect.stringContaining(`Refused: ${its} has commits that are @worker-1's work alone, ${closed}`),
+					expect.stringContaining("Posted #"),
+					expect.stringContaining("print(1)"),
+					expect.stringContaining(`${space}/b.md is a space that other agents share, and you have not agreed on it`),
+					expect.stringContaining(`The space docs is the folder ${space}, which you share with @worker-1.`),
+					expect.stringContaining("A\\nB"),
+					// Its author went on, and sent no copy of that.
+					expect.stringContaining(`Refused: ${its} has commits that are @worker-1's work alone`),
+					expect.stringContaining("print(1)"),
+				]);
+				expect(got["worker-1"]![2]).toContain(`to @worker-2, with a copy of your commit ${first.slice(0, 7)}.`);
+				expect(got["worker-1"]![2]).toContain("What you have not committed is not in it: notes.");
+				expect(got["worker-1"]![3]).toContain("@worker-2 can use it once it agrees, with a post that has share docs.");
+				expect(readFileSync(join(space, "c.md"), "utf8")).toBe("C\n");
+				expect(existsSync(join(space, "b.md"))).toBe(false);
+				// What it read of the post says what it was sent.
+				const told = JSON.stringify(stub.requests.filter((r) => r.member === "worker-2").at(-1)!.messages);
+				expect(told).toContain(`sends you a copy of its work: commit ${first.slice(0, 7)}`);
+				expect(told).toContain("offers you the space docs: to agree, answer it with share docs");
+				// The user sees who was shown what, and the agent of the session sees no more than any other.
+				const sent = c.board.entries.find((e) => e.copy)!;
+				expect(await shellRead(c, "agents/worker-2/ns")).toMatch(
+					new RegExp(
+						`^agent=worker-2\\n\\tcopy=worker-1 commit=${first} post=${sent.seq}\\n\\tspace=docs path=shared/docs with=worker-1 post=\\d+\\n$`,
+					),
+				);
+				expect(await shellRead(c, "agents/verifier/ns")).toBe("agent=verifier\n");
+				expect(c.closed().work(join(tree, "reader.py"))).toContain(`is @worker-1's work, ${closed}`);
+				expect(c.closed().commits(["show", its])).toContain("@worker-1's work alone");
+				expect(c.closed().commits(["show", c.branch])).toBeUndefined();
+				expect(c.closed().work(join(cwd, "README.md"))).toBeUndefined();
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
+
 		it("an agent that made none of the work reviews it when the verifier is gone, and a finish goes by what it found", async () => {
 			const cwd = repo();
 			const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: withWorker2() });
@@ -1594,16 +1695,21 @@ describe("SwarmController with real Pi children", () => {
 			const look = run(`git checkout -q --detach ${c.branch} && cat *.py`);
 			const told = (id: string, n: number) => () =>
 				c.board.entries.filter((e) => e.from === "coordinator" && e.seq > 5 && e.to.includes(id)).length >= n;
+			const asked = () => c.board.entries.some((e) => e.from === "worker-2" && e.text.includes("a copy"));
+			const sent = () => c.board.entries.some((e) => e.copy !== undefined);
 			const next: Record<string, { when?: () => boolean; call: Call }[]> = {
 				"worker-1": [
 					land("reader.py"),
 					{ call: post({ kind: "result", text: "@coordinator reader.py is in" }) },
+					{ call: post({ text: "@worker-2 here it is", copy: true }), when: asked },
 					{ ...land("writer.py"), when: told("worker-1", 1) },
 					{ call: post({ text: "@coordinator writer.py is in" }) },
 				],
-				// It says that the work is good without a look at it, and then what it found.
+				// It says that the work is good before it was shown it, then without a look at it, and then what it found.
 				"worker-2": [
 					{ call: post({ text: "Looks fine", review: "good" }), when: told("worker-2", 1) },
+					{ call: post({ text: "@worker-1 please send me a copy" }) },
+					{ call: post({ text: "Looks fine", review: "good" }), when: sent },
 					look,
 					{ call: post({ text: "There is no writer", review: "fault" }) },
 					{ ...look, when: told("worker-2", 2) },
@@ -1626,10 +1732,10 @@ describe("SwarmController with real Pi children", () => {
 				);
 			try {
 				await c.start();
-				await Promise.all([idle("worker-1", 2), idle("worker-2", 5)]);
+				await Promise.all([idle("worker-1", 3), idle("worker-2", 7)]);
 				await c.stopMember("verifier");
 				expect(await refusal()).toMatch(
-					/@verifier has not signed off on the last commit of .*, and is not running any more\. Ask @worker-2, who made none of the work, for a review: a post with kind brief and review all\./,
+					/@verifier has not signed off on the last commit of .*, and is not running any more\. Ask @worker-2, who made none of the work, for a review: a post with kind brief and review all\. It sees only work that was opened to it, so @worker-1 sends it a copy, in a post with copy true\./,
 				);
 				await expect(ask("worker-1")).rejects.toThrow(
 					"Post not sent: @worker-1 made some of all the work itself, and nobody signs off their own work. Ask @worker-2.",
@@ -1637,6 +1743,9 @@ describe("SwarmController with real Pi children", () => {
 				const { seq } = await ask("worker-2");
 				await idle("worker-2", 2);
 				const saw = JSON.stringify(stub.requests.slice(from).filter((r) => r.member === "worker-2"));
+				expect(saw).toContain(
+					"Post not sent: @worker-1 has not opened its work to you, and nobody reviews work that is not open to them.",
+				);
 				expect(saw).toContain(
 					`Post not sent: a review is of the commit that your last command ran at, with its files as that commit has them, and none ran so. Run git checkout --detach ${c.branch}, run the checks there`,
 				);
@@ -3207,6 +3316,25 @@ describe("SwarmController with real Pi children", () => {
 			writeFileSync(join(folder("worker-1"), "reader.py"), "x = 1\n");
 			writeFileSync(join(folder("worker-1"), "notes", "a.txt"), "a\n");
 			memberPost(c, "worker-1", { text: "reader.py saved, @verifier please check", kind: "result" });
+			// Nobody sees its files until it sends a copy, and it says so to whom that is missing.
+			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain(
+				"@verifier cannot check all the files yet: @worker-1 has not sent it a copy of its own as they are now (a post to @verifier with copy true).",
+			);
+			// Over the run's files they are for their author and the user too, and for no one else.
+			const its = `tasks/${taskOf(c, "worker-1")}/artifacts/1/files/reader.py`;
+			const env = { PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+			const readAs = async (id: string, auth = true) => {
+				const key = auth ? { auth: authFor(signerOf(id, env), c.addr) } : {};
+				const client = await Client.dial(c.addr, { uname: id, ...key });
+				return client.readText(its).finally(() => client.close());
+			};
+			expect([await shellRead(c, its), await readAs("worker-1")]).toEqual(["x = 1\n", "x = 1\n"]);
+			// Nor for whoever says that it is their author, and does not show its key.
+			for (const reader of [() => readAs("verifier"), () => readAs("worker-1", false)])
+				await expect(reader()).rejects.toThrow(
+					"permission denied: these are the files that @worker-1 works on, for @worker-1 and the user only: ask @worker-1 on the board for a copy",
+				);
+			const copy = await sendCopy(c, "worker-1", "verifier");
 			// A post that is not a sign-off (no kind result) does not count.
 			memberPost(c, "verifier", { text: "@coordinator checking reader.py now" });
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("@verifier has not signed off");
@@ -3215,18 +3343,23 @@ describe("SwarmController with real Pi children", () => {
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain(
 				"@verifier did not check the workers' files as they are: notes/a.txt (@worker-1's), reader.py (@worker-1's) are not in its folder.",
 			);
-			cpSync(folder("worker-1"), folder("verifier"), { recursive: true });
+			cpSync(copy, folder("verifier"), { recursive: true });
 			memberPost(c, "verifier", { text: "reader.py checked. @coordinator signed off.", kind: "result" });
 			// An edit after the sign-off undoes it.
 			writeFileSync(join(folder("worker-1"), "reader.py"), "x = 2\n");
+			await sendCopy(c, "worker-1", "verifier");
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("changed after @verifier's sign-off");
 			writeFileSync(join(folder("worker-1"), "reader.py"), "x = 1\n");
 			// A file already in the output folder stays as it is.
 			const out = join(cwd, "swarm-output", c.runId, "worker-1");
 			mkdirSync(out, { recursive: true });
 			writeFileSync(join(out, "reader.py"), "mine\n");
+			expect(readFileSync(join(copy, "reader.py"), "utf8")).toBe("x = 1\n");
 			const r = (await c.finish("Done")) as RunResults;
 			expect(r.outcome).toBe("done");
+			// The copies go with the run: what they are of is in its author's folder.
+			expect(existsSync(copy)).toBe(false);
+			expect(existsSync(folder("worker-1"))).toBe(true);
 			expect(r.output).toEqual({
 				dir: join(cwd, "swarm-output", c.runId),
 				copied: [join("worker-1", "notes", "a.txt"), join("verifier", "notes", "a.txt"), join("verifier", "reader.py")],
@@ -3270,16 +3403,27 @@ describe("SwarmController with real Pi children", () => {
 				const did = (marker: string) => seen.includes(marker);
 				if (r.member === "worker-1" && r.step > 0 && !did("W1-DONE"))
 					return did("> count.py")
-						? { tool: "post_message", args: { text: "W1-DONE count.py is in my folder, @worker-2" } }
+						? { tool: "post_message", args: { text: "W1-DONE count.py is there, @worker-2", copy: true } }
 						: { tool: "bash", args: { command: "printf 'def count(t):\\n    return len(t)\\n' > count.py" } };
+				if (r.member === "worker-1" && did("V-ASKS") && !did("W1-SENDS"))
+					return { tool: "post_message", args: { text: "W1-SENDS @verifier here it is", copy: true } };
 				if (r.member === "worker-2" && r.step > 0 && did("W1-DONE") && !did("W2-DONE"))
 					return did("> test_count.py")
-						? { tool: "post_message", args: { text: "W2-DONE test_count.py saved, @verifier" } }
+						? { tool: "post_message", args: { text: "W2-DONE test_count.py saved, @verifier", copy: true } }
 						: { tool: "bash", args: { command: "printf 'import count\\n' > test_count.py" } };
 				if (r.member === "verifier" && r.step > 0 && did("W2-DONE") && !did("V-SIGNED")) {
+					const from = copiesSent(r);
+					// It was sent no files of worker-1's, and cannot take them.
+					if (!did("&& cat count.py"))
+						return { tool: "bash", args: { command: "cp ../worker-1/count.py . && cat count.py" } };
+					if (!did("V-ASKS")) return { tool: "post_message", args: { text: "V-ASKS @worker-1 for a copy" } };
+					if (!from["worker-1"]) return { tool: "swarm_wait" };
 					// Copy first, then check in a command of its own: a check credits only files already there.
-					if (!did("cp -r ../worker-1"))
-						return { tool: "bash", args: { command: "cp -r ../worker-1/. . && cp -r ../worker-2/. ." } };
+					if (!did("cp -r /"))
+						return {
+							tool: "bash",
+							args: { command: `cp -r ${from["worker-1"]}/. . && cp -r ${from["worker-2"]}/. .` },
+						};
 					if (!did("import count; print"))
 						return { tool: "bash", args: { command: "python3 -c 'import count; print(1)'" } };
 					return {
@@ -3296,8 +3440,15 @@ describe("SwarmController with real Pi children", () => {
 					60_000,
 					"the verifier's sign-off",
 				);
-				// worker-1 posted only to worker-2.
-				expect(c.board.entries.filter((e) => e.from === "worker-1").map((e) => e.to)).toEqual([["worker-2"]]);
+				// worker-1 handed off to worker-2 alone, and sent the verifier the copy that it asked for.
+				const said = c.board.entries.filter((e) => e.from === "worker-1");
+				expect(said.map((e) => [...e.to, e.kind])).toEqual([
+					["worker-2", "message"],
+					["verifier", "message"],
+				]);
+				expect(JSON.stringify(stub.requests.filter((r) => r.member === "verifier").at(-1)!.messages)).toContain(
+					`Refused: ${join(c.runDir, "folders", "worker-1", "count.py")} is @worker-1's work, which no one else sees until @worker-1 opens it to them.`,
+				);
 				const r = await c.finish("Done");
 				expect((r as FinishRefusal).refused).toBeUndefined();
 				expect((r as RunResults).outcome).toBe("done");
@@ -3315,7 +3466,19 @@ describe("SwarmController with real Pi children", () => {
 			const folder = (id: string) => join(c.runDir, "folders", id);
 			const from = stub.requests.length;
 			let job: Call[] = [];
-			let jobs = 0;
+			const turns = () =>
+				Math.max(-1, ...stub.requests.slice(from).flatMap((r) => (r.member === "verifier" ? r.turn : [])));
+			/** The verifier is sent a copy of some workers' files, and reads the post. Gives where the last one is. */
+			const send = async (...ids: string[]) => {
+				let dir = "";
+				for (const id of ids) {
+					job = [];
+					const turn = turns() + 1;
+					dir = await sendCopy(c, id, "verifier");
+					await until(() => turns() >= turn && parked(c, "verifier"), 30_000, "the verifier has the copy");
+				}
+				return dir;
+			};
 			hook = (r) => {
 				if (r.member === "verifier" && r.turn > 0)
 					return r.step === 0 ? { tool: "read_board" } : (job[r.step - 1] ?? { tool: "swarm_wait" });
@@ -3325,8 +3488,7 @@ describe("SwarmController with real Pi children", () => {
 			/** Wake the verifier to run `calls`, then wait until it parks; returns its sign-off's result. */
 			const verify = async (calls: Call[]) => {
 				job = [...calls, sign];
-				jobs++;
-				const turn = jobs;
+				const turn = turns() + 1;
 				memberPost(c, "worker-2", { text: "please check", to: ["verifier"] });
 				await until(
 					() =>
@@ -3352,15 +3514,22 @@ describe("SwarmController with real Pi children", () => {
 				// Caches written by running the code are not the workers' files.
 				mkdirSync(join(folder("worker-1"), "__pycache__"));
 				writeFileSync(join(folder("worker-1"), "__pycache__", "count.cpython-312.pyc"), "x");
+				const its = await send("worker-1");
+				const stubs = await send("worker-2");
 				const stale = await verify([
-					{ tool: "bash", args: { command: "cp -r ../worker-2/. . && echo fixed >> count.py" } },
+					{ tool: "bash", args: { command: `cp -r ${stubs}/. . && echo fixed >> count.py` } },
 				]);
 				expect(stale).toContain(
 					"This sign-off does not count: @worker-1 and @worker-2 have different versions of count.py, so the run would deliver more than one.",
 				);
 				expect(await refusal()).toContain("@worker-1 and @worker-2 have different versions of count.py");
-				// worker-2 deletes its stub: the sign-off was for other files.
+				// worker-2 deletes its stub: the verifier has yet to be sent its files as they are now.
 				rmSync(join(folder("worker-2"), "count.py"));
+				expect(await refusal()).toContain(
+					"@verifier cannot check all the files yet: @worker-2 has not sent it a copy of its own as they are now",
+				);
+				const tests = await send("worker-2");
+				// And the sign-off was for other files.
 				expect(await refusal()).toContain("Files in the workers' folders changed after @verifier's sign-off");
 				// A sign-off on its "fixed" copy is not one on worker-1's file.
 				memberPost(c, "verifier", { text: "Checked again. @coordinator signed off.", kind: "result" });
@@ -3372,7 +3541,7 @@ describe("SwarmController with real Pi children", () => {
 				const copiedAfter = await verify([
 					{
 						tool: "bash",
-						args: { command: "rm -f count.py; cat count.py; cp -r ../worker-1/. . && cp -r ../worker-2/. ." },
+						args: { command: `rm -f count.py; cat count.py; cp -r ${its}/. . && cp -r ${tests}/. .` },
 					},
 				]);
 				expect(copiedAfter).toContain(
@@ -3391,9 +3560,11 @@ describe("SwarmController with real Pi children", () => {
 				expect(await c.finishCheck(0)).toEqual([]);
 				// Making a file executable changes it: a script that runs or not is not the same file.
 				chmodSync(join(folder("worker-1"), "count.py"), 0o755);
+				expect(await refusal()).toContain("@worker-1 has not sent it a copy of its own as they are now");
+				const script = await send("worker-1");
 				expect(await refusal()).toContain("Files in the workers' folders changed after @verifier's sign-off");
 				// A copy over its own keeps its own mode (0644): not worker-1's file.
-				const mode = await verify([{ tool: "bash", args: { command: "cp ../worker-1/count.py . && cat count.py" } }]);
+				const mode = await verify([{ tool: "bash", args: { command: `cp ${script}/count.py . && cat count.py` } }]);
 				expect(mode).toContain("count.py (@worker-1's) is not the same in its folder");
 				const exec = await verify([
 					{ tool: "bash", args: { command: "chmod +x count.py" } },
@@ -3403,6 +3574,8 @@ describe("SwarmController with real Pi children", () => {
 				expect(await c.finishCheck(0)).toEqual([]);
 				// Taking only the owner's execute bit away (0655: the owner gets EACCES) changes the file too.
 				chmodSync(join(folder("worker-1"), "count.py"), 0o655);
+				expect((await c.finishCheck(0)).join("\n")).toContain("@worker-1 has not sent it a copy of its own");
+				await send("worker-1");
 				expect((await c.finishCheck(0)).join("\n")).toContain(
 					"Files in the workers' folders changed after @verifier's sign-off",
 				);
@@ -3445,7 +3618,14 @@ describe("SwarmController with real Pi children", () => {
 				const folder = (id: string) => join(c.runDir, "folders", id);
 				writeFileSync(join(folder("worker-1"), "count.py"), "real\n");
 				writeFileSync(join(folder("worker-2"), "test_count.py"), "tests\n");
-				// The verifier signs off on copies it never made.
+				const { wakes: before } = c.snapshot().members.find((m) => m.id === "verifier")!;
+				for (const id of ["worker-1", "worker-2"]) await sendCopy(c, id, "verifier");
+				await until(
+					() => c.snapshot().members.find((m) => m.id === "verifier")!.wakes > before && everyoneParked(c),
+					30_000,
+					"the copies to be read",
+				);
+				// The verifier signs off on files that it never took.
 				memberPost(c, "verifier", { text: "All pass. @coordinator signed off.", kind: "result" });
 				c.setSessionBusy(true);
 				const first = (await c.finish("Done")) as FinishRefusal;
@@ -3525,8 +3705,12 @@ describe("SwarmController with real Pi children", () => {
 			it(`wakes the coordinator once members have acted, and stops after ${STUCK_WAKES} wakes`, async () => {
 				// The verifier copies the files and tells a worker, but not the coordinator.
 				const { c, notices, mentions } = await stuckRun((r) => {
+					const from = copiesSent(r);
 					if (r.step === 1)
-						return { tool: "bash", args: { command: "cp -r ../worker-1/. . && cp -r ../worker-2/. ." } };
+						return {
+							tool: "bash",
+							args: { command: `cp -r ${from["worker-1"]}/. . && cp -r ${from["worker-2"]}/. .` },
+						};
 					if (r.step === 2 && !JSON.stringify(r.messages).includes("copied your files"))
 						return { tool: "post_message", args: { text: "@worker-1 copied your files" } };
 					return undefined;

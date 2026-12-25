@@ -1181,6 +1181,30 @@ describe("a task's artifacts and JSON", () => {
 		}
 	});
 
+	it("gives what is in a file that is closed to a reader to the others alone, and says to that one why", async () => {
+		const s = await servedTasks();
+		const teammate = await Client.dial(s.addr, { uname: "worker-2" });
+		try {
+			const n = s.brief(["worker-1"], "The parser");
+			let sent = false;
+			s.gave.artifacts.push({
+				...commit("worker-1", "folder-worker-1", "@worker-1's folder as it is now", { "src/csv.py": "import csv\n" }),
+				closed: (reader) => (reader === "worker-2" && !sent ? "ask @worker-1 for a copy" : undefined),
+			});
+			const file = `tasks/${n}/artifacts/1/files/src/csv.py`;
+			expect(await s.read(file)).toBe("import csv\n");
+			await expect(teammate.readText(file)).rejects.toThrow("permission denied: ask @worker-1 for a copy");
+			// That it is there, and how large, is no secret: a teammate has to know what to ask for.
+			expect((await teammate.readdir(`tasks/${n}/artifacts/1/files/src`)).map((d) => d.name)).toEqual(["csv.py"]);
+			expect(await teammate.readText(`tasks/${n}/artifacts/ndb`)).toContain("\tfile=src/csv.py size=11\n");
+			sent = true;
+			expect(await teammate.readText(file)).toBe("import csv\n");
+		} finally {
+			teammate.close();
+			await s.close();
+		}
+	});
+
 	it("gives the task in A2A's JSON form", async () => {
 		const s = await servedTasks();
 		try {

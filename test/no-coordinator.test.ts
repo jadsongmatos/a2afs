@@ -412,25 +412,41 @@ describe("a run without a coordinator, with real Pi members", () => {
 		expect(files.split("\n").filter(Boolean)).toEqual(["README.md", "reader.py", "writer.py"]);
 	}, 120_000);
 
-	it("signs off by what an agent found in work that it did not make, though nobody asked it to look", async () => {
+	it("signs off by what an agent found in work that it was sent a copy of, and not in what it only came across", async () => {
 		const r = run(["worker-1", "worker-2", "verifier"], { policy: { resumeDelaysS: [] } });
 		const [look] = r.check(() => r.by("worker-1", "result").length > 0, "");
+		const [asked, sent] = [
+			() => r.posts().some((e) => e.text.includes("may I check it")),
+			() => r.posts().some((e) => e.copy !== undefined),
+		];
+		const from = stub.requests.length;
 		todo = {
-			// Its handoff wakes the other one, and asks for nothing.
-			"worker-1": [r.land(), { call: result("reader.py reads the rows, @worker-2.") }],
+			// Its handoff wakes the other one, and asks for nothing. Its work is on the team's branch for all to see.
+			"worker-1": [
+				r.land(),
+				{ call: result("reader.py reads the rows, @worker-2.") },
+				{ when: asked, call: says("@worker-2 please do", { copy: true }) },
+			],
 			"worker-2": [
 				{ call: result("Nothing to write.") },
 				look!,
+				{ call: result("It prints 1.", { review: "good", ref: 1 }) },
+				{ call: says("@worker-1 may I check it? Then send me a copy") },
 				// It first leaves out which work it means, and is told how to say it.
-				{ call: result("It prints 1.", { review: "good" }) },
+				{ when: sent, call: result("It prints 1.", { review: "good" }) },
 				{ call: result("It prints 1.", { review: "good", ref: 1 }) },
 			],
 			verifier: [{ call: { tool: "bash", args: { command: "kill -9 $PPID" } } }],
 		};
 		await r.c.start();
 		await until(() => r.ends.length > 0);
-		// Nobody had to be asked for anything.
+		// The run had to ask nobody for anything.
 		expect(r.asked()).toEqual([]);
+		const told = JSON.stringify(stub.requests.slice(from).filter((x) => x.member === "worker-2"));
+		expect(told).toContain(
+			"Post not sent: @worker-1 has not opened its work to you, and nobody reviews work that is not open to them. Ask @worker-1 to send you a copy",
+		);
+		expect(told).toContain("Post not sent: this does not say which work you checked.");
 		const found = r.by("worker-2", "result").slice(1);
 		expect(found).toMatchObject([{ to: ["worker-1"], ref: 1, review: expect.stringMatching(/^good [0-9a-f]{40}$/) }]);
 		expect(r.ends[0]).toMatchObject({ outcome: "done" });

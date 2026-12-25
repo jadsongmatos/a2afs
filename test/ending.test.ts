@@ -9,6 +9,8 @@ import type { Unfinished } from "../src/board/tasks.ts";
 import { type Check, type RunNow, stillMissing, type TeamWork, unanswered } from "../src/controller/ending.ts";
 import { folderFiles } from "../src/controller/folders.ts";
 import { type Reviewer, Reviews, type ReviewsHost } from "../src/controller/reviews.ts";
+import { Sharing } from "../src/controller/sharing.ts";
+import { copyNow } from "../src/copy.ts";
 import type { Draft } from "../src/message.ts";
 import type { BoardEntry } from "../src/types.ts";
 import { repository } from "./helpers/repository.ts";
@@ -57,7 +59,7 @@ const now = (more: Partial<RunNow> = {}, gone: string[] = []): RunNow => ({
 	tasks: [],
 	work: commits(),
 	checks: [check()],
-	free: ["worker-3", "verifier"].filter((id) => !gone.includes(id)),
+	free: ["worker-3", "verifier"].filter((id) => !gone.includes(id)).map((id) => ({ id, closed: [] })),
 	suggest: true,
 	...more,
 });
@@ -210,6 +212,15 @@ describe("what a run still lacks", () => {
 				who: ["coordinator"],
 			},
 		]);
+		// It sees no work that was not opened to it: an agent that was shown all of it comes first.
+		const shown = (closed: Record<string, string[]>) =>
+			texts(gone({ checks: [], free: Object.entries(closed).map(([id, c]) => ({ id, closed: c })) }))[0];
+		expect(shown({ "worker-3": ["worker-1", "worker-2"] })).toMatch(
+			/Ask @worker-3, who made none of the work, for a review: a post with kind brief and review all\. It sees only work that was opened to it, so @worker-1 and @worker-2 each send it a copy, in a post with copy true\.$/,
+		);
+		expect(shown({ "worker-3": ["worker-1"], "worker-4": [] })).toMatch(
+			/Ask @worker-4, who made none of the work, for a review: a post with kind brief and review all\.$/,
+		);
 		const review = (more: Partial<Check>) => check({ by: "worker-3", found: "good", ...more });
 		expect(stillMissing(gone({ checks: [review({})] }))).toEqual([]);
 		expect(stillMissing(gone({ checks: [review({ of: [A] }), review({ of: [B] })] }))).toEqual([]);
@@ -217,6 +228,10 @@ describe("what a run still lacks", () => {
 			[review({ by: "worker-1" }), "@worker-1's review (#9) is not enough: @worker-1 made some of the work itself."],
 			[review({ at: A }), "@worker-3's review (#9) was made at aaaaaaa, so it says nothing of bbbbbbb."],
 			[review({ of: [A] }), "@worker-3's review (#9) was not of all the work."],
+			[
+				review({ of: [A], partial: true }),
+				"@worker-3's review (#9) does not count for the work of @worker-2, which was not opened to @worker-3.",
+			],
 		] as [Check, string][])
 			expect(texts(gone({ checks: [c] }))).toEqual([
 				expect.stringMatching(new RegExp(`${why.replace(/[().]/g, "\\$&")}$`)),
@@ -237,6 +252,7 @@ describe("what a run still lacks", () => {
 			pieces: [{ id: "worker-1", by: "worker-1" }],
 			makers: ["worker-1"],
 			empty: ["worker-2"],
+			unsent: [],
 		};
 		expect(stillMissing(now({ work, checks: [] }))).toEqual([
 			{ text: "@worker-2's folder is empty.", who: ["worker-2"] },
@@ -245,6 +261,20 @@ describe("what a run still lacks", () => {
 				who: ["verifier"],
 			},
 		]);
+		// A verifier checks what the workers send it, and they are the ones to send it.
+		const unsent = (...by: string[]) => {
+			const late = { ...work, empty: [], unsent: by.map((id) => ({ by: id, to: "verifier" })) };
+			return stillMissing(now({ work: late, checks: [] }, ["worker-3"]));
+		};
+		expect(unsent("worker-1")).toEqual([
+			{
+				text: "@verifier cannot check all the files yet: @worker-1 has not sent it a copy of its own as they are now (a post to @verifier with copy true).",
+				who: ["worker-1"],
+			},
+		]);
+		expect(unsent("worker-1", "worker-2")).toMatchObject([{ who: ["worker-1", "worker-2"] }]);
+		// Nobody can ask one that is gone, whose folder is open.
+		expect(unsent("worker-3")).toMatchObject([{ who: ["verifier"] }]);
 		const all = { ...work, empty: [] };
 		const gap = { text: "app.py is not in its folder.", who: ["coordinator"] };
 		const of = (c: Partial<Check>) => stillMissing(now({ work: all, checks: [check({ at: "h2", ...c })] }));
@@ -336,6 +366,13 @@ describe("what a run without a coordinator still lacks", () => {
 		// Nobody is free: one of them suggests a new agent, if the user wants to be asked.
 		expect(gone({}, "worker-3")).toEqual([["worker-2"]]);
 		expect(gone({ suggest: false }, "worker-3")).toEqual([["verifier"]]);
+		// Whoever asks opens its own work with that, so only the others have to send a copy of theirs.
+		const shown = (...closed: string[]) =>
+			texts(alone({ checks: [], free: [{ id: "worker-3", closed }] }, ["verifier"]))[0];
+		expect(shown("worker-1", "worker-2")).toMatch(
+			/review all\. It sees only work that was opened to it, so @worker-1 sends it a copy, in a post with copy true\.$/,
+		);
+		expect(shown("worker-2")).toMatch(/review all\.$/);
 
 		const fault = check({ found: "fault", authors: ["worker-1"] });
 		expect(who(alone({ checks: [fault] }))).toEqual([["worker-1"]]);
@@ -368,6 +405,16 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		const scratch = mkdtempSync(join(tmpdir(), "swarm-scratch-"));
 		cleanups.push(() => rmSync(scratch, { recursive: true, force: true }));
 		const gone = new Set<string>();
+		// What the members have opened to each other, by their posts, as in a run (controller.ts).
+		const runDir = mkdtempSync(join(tmpdir(), "swarm-run-"));
+		cleanups.push(() => rmSync(runDir, { recursive: true, force: true }));
+		const workOf = (id: string) => {
+			const { cwd, worktree } = place(id);
+			if (id === "verifier" || team() === "checkout") return undefined;
+			return worktree ? { worktree } : { folder: cwd };
+		};
+		const sharing = new Sharing({ runDir, board: run.board, workOf, gone: () => [...gone] });
+		for (const id of ["coordinator", ...IDS]) sharing.meet(id);
 		const reviews = new Reviews({
 			board: run.board,
 			lead: "coordinator",
@@ -380,16 +427,30 @@ describe("which checks count", { timeout: 60_000 }, () => {
 					scratch: join(scratch, id),
 					runs: !gone.has(id),
 				})),
+			opened: (owner, reader) => sharing.opened(owner, reader),
+			filesSent: (owner, reader) => sharing.filesSent(owner, reader),
 			team,
 		});
-		run.board.subscribe((e) => reviews.onPost(e));
+		run.board.subscribe((e) => {
+			sharing.onPost(e);
+			reviews.onPost(e);
+		});
 		for (const id of workers) run.board.postSync("coordinator", { kind: "brief", to: [id], text: `The work of ${id}` });
 		/** Post as `id`'s own session does (controller.ts): checked first, and answered with a note, if any. */
 		const post = async (id: string, draft: Draft, ran: Parameters<Reviews["ranOn"]>[1] = {}) => {
 			await reviews.check(id, draft, ran);
+			await sharing.check(id, draft);
 			const { entry } = await run.member(id).post(draft);
 			return { entry, note: await reviews.ranOn(entry, ran) };
 		};
+		/** The draft with a copy of `id`'s work as it is now, as its own process makes it. */
+		const withCopy = async (id: string, draft: Draft): Promise<Draft> => {
+			const { cwd, worktree } = place(id);
+			return { ...draft, copy: (await copyNow(worktree ? "commit" : "files", cwd)).copy };
+		};
+		/** `id` sends the others a copy of its work. */
+		const sends = async (id: string, ...to: string[]) =>
+			post(id, await withCopy(id, { to, text: "Here is a copy of my work" }));
 		/** `id` has been told of all the posts so far. */
 		const told = (id: string) => run.board.markRead(id, run.board.entries.length);
 		const brief = (to: string, review: string, more: Partial<Draft> = {}): Draft => ({
@@ -399,7 +460,7 @@ describe("which checks count", { timeout: 60_000 }, () => {
 			review,
 			...more,
 		});
-		return { run, reviews, scratch, gone, post, told, brief };
+		return { run, reviews, sharing, scratch, gone, post, withCopy, sends, told, brief };
 	}
 
 	async function inGit(workers?: string[]) {
@@ -474,7 +535,7 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		);
 		t.git("worker-2", "reset", "-q", "--hard", t.base);
 		// Whoever has two reviews to answer says which one this is.
-		await t.post("coordinator", t.brief("worker-3", "1"));
+		await t.post("worker-1", t.brief("worker-3", "1"));
 		t.told("worker-3");
 		await expect(at(a)).rejects.toThrow("you have 2 open reviews, #3 and #5: set ref to the number of the one");
 		await t.post("worker-3", { ...good, ref: 5, review: `good ${a}` }, { tested: a });
@@ -493,14 +554,18 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		await expect(at(a)).rejects.toThrow("you made some of #1 yourself, and nobody signs off their own work.");
 	});
 
-	/** Two workers have landed a commit each, the second on top of the first. */
-	async function landedTwo() {
+	/** Two workers have landed a commit each, the second on top of the first. `opened`: each has sent the others a copy, in #3 and #4. */
+	async function landedTwo(opened = true) {
 		const t = await inGit();
 		const a = t.commit("worker-1", "a.py", "a\n", "Add a");
 		t.land("worker-1");
 		t.git("worker-2", "merge", "-q", "--ff-only", t.branch);
 		const b = t.commit("worker-2", "b.py", "b\n", "Add b");
 		t.land("worker-2");
+		if (opened) {
+			await t.sends("worker-1", "worker-2", "worker-3");
+			await t.sends("worker-2", "worker-1", "worker-3");
+		}
 		/** `id` says what it found, after it ran something at the last commit. */
 		const found = (id: string, verdict: "good" | "fault", ref?: number) =>
 			t.post(
@@ -560,13 +625,13 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		const t = await landedTwo();
 		const missing = async () => texts(now(await t.reviews.facts(), ["verifier"]));
 		await t.found("worker-3", "good", 1);
-		expect(await missing()).toEqual([expect.stringContaining("@worker-3's review (#3) was not of all the work.")]);
+		expect(await missing()).toEqual([expect.stringContaining("@worker-3's review (#5) was not of all the work.")]);
 		await t.found("worker-3", "good", 2);
 		expect(await missing()).toEqual([]);
 		// A fault that nobody asked for holds it up like any other.
 		await t.found("worker-1", "fault", 2);
 		expect(await missing()).toEqual([
-			expect.stringMatching(/^@worker-1 found a fault in #2: see #5\. @worker-2 can fix it/),
+			expect.stringMatching(/^@worker-1 found a fault in #2: see #7\. @worker-2 can fix it/),
 		]);
 	});
 
@@ -575,10 +640,10 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		await t.post("worker-1", t.brief("worker-3", "1"));
 		const { entry: other } = await t.post("worker-2", { to: ["worker-3"], text: `b.py is at ${t.b}` });
 		// The review itself is no work that anyone could check.
-		await expect(t.found("worker-2", "good", 3)).rejects.toThrow("this does not say which work you checked.");
+		await expect(t.found("worker-2", "good", 5)).rejects.toThrow("this does not say which work you checked.");
 		// Both could be meant while the review is open.
 		await expect(t.found("worker-3", "good", other.seq)).rejects.toThrow(
-			"you have an open review, #3, of #1. Set ref to 3 to answer it, or to 2 if you checked the work of @worker-2.",
+			"you have an open review, #5, of #1. Set ref to 5 to answer it, or to 2 if you checked the work of @worker-2.",
 		);
 		expect((await t.found("worker-3", "good", 2)).note).toBe("This counts as a review of the work in #2 (@worker-2).");
 		// A Ref to the work that it was asked to check is an answer.
@@ -633,7 +698,12 @@ describe("which checks count", { timeout: 60_000 }, () => {
 			pieces: [{ id: a, by: "worker-1" }],
 			makers: ["worker-1"],
 		});
-		expect(facts.free).toEqual(["worker-2", "worker-3", "verifier"]);
+		// Whoever asked for a review has shown its work with that, for that review alone.
+		expect(facts.free).toEqual([
+			{ id: "worker-2", closed: ["worker-1"] },
+			{ id: "worker-3", closed: ["worker-1"] },
+			{ id: "verifier", closed: [] },
+		]);
 		expect(facts.checks).toEqual([
 			{
 				seq: 4,
@@ -706,7 +776,12 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		save("worker-1", "a.py", "a\n");
 		await expect(t.post("coordinator", t.brief("worker-3", A))).rejects.toThrow("this run has no team branch");
 		await expect(t.post("worker-2", t.brief("worker-1", "1"))).rejects.toThrow("@worker-1 made some of #1 itself");
-		await t.post("worker-1", t.brief("worker-3", "1"));
+		// Whoever asks for a review of its own files sends them along.
+		await expect(t.post("worker-1", t.brief("worker-3", "1"))).rejects.toThrow(
+			"Post not sent: @worker-3 cannot see your work, since no one does until you send a copy. Set copy to true in this post, and it goes along with it.",
+		);
+		await t.post("worker-1", await t.withCopy("worker-1", t.brief("worker-3", "1")));
+		const theirs = t.sharing.filesSent("worker-1", "worker-3")[0]!.dir;
 
 		// It checks a copy, in a folder of its scratch folder that is for that.
 		const copy = join(t.scratch, "worker-3", "review");
@@ -715,9 +790,9 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		const files = () => Object.fromEntries(folderFiles(copy));
 		const ran = () => ({ ran: { before: files(), after: files() } });
 		await expect(t.post("worker-3", good, ran())).rejects.toThrow(
-			"a.py (@worker-1's) is not in $TMPDIR/review. Copy them there unchanged (mkdir -p $TMPDIR/review && cp -r",
+			`a.py (@worker-1's) is not in $TMPDIR/review. Copy them there unchanged (mkdir -p $TMPDIR/review && cp -r ${theirs}/. $TMPDIR/review/), run`,
 		);
-		cpSync(join(root, "worker-1"), copy, { recursive: true });
+		cpSync(theirs, copy, { recursive: true });
 		// Copied by the command that ran the checks, maybe after them: they may have run on nothing.
 		await expect(t.post("worker-3", good, { ran: { before: {}, after: files() } })).rejects.toThrow(
 			"a.py (@worker-1's) is not in $TMPDIR/review.",
@@ -728,6 +803,8 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		// Asked or not, it is the same.
 		const mine = join(t.scratch, "worker-2", "review");
 		const unasked = { ...good, ref: 1 };
+		await expect(t.post("worker-2", unasked, ran())).rejects.toThrow("@worker-1 has not opened its work to you");
+		await t.sends("worker-1", "worker-2");
 		await expect(t.post("worker-2", unasked)).rejects.toThrow("a.py (@worker-1's) is not in $TMPDIR/review.");
 		cpSync(copy, mine, { recursive: true });
 		expect((await t.post("worker-2", unasked, ran())).note).toBe(
@@ -740,7 +817,134 @@ describe("which checks count", { timeout: 60_000 }, () => {
 			{ by: "worker-3", found: "good", of: ["worker-1"], ran: true },
 			{ by: "worker-2", found: "good", of: ["worker-1"], ran: true },
 		]);
-		expect(free).toEqual(["worker-2", "worker-3", "verifier"]);
+		expect(work).toMatchObject({ unsent: [{ by: "worker-1", to: "verifier" }] });
+		expect(free).toEqual([
+			{ id: "worker-2", closed: [] },
+			{ id: "worker-3", closed: [] },
+			{ id: "verifier", closed: ["worker-1"] },
+		]);
+
+		// Its files changed after it sent them: whoever checks them needs a new copy.
+		save("worker-1", "a.py", "a, better\n");
+		await expect(t.post("worker-3", good, ran())).rejects.toThrow(
+			"a.py (@worker-1's) is not the same in $TMPDIR/review. @worker-1 has not sent you a copy of its files as they are now: ask for one, then check that.",
+		);
+		await expect(t.post("worker-1", t.brief("worker-3", "1"))).rejects.toThrow("Set copy to true in this post");
+		const signs = () => t.post("verifier", { kind: "result", to: ["coordinator"], text: "All good" });
+		expect((await signs()).note).toContain(
+			"@verifier did not check the workers' files as they are: a.py (@worker-1's) is not in its folder. @worker-1 has not sent @verifier a copy of its files as they are now, with a post to @verifier that has copy true.",
+		);
+		await t.sends("worker-1", "verifier");
+		expect((await signs()).note).toContain(
+			"It copies the files that each worker sent it into its own folder, unchanged",
+		);
+		expect((await t.reviews.facts()).work).toMatchObject({ unsent: [] });
+		// A copy is of the files as they are now also when its author sent another one since.
+		save("worker-1", "a.py", "a\n");
+		await t.sends("worker-1", "verifier");
+		save("worker-1", "a.py", "a, better\n");
+		expect((await t.reviews.facts()).work).toMatchObject({ unsent: [] });
+		// The folder of one that is gone is open, and has its last files.
+		save("worker-1", "a.py", "a, the best\n");
+		t.gone.add("worker-1");
+		expect((await t.reviews.facts()).work).toMatchObject({ unsent: [] });
+		await expect(t.post("worker-3", good, ran())).rejects.toThrow(`cp -r ${join(root, "worker-1")}/. $TMPDIR/review/`);
+	});
+
+	it("counts for the work that its author was shown, and for no other", async () => {
+		const t = await landedTwo(false);
+		const closed =
+			"Post not sent: @worker-1 has not opened its work to you, and nobody reviews work that is not open to them. Ask @worker-1 to send you a copy or to share a space with you, check that, then post this again. If you only came across something, tell it in a message.";
+		// It is on the team's branch, and the coordinator asks for it, but it is worker-1's to show.
+		for (const verdict of ["good", "fault"] as const)
+			await expect(t.found("worker-3", verdict, 1)).rejects.toThrow(closed);
+		const { entry: ask } = await t.post("coordinator", t.brief("worker-3", "all"));
+		await expect(t.found("worker-3", "good", ask.seq)).rejects.toThrow(
+			"Post not sent: @worker-1 and @worker-2 have not opened their work to you,",
+		);
+		// The verifier is there to check what lands.
+		t.git("verifier", "checkout", "-q", "--detach", t.b);
+		await t.found("verifier", "good");
+		expect((await t.reviews.facts()).checks).toMatchObject([{ by: "verifier", of: "all" }]);
+		expect((await t.reviews.facts()).checks[0]).not.toHaveProperty("partial");
+
+		// With a copy from one of the two, it is of that one's work.
+		await t.sends("worker-1", "worker-3");
+		const { note } = await t.found("worker-3", "fault", ask.seq);
+		expect(note).toBe(
+			"It does not count for the work of @worker-2, which was not opened to you: ask for a copy to review that too.",
+		);
+		expect((await t.reviews.facts()).checks.at(-1)).toMatchObject({ found: "fault", of: [t.a], partial: true });
+		await t.found("worker-3", "good", ask.seq);
+		// What came later does not make it a review of what it was not shown then.
+		await t.sends("worker-2", "worker-3");
+		expect((await t.reviews.facts()).checks.at(-1)).toMatchObject({ found: "good", of: [t.a], partial: true });
+	});
+
+	it("is by an agent that was shown all of the work, once no verifier is left", async () => {
+		const t = await landedTwo(false);
+		t.gone.add("verifier");
+		const missing = async () => texts(now(await t.reviews.facts(), ["verifier"]));
+		const { entry: ask } = await t.post("coordinator", t.brief("worker-3", "all"));
+		await t.sends("worker-1", "worker-3");
+		expect(await missing()).toEqual([
+			expect.stringMatching(/so @worker-2 sends it a copy, in a post with copy true\.$/),
+		]);
+		await t.found("worker-3", "good", ask.seq);
+		expect(await missing()).toEqual([
+			expect.stringMatching(
+				/@worker-3's review \(#5\) does not count for the work of @worker-2, which was not opened to @worker-3\.$/,
+			),
+		]);
+		await t.sends("worker-2", "worker-3");
+		expect(await missing()).toHaveLength(1);
+		expect((await t.found("worker-3", "good", ask.seq)).note).toBeUndefined();
+		expect(await missing()).toEqual([]);
+	});
+
+	it("needs no copy when the user asks, when its author asks, in a space of both, or of one that is gone", async () => {
+		const t = await landedTwo(false);
+		const byUser = t.run.board.postSync("user", t.brief("worker-3", "1"));
+		t.told("worker-3");
+		expect((await t.found("worker-3", "good", byUser.seq)).note).toBeUndefined();
+		// That is for what the user asked for.
+		await expect(t.found("worker-3", "good", 2)).rejects.toThrow("@worker-2 has not opened its work to you");
+		const { entry: asked } = await t.post("worker-2", t.brief("worker-3", "2"));
+		await t.found("worker-3", "good", asked.seq);
+		// A review that was handed on is not one that the author asked of whoever has it now.
+		await t.post("worker-1", t.brief("worker-2", "1"));
+		t.told("worker-2");
+		const { entry: on } = await t.post("worker-2", {
+			kind: "brief",
+			to: ["worker-3"],
+			text: "I have no time",
+			ref: asked.seq + 2,
+			whole: true,
+		});
+		await expect(t.found("worker-3", "good", on.seq)).rejects.toThrow("@worker-1 has not opened its work to you");
+
+		await t.post("worker-1", { to: ["worker-2"], text: "Let us work there", share: "parser" });
+		await expect(t.found("worker-2", "good", 1)).resolves.toBeDefined();
+		await expect(t.found("worker-1", "good", 2)).rejects.toThrow("@worker-2 has not opened its work to you");
+		await t.post("worker-2", { to: ["worker-1"], text: "Yes", share: "parser" });
+		await expect(t.found("worker-1", "good", 2)).resolves.toBeDefined();
+
+		t.gone.add("worker-1");
+		await expect(t.found("worker-3", "good", on.seq)).resolves.toBeDefined();
+	});
+
+	it("is asked for with a copy of what only its author has", async () => {
+		const t = await inGit();
+		const a = t.commit("worker-1", "a.py", "a\n", "Add a");
+		const ask = t.brief("worker-3", a);
+		await expect(t.post("worker-1", ask)).rejects.toThrow(
+			"Post not sent: @worker-3 cannot see your work, since no one does until you send a copy.",
+		);
+		await t.post("worker-1", await t.withCopy("worker-1", ask));
+		// It has one now, so the next brief needs none. Nor does work that has landed.
+		await t.post("worker-1", ask);
+		t.land("worker-1");
+		await t.post("worker-1", t.brief("worker-2", "1"));
 	});
 
 	it("in a checkout that all share, is a verifier's", async () => {
@@ -762,7 +966,7 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		expect(await t.reviews.facts()).toMatchObject({
 			work: { kind: "checkout" },
 			checks: [{ by: "verifier", found: "good", of: "all" }],
-			free: ["verifier"],
+			free: [{ id: "verifier", closed: [] }],
 		});
 	});
 });
