@@ -3079,12 +3079,14 @@ export class SwarmController implements SwarmSource {
 				...(unmet.length ? { unmet } : {}),
 				blocker: reason,
 			};
+			// Whom the check named is not woken by this: the run ends.
+			const lacked = unmet.join(" ").replace(/@([\w-]+)/g, "$1");
 			this.board.postSync("system", {
 				kind: "system",
 				to: [],
 				text: early
 					? `@coordinator finished early, with about ${minutesOf(left)} minutes left, for a blocker: ${reason}`
-					: `@coordinator finished early, before the work was done (${unmet.join(" ")}), for a blocker: ${reason}`,
+					: `@coordinator finished early, before the work was done (${lacked}), for a blocker: ${reason}`,
 			});
 		}
 		this.board.postSync("coordinator", { kind: "result", text: summary });
