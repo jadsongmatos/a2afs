@@ -2369,9 +2369,9 @@ export class SwarmController implements SwarmSource {
 		);
 	}
 
-	/** Whether the team branch, with its latest commit at `head`, is still where the run started. */
-	private nothingLanded(head: string | undefined): boolean {
-		return this.landsCommits && head === this.commit;
+	/** Whether the team branch, with its latest commit at `head`, still waits for a worker's first commit. */
+	private nothingLanded(head: string): boolean {
+		return head === this.commit && this.plan.members.some((m) => m.role === "worker");
 	}
 
 	/**

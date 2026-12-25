@@ -64,6 +64,7 @@ import {
 	type Usage,
 	ZERO_USAGE,
 } from "../src/types.ts";
+import { toggleWorkspaces } from "../src/ui/plan.ts";
 import { FUSE } from "./helpers/fuse.ts";
 import { until as eventually, newHost, startRun } from "./helpers/run.ts";
 import { type Call, type Script, StubModel } from "./helpers/stub-model.ts";
@@ -2235,6 +2236,27 @@ describe("SwarmController with real Pi children", () => {
 			await c.stop();
 		}
 	}, 90_000);
+
+	// A real model's plan had the workers share the user's checkout, and the verifier was sent to check and
+	// sign off the commit that the run started from. They land commits on the team branch all the same.
+	it("tells a verifier that no one has landed a thing, also when the workers share the user's checkout", async () => {
+		const cwd = repo();
+		const c = controller(cwd, {}, [], undefined, undefined, { plan: toggleWorkspaces(plan()) });
+		const from = stub.requests.length;
+		const wake = () => stub.requests.slice(from).find((r) => r.member === "verifier" && r.step === 0)?.messages;
+		hook = (r) => (r.member === "monitor" ? undefined : { tool: "swarm_wait" });
+		try {
+			await c.start();
+			await until(() => wake() !== undefined, 30_000, "verifier woken");
+			expect(JSON.stringify(wake())).toContain(
+				`where this run started: no one has landed a commit on \`${c.branch}\` yet, so there is nothing to check or to sign off.`,
+			);
+			expect(JSON.stringify(wake())).not.toContain("a sign-off must name");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
 
 	it("tells the verifier and the board when its checkout could not follow the team branch", async () => {
 		const cwd = repo();
