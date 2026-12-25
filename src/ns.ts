@@ -20,7 +20,7 @@
 // open too, since nobody can ask for it any more. Like the other guards, this keeps a model from a
 // mistake; it is no wall, since all agents run as the same user.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { type Entry, formatEntry, type Pair, pairsOf, parseNdb } from "./ndb.ts";
 import { inside, landsAt } from "./paths.ts";
@@ -142,9 +142,8 @@ export function closedWork(file: string, landed?: string): (abs: string) => stri
 		const [part = "", name = ""] = relative(run, p).split(sep);
 		if (name === self && (WORKPLACES.has(part) || part === "copies")) return undefined;
 		const ns = readNs(file);
-		const opened = [...ns.copies.flatMap((c) => pathOf(c) ?? []), ...ns.spaces.map((s) => spacePath(s.name))].map(
-			(path) => join(run, path),
-		);
+		const paths = [...ns.copies.flatMap((c) => pathOf(c) ?? []), ...ns.spaces.map((s) => spacePath(s.name))];
+		const opened = [...new Set(paths)].map((path) => join(run, path));
 		if (opened.some((dir) => inside(dir, p))) return undefined;
 		// Of a folder that has everyone's in it, an agent names the one it needs.
 		const all = p === run || !inside(run, p) || (!name && (WORKPLACES.has(part) || /^(copies|shared)$/.test(part)));
@@ -152,17 +151,22 @@ export function closedWork(file: string, landed?: string): (abs: string) => stri
 			return `${abs} has the work of every agent of the run in it, and each sees only its own and what others have opened to it${opened.length ? `: ${opened.join(", ")}` : ""}. Name the file you need.`;
 		if (part === "ns") return `${abs} says what an agent sees of its teammates' work: only the run uses it.`;
 		if (part === "shared") return `${abs} is a space that other agents share, and you have not agreed on it with them.`;
-		if (!WORKPLACES.has(part) && part !== "copies") return undefined;
-		if (ns.gone.includes(name)) return undefined;
-		const sent = ns.copies.findLast((c) => c.by === name);
+		// An agent's name right in the run's folder is a guess at where it works. What anyone has put there,
+		// by the same mistake, is not its work.
+		const guess = part !== self && existsSync(nsFile(run, part));
+		if (!guess && !WORKPLACES.has(part) && part !== "copies") return undefined;
+		const who = guess ? part : name;
+		if (ns.gone.includes(who)) return undefined;
+		const sent = ns.copies.findLast((c) => c.by === who);
 		if (sent) {
 			const sha = shortWhat(sent.what).replace("commit ", "");
 			const see = sent.what.startsWith("commit ")
 				? `see its files with git show ${sha}:<path>, or git checkout --detach ${sha}`
 				: `its files are in ${join(run, pathOf(sent)!)}`;
-			return `${abs} is where @${name} works. You see the copy that it sent you in #${sent.post}: ${see}. For its work as it is now, ask @${name} for another.`;
+			return `${abs} is ${guess ? "not " : ""}where @${who} works. You see the copy that it sent you in #${sent.post}: ${see}. For its work as it is now, ask @${who} for another.`;
 		}
-		return `${abs} is @${name}'s work, which no one else sees until @${name} opens it to them. ${askFor(name, landed)}`;
+		if (guess) return `${abs} is not where @${who} works, and nothing in it is its work. ${askFor(who, landed)}`;
+		return `${abs} is @${who}'s work, which no one else sees until @${who} opens it to them. ${askFor(who, landed)}`;
 	};
 }
 

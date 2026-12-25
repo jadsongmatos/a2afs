@@ -302,6 +302,20 @@ describe("repo-relative paths", () => {
 			/"Runs the committed tests as they are on each handed-off commit, then runs the program on a real input/,
 		);
 		expect(planningPrompt("g", { git: false })).toMatch(/"Runs the workers' tests as they are on each handoff/);
+		// The verifier lands nothing, and nobody reviews what its author has not sent them.
+		for (const git of [true, false])
+			expect(planningPrompt("g", { git })).toContain("has an owner among the workers: the verifier delivers none.");
+		expect(planningPrompt("g").replace(/\n/g, " ")).toContain(
+			"A worker can review another's work only once that one has sent it a copy, landed or not: say so in both briefs.",
+		);
+		// One that did not know of spaces planned a copy each of the file that two were to keep together.
+		for (const [git, last] of [
+			[true, "lands the file"],
+			[false, "saves the file in its own subfolder"],
+		] as const)
+			expect(planningPrompt("g", { git }).replace(/\n/g, " ")).toContain(
+				`Two workers that must write to one file while they work do it in a space, a folder of the run that only they have: one offers it to the other in a post with share set to a name, and the other agrees in a post with the same share. Say in both briefs the name, who offers it, and who ${last} once it is done.`,
+			);
 		expect(loadPrompts(dir(), {}).sections.team).toMatch(
 			/relative to the repository root \(`src\/app.py`\), never by absolute path/,
 		);

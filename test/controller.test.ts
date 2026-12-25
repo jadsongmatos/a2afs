@@ -2585,10 +2585,15 @@ describe("SwarmController with real Pi children", () => {
 								'git merge -q --ff-only "$SWARMFS_TEAM_BRANCH" && sh test.sh && echo B_TEST_PASS; echo HEAD=$(git rev-parse HEAD)',
 						},
 					};
+				// A real model said it in a message first, and waited for the run to end.
 				case 2:
+				case 3:
 					return {
 						tool: "post_message",
-						args: { text: `Tests pass on ${b.slice(0, 7)}. @coordinator signed off.`, kind: "result" },
+						args: {
+							text: `Tests pass on ${b.slice(0, 7)}. @coordinator signed off.`,
+							...(r.round === 3 ? { kind: "result" } : {}),
+						},
 					};
 				default:
 					return { tool: "swarm_wait" };
@@ -2601,11 +2606,14 @@ describe("SwarmController with real Pi children", () => {
 			memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 			const verifier = (round: number) =>
 				mine().find((r) => r.member === "verifier" && r.turn === 1 && r.round === round);
-			await until(() => verifier(3) !== undefined, 30_000, "the verifier's sign-off");
+			await until(() => verifier(4) !== undefined, 30_000, "the verifier's sign-off");
 			const ran = JSON.stringify(verifier(2)?.messages.at(-1));
 			expect(ran).toContain("B_TEST_PASS");
 			expect(ran).toContain(`HEAD=${b}`);
-			expect(JSON.stringify(verifier(3)?.messages.at(-1))).not.toContain("does not count");
+			expect(JSON.stringify(verifier(3)?.messages.at(-1))).toContain(
+				"This is a message, so it does not count as a sign-off.",
+			);
+			expect(JSON.stringify(verifier(4)?.messages.at(-1))).not.toContain("does not count");
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked again");
 			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 		} finally {
@@ -2901,6 +2909,47 @@ describe("SwarmController with real Pi children", () => {
 		expect(existsSync(join(c.runDir, "worktrees", "worker-1"))).toBe(false);
 		expect(JSON.parse(readFileSync(join(c.runDir, "results.json"), "utf8")).outcome).toBe("failed");
 	}, 30_000);
+
+	it("a member that posts the same thing on and on is refused, until it does something else", async () => {
+		// A small model did, 45 times in a row, and everyone else had each of them to read.
+		const c = controller(repo());
+		const from = stub.requests.length;
+		const says = (text: string) => ({ tool: "post_message", args: { text } });
+		const steps: Call[] = [
+			...["PLACEHOLDER", "PLACEHOLDER2", "PLACEHOLDER3", "PLACEHOLDER4"].map(says),
+			{ tool: "bash", args: { command: "true" } },
+			...["PLACEHOLDER5", "PLACEHOLDER6"].map(says),
+		];
+		hook = (r) => {
+			if (r.member !== "worker-1") return { tool: "swarm_wait" };
+			// The same again answers whoever wakes it later.
+			if (r.turn === 0) return steps[r.step] ?? { text: "Done" };
+			return r.step === 0 ? says("PLACEHOLDER7") : { tool: "swarm_wait" };
+		};
+		try {
+			await c.start();
+			const told = (step: number) =>
+				stub.requests.slice(from).find((r) => r.member === "worker-1" && r.turn === 0 && r.step === step);
+			await until(() => told(steps.length) !== undefined && parked(c, "worker-1"), 30_000, "worker-1's posts");
+			c.post({ text: "@worker-1 what is this?" });
+			await until(() => c.board.entries.at(-1)!.from === "worker-1", 30_000, "worker-1's answer");
+			const [one, two] = c.board.entries.filter((e) => e.from === "worker-1");
+			for (const step of [3, 4])
+				expect(JSON.stringify(told(step)!.messages.at(-1))).toContain(
+					`Post not sent: #${one!.seq} and #${two!.seq} say the same, and you have done nothing since.`,
+				);
+			expect(c.board.entries.filter((e) => e.from === "worker-1").map((e) => e.text)).toEqual([
+				"PLACEHOLDER",
+				"PLACEHOLDER2",
+				"PLACEHOLDER5",
+				"PLACEHOLDER6",
+				"PLACEHOLDER7",
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
 
 	it("members get the SWARM.md prompt, tool texts and a shared branch; results count posts and silence", async () => {
 		const cwd = repo();
@@ -4616,6 +4665,32 @@ describe("turns cut short, with real Pi children", () => {
 			await c.stop();
 		}
 	}, 90_000);
+
+	it("does not take the run for stalled while the coordinator waits for its model", async () => {
+		// A real one did, for many minutes: everyone else had done their part, and it was about to go on.
+		let wall = Date.now();
+		hook = () => ({ tool: "swarm_wait" });
+		const c = controller(repo(), {}, [], undefined, undefined, { clock: () => wall });
+		const alerts = () => c.board.entries.filter((e) => e.kind === "alert").map((e) => e.text);
+		try {
+			await c.start();
+			await until(() => c.idle(), 30_000, "everyone idle");
+			c.setSessionBusy(true);
+			wall += 9 * 60_000;
+			c.runMonitor();
+			expect(alerts()).toEqual([]);
+			c.setSessionBusy(false);
+			c.runMonitor();
+			expect(alerts()).toEqual([
+				expect.stringMatching(
+					/^Stall: Every member is parked with nothing unread for 9m, .* Rules hit: no runnable member\./,
+				),
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
 
 	/** A member's Pi process. */
 	const pi = (c: SwarmController, id = "worker-1") =>

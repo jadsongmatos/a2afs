@@ -271,11 +271,18 @@ export interface PlanningOptions {
 	session?: MemberId;
 }
 
+/** How two workers write to one file, for their briefs. A planner that only heard of a space took this folder for one. */
+const inOneFile = (last: string): string[] => [
+	"Two workers that must write to one file while they work do it in a space, a folder of the run that only",
+	"they have: one offers it to the other in a post with share set to a name, and the other agrees in a post",
+	`with the same share. Say in both briefs the name, who offers it, and who ${last} once it is done.`,
+];
+
 /** How this session's agent plans a swarm: the same whether the user asked for one, or only for the work (always.ts). */
 export const howToPlan = (opts: PlanningOptions = {}): string[] => [
 	"Use at most 3 read or ls calls first, just enough to split the work. Then your reply must be one swarm_plan",
 	"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
-	"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished. Every file the goal asks for has an owner among the workers.",
+	"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished. Every file the goal asks for, one with the answer too, has an owner among the workers: the verifier delivers none.",
 	'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
 	`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator", opts.session)}`,
 	...(opts.session ? [`You are @${opts.session} yourself, in this session, so no member may have that id.`] : []),
@@ -289,14 +296,18 @@ export const howToPlan = (opts: PlanningOptions = {}): string[] => [
 	...(opts.git === false
 		? [
 				"This folder is not a git repository: each member will work in a subfolder of its own, with no",
-				"branches or commits, and may read this folder. No member sees another's files until that one sends",
-				"it a copy, so say in the briefs who needs whose. Give each worker distinct outputs, named by their",
-				"path in its own subfolder. At the end, the subfolders are copied into swarm-output/ here.",
+				"branches or commits, and may read this folder but not write in it. No member sees another's files",
+				"until that one sends it a copy, so say in the briefs who needs whose. Give each worker distinct",
+				"outputs, named by their path in its own subfolder. At the end, the subfolders are copied into",
+				"swarm-output/ here.",
+				...inOneFile("saves the file in its own subfolder"),
 			]
 		: [
 				"Name files by their path relative to the repository root (src/app.py), never by absolute path:",
 				"each member works in its own checkout, so an absolute path would point outside it. What a member has",
-				"landed on the team's branch is there for all, and the rest only for those it sends a copy.",
+				"landed on the team's branch is there for all, and the rest only for those it sends a copy. A worker",
+				"can review another's work only once that one has sent it a copy, landed or not: say so in both briefs.",
+				...inOneFile("lands the file"),
 			]),
 ];
 

@@ -2806,6 +2806,7 @@ export class SwarmController implements SwarmSource {
 				done: false,
 				resuming: this.resuming(),
 				endsItself: this.lead === USER,
+				leadBusy: this.sessionAtWork,
 				members: [...this.members.values()].map((m) => ({
 					id: m.plan.id,
 					state: m.state,

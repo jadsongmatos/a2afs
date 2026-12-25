@@ -34,6 +34,7 @@ import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { commandsRan } from "./ran.ts";
 import { agentDir, Registry } from "./registry.ts";
+import { repeats } from "./repeats.ts";
 import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
 
@@ -291,6 +292,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// that starts, and has been read once the turn is going.
 	let mail: ReturnType<typeof mailFor>;
 	pi.on("agent_start", () => {
+		said.did();
 		mail?.taken();
 		mail = undefined;
 	});
@@ -332,7 +334,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// is at when it posts: one that was moved after the tests ran (a wake, or swarm_wait handing over
 	// posts) was not tested. Without git, the workers' files must have been there, unchanged, all through it.
 	const ran = commandsRan({ head: process.env[ENV.reportHead], folder: process.env[ENV.reportFolder] });
+	const said = repeats();
 	pi.on("tool_call", (event, ctx) => {
+		if (event.toolName !== "post_message") said.did();
 		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 		const env = process.env;
 		if (event.toolName === "bash") {
@@ -405,7 +409,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			copy: Type.Optional(
 				Type.Boolean({
 					description:
-						"true sends a copy of your work to those this post is to: in git your latest commit, else the files of your folder as they are now. No teammate sees your work before you send it one",
+						"true sends a copy of your own work to those this post is to: in git your latest commit, else the files of your folder as they are now. No teammate sees your work before you send it one. To ask for a copy of theirs, leave this out and say so in the text",
 				}),
 			),
 			...ASK_FIELDS,
@@ -414,6 +418,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		// (and `ran` says where) before the post is made.
 		executionMode: "sequential",
 		async execute(_id, params) {
+			said.check(params);
 			const work = asked(params);
 			const sent = params.copy ? await copyNow(process.env[ENV.copies]) : undefined;
 			const { entry, note } = await board.post({
@@ -425,6 +430,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				...(params.introduces ? { introduces: params.introduces } : {}),
 				...ran.said(work.review),
 			});
+			said.sent(params, entry.seq);
 			const notes = [sent?.note, note].filter(Boolean).join("\n\n");
 			return { content: text(withNote(postedText(entry), notes)), details: { seq: entry.seq } };
 		},

@@ -146,7 +146,10 @@ describe("what a run still lacks", () => {
 		const missing = "@verifier has not signed off on the last commit of `team` (bbbbbbb): ";
 		for (const [checks, why] of [
 			[[], "a sign-off is a post to @coordinator with kind result that names bbbbbbb"],
-			[[check({ at: A })], "its last sign-off (#9) was posted with its checkout at aaaaaaa, so it covers that"],
+			[
+				[check({ at: A })],
+				"its last sign-off (#9) was posted with its checkout at aaaaaaa, so it covers that commit, not bbbbbbb. @mention it to check bbbbbbb (each wake moves its checkout there) and to sign off with a post to @coordinator with kind result: a message does not count.",
+			],
 			[[check({ ran: false })], "its last sign-off (#9) was posted at bbbbbbb, but none of its commands ran there"],
 			[[check({ named: false })], "its last sign-off (#9) was made at bbbbbbb but must name that commit."],
 			[[check({ found: "good", review: "1", of: [A] })], "its last review (#9) was not of all the work."],
@@ -279,7 +282,9 @@ describe("what a run still lacks", () => {
 		const gap = { text: "app.py is not in its folder.", who: ["coordinator"] };
 		const of = (c: Partial<Check>) => stillMissing(now({ work: all, checks: [check({ at: "h2", ...c })] }));
 		expect(of({})).toEqual([]);
-		expect(of({ at: "h1" })[0]!.text).toBe("Files in the workers' folders changed after @verifier's sign-off (#9).");
+		expect(of({ at: "h1" })[0]!.text).toBe(
+			"Files in the workers' folders changed after @verifier's sign-off (#9). It checks them again, and signs off with a post to @coordinator with kind result: a message does not count.",
+		);
 		expect(of({ gap })).toEqual([
 			{ text: `@verifier's sign-off (#9) does not count: ${gap.text}`, who: ["coordinator"] },
 		]);
@@ -762,6 +767,78 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		// Its words do not take back a fault that it found.
 		await verdict("fault", a);
 		expect((await signs("All good now", a)).note).toContain("If it is gone, post this again with review good.");
+	});
+
+	const ONLY_SAID =
+		"This is a message, so it does not count as a sign-off. If you have checked all of the work and it is good, post that again with kind result and review good.";
+
+	it("tells a verifier that has just tested the latest work that a message is no sign-off", async () => {
+		const t = await inGit();
+		const says = async (text: string, tested: string, to = "coordinator", id = "verifier") =>
+			(await t.post(id, { to: [to], text }, { tested })).note;
+		expect(await says(`I start at ${t.base.slice(0, 7)}`, t.base)).toBeUndefined();
+		const a = t.commit("worker-1", "a.py", "a\n", "Add a");
+		t.land("worker-1");
+		t.git("verifier", "checkout", "-q", "--detach", a);
+		const sha = a.slice(0, 7);
+		expect(await says(`Signed off at ${sha}`, a)).toBe(ONLY_SAID);
+		// These are about something else: they name no commit, or come before its tests, or are not for the lead.
+		expect(await says("Which input do you mean?", a)).toBeUndefined();
+		expect(await says(`I will check ${sha}`, t.base)).toBeUndefined();
+		expect(await says(`Is ${sha} all of it?`, a, "worker-1")).toBeUndefined();
+		expect(await says(`${sha} is in`, a, "coordinator", "worker-1")).toBeUndefined();
+		// Once it has said what it found there, it may write more about it.
+		const found: Draft = { kind: "result", to: ["coordinator"], text: `Checked ${sha}`, review: `good ${a}` };
+		await t.post("verifier", found, { tested: a });
+		expect(await says(`As I said, ${sha} is good`, a)).toBeUndefined();
+		// That was of another state of the work.
+		const b = t.commit("worker-1", "b.py", "b\n", "Add b");
+		t.land("worker-1");
+		t.git("verifier", "checkout", "-q", "--detach", b);
+		expect(await says(`Signed off at ${b.slice(0, 7)}`, b)).toBe(ONLY_SAID);
+	});
+
+	it("tells it so without git too, once it has run something on the workers' files", async () => {
+		const root = mkdtempSync(join(tmpdir(), "swarm-folders-"));
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		for (const id of IDS) mkdirSync(join(root, id));
+		const t = await reviewsOf(
+			() => "folders",
+			(id) => ({ cwd: join(root, id) }),
+		);
+		const files = () => Object.fromEntries(folderFiles(join(root, "verifier")));
+		const says = async (ran = { before: files(), after: files() }) =>
+			(await t.post("verifier", { to: ["coordinator"], text: "All good" }, { ran })).note;
+		expect(await says()).toBeUndefined();
+		writeFileSync(join(root, "worker-1", "a.py"), "a\n");
+		expect(await says()).toBeUndefined();
+		cpSync(join(root, "worker-1"), join(root, "verifier"), { recursive: true });
+		expect(await says({ before: {}, after: files() })).toBeUndefined();
+		expect(await says()).toBe(ONLY_SAID);
+	});
+
+	it("tells a worker that sends its files when another has one of them too, and not the same", async () => {
+		const root = mkdtempSync(join(tmpdir(), "swarm-folders-"));
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		for (const id of IDS) mkdirSync(join(root, id));
+		const t = await reviewsOf(
+			() => "folders",
+			(id) => ({ cwd: join(root, id) }),
+		);
+		const save = (id: string, path: string, text: string) => writeFileSync(join(root, id, path), text);
+		const sends = async (id: string) =>
+			(await t.post(id, await t.withCopy(id, { to: ["verifier"], text: "Here are my files" }))).note;
+		save("worker-1", "table.py", "real\n");
+		save("worker-2", "table.py", "stub\n");
+		save("worker-3", "docs.md", "docs\n");
+		// Only the verifier was told, and it can change neither: the run could not end.
+		expect(await sends("worker-2")).toBe(
+			"@worker-1 and @worker-2 have different versions of table.py, and nobody can sign off while the run would deliver more than one. Where the file is not yours, delete it from your folder, or put its author's version there, then send a new copy.",
+		);
+		expect(await sends("worker-3")).toBeUndefined();
+		expect((await t.post("worker-2", { to: ["verifier"], text: "Which one do you need?" })).note).toBeUndefined();
+		save("worker-2", "table.py", "real\n");
+		expect(await sends("worker-2")).toBeUndefined();
 	});
 
 	it("without git, goes by the files that a reviewer ran something on", async () => {

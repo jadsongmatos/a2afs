@@ -18,7 +18,7 @@
 import { join } from "node:path";
 import type { BoardRequest } from "../board/files.ts";
 import { parseMentions } from "../board/mentions.ts";
-import { reviewIn, subjectOf, subjectWords, verdictOf } from "../board/review.ts";
+import { NO_REVIEW, reviewIn, subjectOf, subjectWords, verdictOf } from "../board/review.ts";
 import type { BoardDraft, LocalBoard } from "../board/store.ts";
 import type { ReviewTasks, TaskWork, Work } from "../board/tasks.ts";
 import { type BoardEntry, type MemberId, USER } from "../types.ts";
@@ -92,6 +92,10 @@ interface Made {
 	files?: Map<string, string>;
 	gap?: Unmet;
 }
+
+/** To a verifier whose message reads like a sign-off, and is none. */
+const ONLY_SAID =
+	"This is a message, so it does not count as a sign-off. If you have checked all of the work and it is good, post that again with kind result and review good.";
 
 const no = (why: string) => new Error(`Post not sent: ${why}`);
 const unique = <T>(xs: Iterable<T>): T[] => [...new Set(xs)];
@@ -327,17 +331,45 @@ export class Reviews {
 	/**
 	 * A check came from its author's own session, which says what its last command ran on. Gives what the
 	 * author is to know: which work it counts for, when nobody had asked for it, and why it does not
-	 * count, or not for the latest work.
+	 * count, or not for the latest work. Of any other post, what keeps such a check from being made.
 	 */
 	async ranOn(e: BoardEntry, ran: Ran): Promise<string | undefined> {
 		const made = this.made.get(e.seq);
-		if (!made) return undefined;
+		if (!made) return (await this.onlySaid(e, ran).catch(() => false)) ? ONLY_SAID : this.twoVersions(e);
 		const of = made.unasked && `This counts as a review of the work in ${whose(made.unasked)}.`;
 		const closed = await this.unseen(made).catch(() => []);
 		const not =
 			closed.length &&
 			`It does not count for the work of ${names(closed)}, which was not opened to you: ask for a copy to review that too.`;
 		return [of, not, await this.shortOf(e, made, ran)].filter(Boolean).join(" ") || undefined;
+	}
+
+	/**
+	 * Whether a message may be meant as its author's sign-off: a verifier's to the lead, right after it
+	 * tested the latest work, which it has not signed off. Only a result counts (onPost), and a verifier
+	 * that does not know waits for a run that cannot end. In git a sign-off names the commit, so one that
+	 * does not is some other message.
+	 */
+	private async onlySaid(e: BoardEntry, { tested, ran }: Ran): Promise<boolean> {
+		const m = this.host.members().find((x) => x.id === e.from && x.verifier);
+		if (!m || e.kind !== "message" || !e.to.includes(this.host.lead)) return false;
+		const team = this.host.team();
+		const state = await this.state();
+		const { entries } = this.host.board;
+		if (!state || entries.some((x) => x.from === m.id && this.made.get(x.seq)?.at === state)) return false;
+		if (typeof team === "object") return state !== team.base && tested === state && e.text.includes(short(state));
+		const files = [...this.teamFiles()].map(([path, versions]) => [path, [...versions.keys()][0]!] as const);
+		return files.length > 0 && files.every(([path, print]) => ran?.before[path] === print && ran.after[path] === print);
+	}
+
+	/** Without git: that a worker sends a copy with a file that another worker has too, and not the same. */
+	private twoVersions(e: BoardEntry): string | undefined {
+		if (!e.copy || this.host.team() !== "folders") return undefined;
+		const conflict = conflictIn(
+			new Map([...this.teamFiles()].filter(([, v]) => [...v.values()].flat().includes(e.from))),
+		);
+		if (!conflict) return undefined;
+		return `${conflict}, and nobody can sign off while the run would deliver more than one. Where the file is not yours, delete it from your folder, or put its author's version there, then send a new copy.`;
 	}
 
 	/** Whose work a check was to be of, and was not open to its author. */
@@ -484,7 +516,10 @@ export class Reviews {
 
 	private taskOf(seq: number): TaskWork {
 		const task = this.host.tasks().workOn(seq);
-		if (!task) throw no(`#${seq} belongs to no task. Set review to the number of the brief that asked for the work.`);
+		if (!task)
+			throw no(
+				`#${seq} belongs to no task. Set review to the number of the brief that asked for the work. ${NO_REVIEW}`,
+			);
 		if (task.review) throw no(`#${task.n} is a review itself. Set review to the task that it checks, or to all.`);
 		return task;
 	}

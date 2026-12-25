@@ -70,6 +70,7 @@ import {
 	textFile,
 } from "../ninep/tree.ts";
 import { ALL, type BoardEntry, type MemberId, type MemberView, USER } from "../types.ts";
+import { subjectOf } from "./review.ts";
 import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
 import { type Came, type ReviewTasks, type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
 import { dueBy, withTask } from "./work.ts";
@@ -1038,10 +1039,15 @@ export class BoardFiles {
 
 	/**
 	 * A brief about a task that the member has, with what it says of that work (work.ts): the board works
-	 * the same out, to check the signature. Without a ref, it is about the member's one open task.
+	 * the same out, to check the signature. Without a ref, it is about the task whose review it asks for,
+	 * if that is the member's own, and else about the one that the member has open.
 	 */
 	private async aboutTask(c: Client, d: Draft): Promise<Draft> {
-		const t = parseHeld(await c.ask(`agents/${this.member}/ctl`, `task${d.ref ? ` ${d.ref}` : ""}`));
+		const held = async (n?: number) =>
+			parseHeld(await c.ask(`agents/${this.member}/ctl`, n === undefined ? "task" : `task ${n}`));
+		const checked = d.ref || d.whole ? undefined : subjectOf(d.review);
+		const own = checked && "task" in checked ? await held(checked.task) : undefined;
+		const t = own ?? (await held(d.ref || undefined));
 		if (!t) return d;
 		const due = dueBy(d.due, t.due);
 		// To ask for a review is not to share the work out: no one had it before (store.ts, workOf).

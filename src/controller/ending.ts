@@ -293,7 +293,11 @@ function unsignedBy(run: RunNow, verifier: MemberId): Unmet | undefined {
 			};
 		if (!last) return { text: `@${verifier} has not signed off (${post}).`, who };
 		const sign = `@${verifier}'s sign-off (#${last.seq})`;
-		if (last.at !== work.head) return { text: `Files in the workers' folders changed after ${sign}.`, who };
+		if (last.at !== work.head)
+			return {
+				text: `Files in the workers' folders changed after ${sign}. It checks them again, and signs off with ${post}: a message does not count.`,
+				who,
+			};
 		if (last.gap) return { text: `${sign} does not count: ${last.gap.text}`, who: last.gap.who };
 		if (last.ran) return { text: `@${verifier} has not signed off on the workers' files: ${partly}.`, who };
 		return {
@@ -310,7 +314,7 @@ function unsignedBy(run: RunNow, verifier: MemberId): Unmet | undefined {
 		);
 	if (last.at !== work.head)
 		return why(
-			`its last sign-off (#${last.seq}) was posted with its checkout at ${short(last.at)}, so it covers that commit, not ${sha}. @mention it to check ${sha}: each wake moves its checkout there.`,
+			`its last sign-off (#${last.seq}) was posted with its checkout at ${short(last.at)}, so it covers that commit, not ${sha}. @mention it to check ${sha} (each wake moves its checkout there) and to sign off with ${post}: a message does not count.`,
 		);
 	if (!last.ran)
 		return why(

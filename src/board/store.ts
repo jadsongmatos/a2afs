@@ -17,7 +17,7 @@ import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { ALL, type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
-import { reviewIn, subjectWords } from "./review.ts";
+import { NO_REVIEW, reviewIn, subjectWords } from "./review.ts";
 import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
 
 export interface BoardDraft {
@@ -378,7 +378,11 @@ export class LocalBoard implements BoardBackend {
 			);
 		const review = whole ? task?.review : own;
 		if (task && !asked.length)
-			throw new Error(`Post not sent: name the agent that you ask for a part of #${task.n} in to.`);
+			throw new Error(
+				own
+					? `Post not sent: it has review, so it asks for a review. Name in to who is to give it. ${NO_REVIEW}`
+					: `Post not sent: name the agent that you ask for a part of #${task.n} in to.`,
+			);
 		const due = dueBy(draft.due, task?.due);
 		if (due !== undefined && !(due <= DUE_MAX))
 			throw new Error("Post not sent: due is too far off. Leave it out for no limit.");

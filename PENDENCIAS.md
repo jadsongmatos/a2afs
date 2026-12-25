@@ -43,7 +43,6 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 ### Nunca testado
 
-- Com um modelo de verdade, dois agentes combinarem um espaço ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Pedir, mandar e revisar uma cópia [já rodou](#execução-com-modelo-de-verdade).
 - Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
 - Entre duas máquinas de verdade, e no macOS.
 
@@ -136,7 +135,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1009 testes. Na última suíte completa, em 25 de dezembro, 1007 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1020 testes. Na última suíte completa, em 25 de dezembro, 1018 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -414,12 +413,23 @@ Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o
   - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
   - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
 
-Na noite de 25 de dezembro de 2026, três execuções com um modelo pequeno da API da NVIDIA testam a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho). O resultado abaixo é parcial: elas ainda não terminaram.
+Na noite de 25 de dezembro de 2026, três execuções com um modelo pequeno da API da NVIDIA testaram a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho). Nenhuma chegou ao `swarm_finish`, porque a API passou a recusar tudo, e eu parei as três. Os arquivos entregues estavam certos nas três, e os 96 posts tinham assinatura válida. Uma segunda rodada, com outros dois modelos pequenos da mesma API, ainda está em andamento.
 
 - **Quem precisa do trabalho de outro pede uma cópia.** Aconteceu nas três: para revisar o programa do outro, para usar um arquivo dele e para dar a você uma opinião sobre o que ele escrevia.
 - **As recusas ensinam o caminho.** Um agente deu parecer sobre um programa que só tinha visto na branch da equipe. O parecer foi recusado, ele pediu a cópia, recebeu e postou de novo. Outro esqueceu de anexar a cópia e a mandou na tentativa seguinte.
 - **Ninguém viu trabalho fechado,** em nenhuma das chamadas de ferramentas até aqui.
-- **Um defeito apareceu, ainda sem conserto:** um agente com duas tarefas abertas pediu a revisão da tarefa 2, e o quadro recusou o pedido por não saber de qual das duas ele falava. O modelo se perdeu ali e passou a postar textos vazios.
+- **Dois agentes combinaram um espaço por conta própria,** na segunda rodada: um ofereceu a pasta depois que o Pi recusou a escrita fora da dele, o outro concordou, e os dois puseram ali as suas linhas do arquivo comum.
+
+Defeitos que apareceram, já consertados:
+
+- Um agente com uma tarefa sua e uma revisão que lhe pediram não conseguia pedir a revisão do que fez: o quadro não sabia de qual das duas ele falava. A revisão que lhe pediram não conta mais ao lado da tarefa dele.
+- Um modelo perdido postava o mesmo texto sem parar. O terceiro post igual seguido, sem nada feito entre eles, é recusado.
+- Um pedido de revisão sem destinatário não ia para ninguém. Agora é recusado.
+- Um verificador escrevia "está certo" numa mensagem comum, que não conta como aprovação. Agora ele é avisado na hora.
+- O monitor dava a execução por parada enquanto o coordenador só esperava o modelo dele responder.
+- O plano deixava sem dono o arquivo com a resposta, e não dizia como dois agentes escrevem no mesmo arquivo.
+- Um arquivo que o coordenador pôs numa pasta inventada, com o nome de um colega, parecia ser trabalho dele. O acesso é recusado, e a recusa diz que ninguém trabalha ali.
+- Dois agentes tinham versões diferentes do mesmo arquivo, e só o verificador era avisado. Agora quem manda a cópia também é.
 
 ## Agentes: SOUL.md e memory.md
 
@@ -615,7 +625,7 @@ O código está em `src/ns.ts`, `src/copy.ts` e `src/controller/sharing.ts`.
 
 Conferido:
 
-- `test/sharing.test.ts`, com 15 testes: o que cada agente vê, quais arquivos e commits estão fechados, a cópia e o espaço. Os testes das revisões, do fim da execução, das proteções e dos arquivos servidos têm casos da regra.
+- `test/sharing.test.ts`, com 16 testes: o que cada agente vê, quais arquivos e commits estão fechados, a cópia e o espaço. Os testes das revisões, do fim da execução, das proteções e dos arquivos servidos têm casos da regra.
 - Com o Pi de verdade e um modelo falso: um agente é recusado, pede a cópia, recebe e só então vê, com e sem git; dois agentes combinam um espaço; e, sem git, o verificador confere o que os outros lhe mandaram.
 - 52 defeitos postos de propósito, um de cada vez. Os testes notaram 50 na primeira vez. Faltavam dois casos, que entraram nos testes, e os outros dois também são notados.
 

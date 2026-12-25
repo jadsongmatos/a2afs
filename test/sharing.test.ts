@@ -137,6 +137,29 @@ describe("the files that are closed to an agent", () => {
 		expect(closedWork(nsFile(dir, "worker-2"))(join(dir, "folders", "worker-1"))).toMatch(/share a space with you\.$/);
 	});
 
+	it("are not in a folder with an agent's name beside them, where someone took them to be", () => {
+		// A coordinator that wrote both workers' files itself put them there, and told the verifier that
+		// they were the workers'.
+		const dir = run();
+		const file = nsFile(dir, "worker-2");
+		for (const id of ["worker-1", "worker-2"]) save(nsFile(dir, id), nsText(emptyNs(id)));
+		const [guess, own] = ["worker-1", "worker-2"].map((id) => join(dir, id, "a.py")) as [string, string];
+		const why = closedWork(file);
+		expect(why(guess)).toBe(
+			`${guess} is not where @worker-1 works, and nothing in it is its work. Ask @worker-1 on the board to send you a copy, or to share a space with you.`,
+		);
+		expect(why(own)).toBeUndefined();
+		expect(why(join(dir, "worker-9", "a.py"))).toBeUndefined();
+		const at = join(dir, copyPath("worker-1", HASH));
+		save(
+			file,
+			nsText({ ...emptyNs("worker-2"), copies: [{ by: "worker-1", what: `files ${HASH}`, post: 3 }], gone: [] }),
+		);
+		expect(why(guess)).toBe(
+			`${guess} is not where @worker-1 works. You see the copy that it sent you in #3: its files are in ${at}. For its work as it is now, ask @worker-1 for another.`,
+		);
+	});
+
 	it("are closed by way of a link too", () => {
 		const dir = run();
 		save(join(dir, "folders", "worker-1", "a.py"), "a\n");
@@ -158,6 +181,7 @@ describe("the files that are closed to an agent", () => {
 				copies: [
 					{ by: "worker-1", what: `files ${older}`, post: 3 },
 					{ by: "worker-1", what: `files ${newer}`, post: 5 },
+					{ by: "worker-1", what: `files ${newer}`, post: 6 },
 				],
 				spaces: [{ name: "parser", with: ["worker-1"], post: 7 }],
 				gone: ["worker-4"],
@@ -174,7 +198,7 @@ describe("the files that are closed to an agent", () => {
 		expect(spacesIn(file)).toEqual([join(dir, "shared", "parser")]);
 		// Where its author works on stays closed: what it sent is the copy.
 		expect(why(join(dir, "folders", "worker-1", "a.py"))).toBe(
-			`${join(dir, "folders", "worker-1", "a.py")} is where @worker-1 works. You see the copy that it sent you in #5: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
+			`${join(dir, "folders", "worker-1", "a.py")} is where @worker-1 works. You see the copy that it sent you in #6: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
 		);
 		expect(why(join(dir, "copies"))).toContain(
 			`opened to it: ${at(older)}, ${at(newer)}, ${join(dir, "shared", "parser")}.`,
