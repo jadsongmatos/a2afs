@@ -405,6 +405,11 @@ Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o
   - O modelo da sessão punha os workers no seu checkout por conta própria. Agora só você escolhe isso, no menu do plano ou num arquivo de plano.
   - Com o checkout dividido, o verificador era mandado conferir o commit de antes da execução.
   - Os dois workers conferiram o trabalho um do outro, e a resposta formal era recusada, porque o pedido tinha sido feito em palavras. Agora [ninguém precisa pedir](#revisão-e-conclusão-como-tarefas).
+- **Com os consertos, a primeira tarefa rodou de novo em 25 de dezembro:** as 7 conferências do enxame passaram, e ele terminou como `done` em 9 min. As do trabalho pequeno na sessão, que tinham passado na primeira vez, não rodaram de novo: a API passou a recusar todos os pedidos (429).
+  - O plano deu uma worktree a cada worker, e não o seu checkout.
+  - Cada worker conferiu o programa do outro e respondeu `good` sem pedido formal. As duas respostas foram aceitas.
+  - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
+  - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
 
 ## Agentes: SOUL.md e memory.md
 
