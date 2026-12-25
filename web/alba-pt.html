@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alba em português</title>
+<!--
+Assistente de voz em português no navegador: LFM3-Audio-2B (Liquid AI) em WebGPU, num arquivo só.
+Os pesos (cerca de 2,4 GB) vêm do Hugging Face na primeira vez e ficam no cache do navegador.
+
+Vem do Alba (https://github.com/Echolonius/alba-duplex-research, MIT): os tempos de conversa (app/config.py),
+as regras de turno e de interrupção (app/conductor.py), o Silero VAD e o Smart Turn (app/listen.py), a amostragem
+MaskGIT e o codec em fluxo (app/fast_audio.py). NÃO vem o modelo duplex de passos de 80 ms: ele depende de um LoRA
+treinado só em inglês. Aqui o microfone nunca fecha e quem decide a vez são as regras do Alba, não o modelo.
+
+Um modelo, três papéis, porque o chat de voz direto do LFM3-Audio só fala inglês:
+  fala -> texto   "Perform ASR in Portuguese."
+  texto -> texto  a resposta, com <think></think> já fechado
+  texto -> fala   "Perform TTS in Portuguese using a female voice."
+
+Parâmetros da URL: ?pesos=<url>/  pasta local com os arquivos do modelo (mesma árvore do repositório)
+                   ?libs=<url>/   pasta local com as bibliotecas
+                   ?subgrupos=1   religa os subgroups da GPU (mais rápido, mas veja o aviso no código)
+Licenças: código MIT; pesos LFM Open License v1.0; Silero VAD MIT; Smart Turn BSD-2-Clause.
+-->
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f5;--fg:#1b2420;--mut:#65716b;--line:#d8ded9;--card:#fff;--you:#b4552d;--alba:#1f7a5c;--bad:#a32020}
+@media (prefers-color-scheme:dark){:root{--bg:#121614;--fg:#e6ebe7;--mut:#93a09a;--line:#2b332f;--card:#1a201d;--you:#e58a5f;--alba:#5cc79f;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 48px;display:grid;gap:16px}
+h1{font-size:1.5rem;margin:0}
+p{margin:0}
+.mut{color:var(--mut);font-size:.875rem}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,select,input[type=text],textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-height:44px}
+button{cursor:pointer}
+button.main{background:var(--alba);border-color:var(--alba);color:var(--bg);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--alba);outline-offset:2px}
+#state{font-size:1.125rem;font-weight:600}
+#err{color:var(--bad);white-space:pre-wrap}
+progress{width:100%;accent-color:var(--alba)}
+canvas{width:100%;height:120px;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+.key b{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+#log{display:grid;gap:10px;min-height:80px}
+#log div{padding-left:12px;border-left:3px solid var(--alba);overflow-wrap:anywhere}
+#log div.you{border-color:var(--you)}
+#log div.cut{opacity:.75}
+form{display:flex;gap:8px}
+form input{flex:1;min-width:0}
+details{border-top:1px solid var(--line);padding-top:12px}
+summary{cursor:pointer}
+textarea{width:100%;min-height:110px}
+label{display:block;margin:12px 0 4px}
+label.in{display:flex;gap:8px;align-items:center;margin:12px 0}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Alba em português</h1>
+<p class="mut">Ouve enquanto fala. Tudo roda neste computador; o som do microfone não sai dele.</p>
+</header>
+<div class="row">
+<button id="go" class="main">Baixar o modelo e começar</button>
+<button id="stop" hidden>Encerrar</button>
+<span id="state" role="status">Parada</span>
+</div>
+<progress id="bar" max="1" value="0" hidden></progress>
+<p id="info" class="mut">A primeira vez baixa cerca de 2,4 GB. Depois, os arquivos vêm do cache.</p>
+<p id="err" role="alert"></p>
+<canvas id="lane" aria-label="Linha do tempo com a sua voz e a da Alba"></canvas>
+<p class="mut key"><b style="background:var(--you)"></b>Você &nbsp; <b style="background:var(--alba)"></b>Alba</p>
+<div id="log" aria-live="polite"></div>
+<form id="say"><input id="txt" type="text" placeholder="Ou escreva aqui" aria-label="Mensagem escrita" disabled><button id="send" disabled>Enviar</button></form>
+<p id="perf" class="mut"></p>
+<details>
+<summary>Ajustes</summary>
+<label for="voice">Voz</label>
+<select id="voice"><option value="female">Feminina</option><option value="male">Masculina</option></select>
+<label class="in"><input id="phones" type="checkbox"> Estou de fones: interromper fica mais fácil</label>
+<label class="in"><input id="aham" type="checkbox"> Dizer "aham" baixinho enquanto eu falo</label>
+<label for="sys">Quem é a assistente (vale a partir da próxima conversa)</label>
+<textarea id="sys">Você é a Alba, uma assistente de voz brasileira, simpática e direta. Responda sempre em português do Brasil, em uma ou duas frases curtas, como numa conversa falada, sem listas, emojis nem markdown. Escreva os números por extenso. Se não souber, diga que não sabe.</textarea>
+</details>
+</main>
+
+<!-- ============ contas de som, usadas pelos dois workers ============ -->
+<script type="text/plain" id="src-dsp">
+class FFT{ // qualquer tamanho com fatores pequenos (400 e 1280 aqui)
+  constructor(n){this.n=n;this.c=new Float64Array(n);this.s=new Float64Array(n);
+    for(let i=0;i<n;i++){this.c[i]=Math.cos(2*Math.PI*i/n);this.s[i]=-Math.sin(2*Math.PI*i/n)}
+    this.f=[];for(let p=2,m=n;m>1;)if(m%p===0){this.f.push(p);m/=p}else p++;
+    this.R=new Float64Array(n);this.I=new Float64Array(n);this.tr=new Float64Array(8);this.ti=new Float64Array(8)}
+  run(re,im){this.a=re;this.b=im;this.rec(this.n,0,1,0,0)}
+  rec(n,off,st,out,d){const{R,I,c,s,tr,ti,n:N}=this;
+    if(n===1){R[out]=this.a[off];I[out]=this.b[off];return}
+    const p=this.f[d],m=n/p,k1=N/n,kp=N/p;
+    for(let q=0;q<p;q++)this.rec(m,off+q*st,st*p,out+q*m,d+1);
+    for(let k=0;k<m;k++){
+      for(let q=0;q<p;q++){const j=out+q*m+k,w=q*k*k1%N;tr[q]=R[j]*c[w]-I[j]*s[w];ti[q]=R[j]*s[w]+I[j]*c[w]}
+      for(let r=0;r<p;r++){let x=0,y=0;for(let q=0;q<p;q++){const w=q*r*kp%N;x+=tr[q]*c[w]-ti[q]*s[w];y+=tr[q]*s[w]+ti[q]*c[w]}
+        R[out+r*m+k]=x;I[out+r*m+k]=y}}}
+}
+const hann=n=>Float64Array.from({length:n},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/n));
+const F400=new FFT(400),H400=hann(400);
+function melBank(n){ // filtros Slaney, 0 a 8 kHz, 201 faixas
+  const L=Math.log(6.4)/27,h2m=f=>f>=1000?15+Math.log(f/1000)/L:3*f/200,m2h=m=>m>=15?1000*Math.exp(L*(m-15)):200*m/3;
+  const e=Array.from({length:n+2},(_,i)=>m2h(h2m(8000)*i/(n+1)));
+  return Array.from({length:n},(_,i)=>{const w=[];for(let k=0;k<201;k++){const f=k*40,
+    v=Math.min((f-e[i])/(e[i+1]-e[i]),(e[i+2]-f)/(e[i+2]-e[i+1]));if(v>0)w.push([k,v*2/(e[i+2]-e[i])])}return w})}
+function logMel(x,bank,frames,floor){ // -> [mel][quadro], achatado
+  const n=bank.length,out=new Float32Array(n*frames),re=new Float64Array(400),im=new Float64Array(400),P=new Float64Array(201);
+  for(let t=0;t<frames;t++){for(let i=0;i<400;i++)re[i]=(x[t*160+i]||0)*H400[i];
+    F400.run(re,im);for(let k=0;k<201;k++)P[k]=F400.R[k]**2+F400.I[k]**2;
+    for(let m=0;m<n;m++){let s=0;for(const[k,w]of bank[m])s+=w*P[k];out[m*frames+t]=Math.log10(Math.max(s,floor))}}
+  return out}
+async function load(url,size,cacheable,onBytes){ // com cache e progresso
+  const counted=r=>{if(!r.ok)throw Error(`${r.status} ao baixar ${url}`);
+    return r.body.pipeThrough(new TransformStream({transform(c,k){onBytes(c.byteLength);k.enqueue(c)}}))};
+  const store=cacheable&&globalThis.caches?await caches.open('alba-pt-1').catch(()=>null):null;
+  if(store){const hit=await store.match(url);
+    if(hit){const b=new Uint8Array(await hit.arrayBuffer());if(!size||b.length===size){onBytes(b.length);return b}await store.delete(url)}
+    let got=0;const track=onBytes;onBytes=n=>{got+=n;track(n)};
+    try{await store.put(url,new Response(counted(await fetch(url))));const r=await store.match(url);
+      const b=new Uint8Array(await r.arrayBuffer());if(size&&b.length!==size){await store.delete(url);throw Error('arquivo incompleto')}return b}
+    catch(e){console.warn('sem cache para',url,e);track(-got);got=0}}
+  const r=await fetch(url),rd=counted(r).getReader();
+  if(!size)return new Uint8Array(await new Response(new ReadableStream({async pull(c){const{done,value}=await rd.read();done?c.close():c.enqueue(value)}})).arrayBuffer());
+  const b=new Uint8Array(size);let n=0;for(;;){const{done,value}=await rd.read();if(done)break;b.set(value,n);n+=value.length}
+  if(n!==size)throw Error(`${url}: vieram ${n} bytes de ${size}`);return b}
+</script>
+
+<!-- ============ ouvido: Silero VAD + Smart Turn, na CPU, sem esperar a GPU ============ -->
+<script type="text/plain" id="src-ear">
+let vad,turn,state,ctx=new Float32Array(64),busy=Promise.resolve();
+const bank80=melBank(80),sr=()=>new ort.Tensor('int64',BigInt64Array.of(16000n),[]);
+const once=f=>busy=busy.then(f).catch(e=>postMessage({t:'err',m:'ouvido: '+(e.message||e)}));
+async function hear(x){
+  const i=new Float32Array(576);i.set(ctx);i.set(x,64);ctx=x.slice(-64);
+  const r=await vad.run({input:new ort.Tensor('float32',i,[1,576]),state,sr:sr()});state=r.stateN;
+  let e=0;for(const v of x)e+=v*v;
+  postMessage({t:'frame',p:r.output.data[0],rms:Math.sqrt(e/x.length),pcm:x},[x.buffer])}
+async function done({pcm,k}){ // terminou de falar? últimos 8 s, com zeros antes
+  const N=128000,x=new Float32Array(N);x.set(pcm.subarray(-N),N-Math.min(N,pcm.length));
+  let m=0,v=0;for(const a of x)m+=a;m/=N;for(const a of x)v+=(a-m)**2;const g=1/Math.sqrt(v/N+1e-7);
+  const y=new Float32Array(N+400);for(let i=0;i<N+400;i++){let j=i-200;if(j<0)j=-j;if(j>=N)j=2*N-2-j;y[i]=(x[j]-m)*g}
+  const f=logMel(y,bank80,800,1e-10);let top=-1e9;for(const a of f)if(a>top)top=a;
+  for(let i=0;i<f.length;i++)f[i]=(Math.max(f[i],top-8)+4)/4;
+  const r=await turn.run({input_features:new ort.Tensor('float32',f,[1,80,800])});postMessage({t:'turn',k,s:r.logits.data[0]})}
+onmessage=async({data:d})=>{
+  if(d.t==='load')try{
+    ort.env.wasm.wasmPaths=d.ortBase;ort.env.wasm.numThreads=1;ort.env.logLevel='error';
+    const mk=async u=>ort.InferenceSession.create(await load(u,0,d.cache,()=>{}),{executionProviders:['wasm']});
+    vad=await mk(d.vad);turn=await mk(d.turn);state=new ort.Tensor('float32',new Float32Array(256),[2,1,128]);
+    postMessage({t:'ready'})}catch(e){postMessage({t:'fail',m:String(e.message||e)})}
+  if(d.t==='mic')d.port.onmessage=e=>once(()=>hear(e.data));
+  if(d.t==='turn')once(()=>done(d))};
+</script>
+
+<!-- ============ cérebro: os quatro grafos do LFM3-Audio, na GPU ============ -->
+<script type="text/plain" id="src-brain">
+const S={},ID={bos:124894,end:124900,think:124902,audio:125031,frame:125032,audioStart:125012,textEnd:125014,mixed:125015};
+const EOS=2016,Q=12,V=2017,CTX=20; // CTX: quadros de contexto com que o codec em blocos dá o mesmo som que inteiro
+let tok,half,job=null,queue=Promise.resolve(),bank128=melBank(128);
+const ch=new MessageChannel(),wait=[];ch.port1.onmessage=()=>wait.shift()();
+const tick=()=>new Promise(r=>{wait.push(r);ch.port2.postMessage(0)}); // deixa entrar o "cancele"
+const enc=t=>tok.encode(t,{add_special_tokens:false}).ids,dec=i=>tok.decode(i,{skip_special_tokens:true});
+class Cut extends Error{}
+const alive=async j=>{await tick();if(j&&j.dead)throw new Cut()};
+const T=(t,d,s)=>new ort.Tensor(t,d,s),big=a=>BigInt64Array.from(a,BigInt);
+
+// memória do modelo: {t: tensores, n: posições, keep: não apagar ao avançar}
+function blank(){const t={};for(const n of S.dec.inputNames)if(n.startsWith('past')){const c=n.includes('conv'),len=c?2048*7:0;
+  t[n]=T(half?'float16':'float32',half?new(globalThis.Float16Array||Uint16Array)(len):new Float32Array(len),c?[1,2048,7]:[1,4,0,128])}
+  return{t,n:0,keep:false}}
+const drop=c=>{if(c)for(const x of Object.values(c.t))x.dispose()};
+async function step(ids,c,{feat,codes,want='logits'}={}){
+  const k=ids.length,f={input_ids:T('int64',big(ids),[1,k]),attention_mask:T('int64',new BigInt64Array(c.n+k).fill(1n),[1,c.n+k]),
+    position_ids:T('int64',big(ids.map((_,i)=>c.n+i)),[1,k]),audio_features:feat||T('float32',new Float32Array(0),[0,2048]),
+    audio_out_codes:T('int64',codes?big(codes):new BigInt64Array(0),[codes?codes.length/Q:0,Q]),logits_to_keep:T('int64',big([1]),[1]),...c.t};
+  const names=S.dec.outputNames.filter(n=>n.startsWith('present')||n===want),r=await S.dec.run(f,names),t={};
+  for(const n of S.dec.inputNames)if(n.startsWith('past'))t[n]=r[n.replace('past_conv','present_conv').replace('past_key_values','present')];
+  if(!c.keep)drop(c);
+  const o=r[want],v=o.data;return{v,c:{t,n:c.n+k,keep:false}}}
+async function prefill(ids,c,o={}){let r;const size=o.feat?ids.length:1024;
+  for(let i=0;i<ids.length;i+=size){r=await step(ids.slice(i,i+size),c,o);c=r.c}return r}
+
+// inícios que se repetem (instruções, conversa até aqui). As convoluções do modelo só guardam o último estado, então
+// a memória não volta para o meio: guardam-se cópias em pontos fixos e só se avança a partir delas.
+let snaps=[];
+const starts=(a,b)=>a.length<=b.length&&a.every((x,i)=>x===b[i]);
+async function upTo(ids,o){ // memória exatamente em ids
+  let best=null;for(const s of snaps)if(starts(s.ids,ids)&&(!best||s.ids.length>best.ids.length))best=s;
+  if(best&&best.ids.length===ids.length){snaps=snaps.filter(s=>s!==best).concat(best);return best.c}
+  const r=await prefill(ids.slice(best?best.ids.length:0),best?best.c:blank(),o);r.c.keep=true;
+  snaps.push({ids,c:r.c});while(snaps.length>8)drop(snaps.shift().c);return r.c}
+
+async function write(j,first,c,max,onText){ // texto guloso; onText(texto até aqui) é esperado
+  const ids=[];let r=await prefill(first,c.c,c.o);
+  try{for(;;){await alive(j);
+    const l=r.v;l[ID.mixed]=l[ID.audioStart]=-1e9;let b=0;for(let i=1;i<l.length;i++)if(l[i]>l[b])b=i;
+    if(b===ID.end||b===ID.textEnd||b===ID.think||ids.length>=max)break;
+    ids.push(b);if(onText)await onText(dec(ids));r=await step([b],r.c)}
+  }finally{drop(r.c)}
+  return dec(ids)}
+
+async function transcribe(j,pcm){
+  let out='';const head=await upTo([ID.bos,...enc('<|im_start|>system\nPerform ASR in Portuguese.<|im_end|>\n<|im_start|>user\n')]);
+  for(let a=0;a<pcm.length;a+=16000*28){const x=pcm.subarray(a,a+16000*28);if(x.length<1600)break;
+    const n=1+Math.ceil(Math.max(0,x.length-400)/160),m=logMel(x,bank128,n,1e-12);for(let i=0;i<m.length;i++)m[i]=(m[i]+4)/4;
+    const f=(await S.enc.run({input_features:T('float32',m,[1,128,n])})).audio_features;await alive(j);
+    const ids=[...Array(f.dims[0]).fill(ID.audio),...enc('<|im_end|>\n<|im_start|>assistant\n')];
+    out+=' '+(await write(j,ids,{c:head,o:{feat:f}},220)).trim()}
+  return out.trim()}
+
+// um quadro de voz (80 ms): 12 códigos, revelados em 3 passes de 4, em ordem sorteada
+async function frame(h,seen){
+  const codes=new BigInt64Array(Q),mask=new Uint8Array(Q).fill(1),o=[...Array(Q).keys()];
+  for(let i=Q-1;i>0;i--){const k=Math.random()*(i+1)|0;[o[i],o[k]]=[o[k],o[i]]}
+  for(let p=0;p<Q;p+=4){
+    const L=(await S.depth.run({hidden_states:T('float32',h,[1,2048]),codes:T('int64',codes.slice(),[1,Q]),masked:T('bool',mask.slice(),[1,Q])})).logits.data;
+    for(const q of o.slice(p,p+4)){const l=L.slice(q*V,q*V+V),s=seen[q];
+      for(let i=0;i<V;i++)if(s[i])l[i]=l[i]<0?l[i]*1.1:l[i]/1.1;
+      const cut=l.slice().sort()[V-128];let b=0,top=-Infinity;
+      for(let i=0;i<V;i++)if(l[i]>=cut){const g=l[i]-Math.log(-Math.log(Math.random()||1e-20));if(g>top){top=g;b=i}}
+      codes[q]=BigInt(b);mask[q]=0}}
+  return Array.from(codes,Number)}
+
+// codec em fluxo: STFT inversa de 1280 com passo 320, 6 por quadro; guarda 960 amostras para o bloco seguinte
+const F1280=new FFT(1280),H1280=hann(1280);
+class Codec{constructor(){this.all=[];this.at=0;this.a=new Float64Array(960);this.e=new Float64Array(960)}
+  async next(){const from=Math.max(0,this.at-CTX),fr=this.all.slice(from),n=(this.all.length-this.at)*6,c=new BigInt64Array(Q*fr.length);
+    fr.forEach((x,i)=>x.forEach((v,q)=>c[q*fr.length+i]=BigInt(v)));
+    const st=(await S.codec.run({audio_codes:T('int64',c,[1,Q,fr.length])})).stft_features.data,skip=fr.length*6-n;
+    const L=n*320+960,a=new Float64Array(L),e=new Float64Array(L),re=new Float64Array(1280),im=new Float64Array(1280);a.set(this.a);e.set(this.e);
+    for(let t=0;t<n;t++){const b=(skip+t)*1282;
+      for(let k=0;k<=640;k++){const g=Math.exp(st[b+k]),x=g*Math.cos(st[b+641+k]),y=g*Math.sin(st[b+641+k]);re[k]=x;im[k]=y;if(k&&k<640){re[1280-k]=x;im[1280-k]=-y}}
+      F1280.run(im,re); // inversa: troca real por imaginário
+      for(let i=0;i<1280;i++){a[t*320+i]+=F1280.I[i]/1280*H1280[i];e[t*320+i]+=H1280[i]**2}}
+    const s=this.at?0:480,out=new Float32Array(L-960-s);for(let i=0;i<out.length;i++)out[i]=a[i+s]/e[i+s];
+    this.a=a.slice(-960);this.e=e.slice(-960);this.at=this.all.length;return out}
+  tail(){const o=new Float32Array(480);if(this.at)for(let i=0;i<480;i++)o[i]=this.a[i]/this.e[i];return o}}
+
+async function speak(j,text,voice,onPcm){
+  const head=await upTo([ID.bos,...enc(`<|im_start|>system\nPerform TTS in Portuguese using a ${voice} voice.<|im_end|>\n<|im_start|>user\n`)],{want:'hidden_states'});
+  const t0=performance.now(),seen=Array.from({length:Q},()=>new Uint8Array(V)),k=new Codec(),max=25+text.length*1.6;
+  let r=await prefill(enc(text+'<|im_end|>\n<|im_start|>assistant\n<|audio_start|>'),head,{want:'hidden_states'});
+  try{for(let n=3;;){await alive(j);const x=await frame(r.v,seen);
+    if(x.includes(EOS)||k.all.length>=max)break;
+    k.all.push(x);x.forEach((v,q)=>seen[q][v]=1);
+    if(k.all.length-k.at>=n){onPcm(await k.next());n=6}
+    r=await step([ID.frame],r.c,{codes:x,want:'hidden_states'})}
+    if(k.all.length>k.at)onPcm(await k.next());
+    onPcm(k.tail());
+  }finally{drop(r.c)}
+  return{ms:performance.now()-t0,s:k.all.length*.08}}
+
+const clean=t=>t.replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu,'').replace(/[*_#`]+/g,'').replace(/\s+/g,' ').trim();
+function piece(t){ // primeira frase completa de t, ou um trecho até a vírgula se for comprida
+  const m=/^[\s\S]*?[.!?…]+["”)]?(?=\s)/.exec(t)||(t.length>120&&/^[\s\S]{60,}?[,;:](?=\s)/.exec(t));return m?m[0].length:0}
+async function reply(j){
+  const t0=performance.now();let text=j.text;
+  if(j.pcm){text=await transcribe(j,j.pcm);await alive(j)}
+  postMessage({t:'heard',id:j.id,text,ms:performance.now()-t0});
+  if(!/[\p{L}\p{N}]/u.test(text)){postMessage({t:'end',id:j.id});return}
+  const turn=(r,x)=>`<|im_start|>${r}\n${x}<|im_end|>\n`;
+  // pedaço a pedaço, para que os mesmos turnos deem sempre os mesmos números
+  const ids=[ID.bos,...enc(turn('system',j.system))];
+  for(const m of j.history)ids.push(...(m.role==='user'?enc(turn('user',m.text)+'<|im_start|>assistant\n'):[...enc(m.text),...enc('<|im_end|>\n')]));
+  ids.push(...enc(turn('user',text)+'<|im_start|>assistant\n'));
+  const c=await upTo(ids);let at=0,n=0,cost=0,secs=0;const said=new Set();
+  const voice=async raw=>{const s=clean(raw);if(!/[\p{L}\p{N}]/u.test(s)||said.has(s))return;said.add(s);const i=n++;
+    postMessage({t:'line',id:j.id,i,text:s});
+    const r=await speak(j,s,j.voice,pcm=>{if(!j.dead)postMessage({t:'pcm',id:j.id,i,pcm},[pcm.buffer])});
+    cost+=r.ms;secs+=r.s;postMessage({t:'spoke',id:j.id,i,rtf:cost/1000/Math.max(secs,.08)})};
+  const all=await write(j,enc('<think></think>'),{c},120,async t=>{const k=piece(t.slice(at));if(k){const s=t.slice(at,at+k);at+=k;await voice(s)}});
+  await voice(all.slice(at));postMessage({t:'end',id:j.id})}
+
+onmessage=({data:d})=>{
+  if(d.t==='load')queue=start(d).catch(e=>postMessage({t:'fail',m:String(e.message||e)}));
+  if(d.t==='cancel'&&job)job.dead=true;
+  if(d.t==='reply'){if(job)job.dead=true;const j=job={...d,dead:false};
+    queue=queue.then(()=>j.dead?0:reply(j)).catch(e=>{if(!(e instanceof Cut))postMessage({t:'err',id:j.id,m:'modelo: '+(e.message||e)})})}
+  if(d.t==='sounds')queue=queue.then(async()=>{const out=[];for(const w of['Aham.','Uhum.']){const p=[];await speak(null,w,d.voice,x=>p.push(x));out.push(p)}
+    postMessage({t:'sounds',out})}).catch(e=>postMessage({t:'err',m:'aham: '+(e.message||e)}))};
+
+async function start(d){
+  ort.env.wasm.wasmPaths=d.ortBase;ort.env.logLevel='error';
+  const a=await navigator.gpu?.requestAdapter({powerPreference:'high-performance'});
+    if(!a)throw Error('Este navegador não oferece WebGPU. Use Chrome ou Edge atualizados, com aceleração gráfica ligada.');
+    // com subgroups, a atenção de janela local do onnxruntime-web 1.31.1 deu resultado errado (medido em SwiftShader, no
+    // operador isolado e no codec); sem eles, bate com o ONNX Runtime nativo. ?subgrupos=1 religa, por velocidade
+    if(!d.subgroups){const f=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(o={}){
+      return f.call(this,{...o,requiredFeatures:[...(o.requiredFeatures||[])].filter(x=>!x.includes('subgroup'))})}}
+    half=a.features.has('shader-f16');ort.env.webgpu.powerPreference='high-performance';
+  const files={dec:half?['decoder_q4f16',1413388288]:['decoder_q4',1686859776],enc:['audio_encoder',510351360],
+    depth:['depth_decoder',335597568],codec:['codec_decoder',179046408]};
+  const total=Object.values(files).reduce((s,f)=>s+f[1],0);let got=0,last=0;
+  const bytes=n=>{got+=n;const t=performance.now();if(t-last>150||got>=total){last=t;postMessage({t:'load',got,total})}};
+  const json=async f=>JSON.parse(new TextDecoder().decode(await load(d.base+f,0,d.cache,()=>{})));
+  tok=new Tokenizer(await json('tokenizer.json'),await json('tokenizer_config.json'));
+  for(const[k,[name,size]]of Object.entries(files)){
+    const g=await load(`${d.base}onnx/${name}.onnx`,0,d.cache,()=>{}),data=await load(`${d.base}onnx/${name}.onnx_data`,size,d.cache,bytes);
+    const o={executionProviders:['webgpu'],externalData:[{path:name+'.onnx_data',data}],enableMemPattern:false};
+    if(k==='dec'){o.preferredOutputLocation={logits:'cpu',hidden_states:'cpu'};
+      for(let i=0;i<24;i++)for(const n of[`present_conv.${i}`,`present.${i}.key`,`present.${i}.value`])o.preferredOutputLocation[n]='gpu-buffer'}
+    postMessage({t:'note',m:`Preparando ${name}`});S[k]=await ort.InferenceSession.create(g,o)}
+  postMessage({t:'note',m:'Aquecendo'});await speak(null,'Oi.',d.voice,()=>{});
+  postMessage({t:'ready',half})}
+</script>
+
+<!-- ============ microfone e alto-falante ============ -->
+<script type="text/plain" id="src-audio">
+registerProcessor('mic',class extends AudioWorkletProcessor{ // blocos de 32 ms a 16 kHz
+  constructor(){super();this.b=new Float32Array(512);this.n=0;this.port.onmessage=e=>this.out=e.data}
+  process([i]){const x=i[0];if(x&&this.out)for(const v of x){this.b[this.n++]=v;if(this.n===512){this.out.postMessage(this.b);this.b=new Float32Array(512);this.n=0}}return true}});
+registerProcessor('voz',class extends AudioWorkletProcessor{
+  constructor(){super();this.q=[];this.at=0;this.played=0;this.queued=0;this.g=1;this.to=1;this.rate=0;this.end=false;this.e=0;this.c=0;
+    this.port.onmessage=({data:d})=>{
+      if(d.t==='pcm'){if(this.end){this.reset()}this.q.push(d.pcm);this.queued+=d.pcm.length}
+      if(d.t==='gain'){this.to=d.g;this.rate=Math.abs(d.g-this.g)/(d.s*sampleRate)}
+      if(d.t==='stop'){this.to=0;this.rate=Math.max(this.g,.01)/(d.s*sampleRate);this.end=true}
+      if(d.t==='new')this.reset()}}
+  reset(){this.q=[];this.at=0;this.played=0;this.queued=0;this.g=this.to=1;this.end=false}
+  process(_,[o]){const y=o[0];
+    for(let i=0;i<y.length;i++){
+      if(this.g!==this.to)this.g=this.g<this.to?Math.min(this.to,this.g+this.rate):Math.max(this.to,this.g-this.rate);
+      if(this.end&&this.g===0){this.q=[];break}
+      if(!this.q.length)break;
+      y[i]=this.q[0][this.at++]*this.g;this.e+=y[i]**2;this.played++;if(this.at>=this.q[0].length){this.q.shift();this.at=0}}
+    for(let k=1;k<o.length;k++)o[k].set(y);
+    if((this.c+=y.length)>=768){this.port.postMessage({played:this.played,queued:this.queued,rms:Math.sqrt(this.e/this.c),end:this.end});this.c=0;this.e=0}
+    return true}});
+</script>
+
+<script type="module">
+const $=i=>document.getElementById(i),arg=new URLSearchParams(location.search),src=i=>$(i).textContent;
+const LIBS=arg.get('libs'),REV='ac6eed2a1d6b16c785bfc1edc06b623164a22477';
+const abs=u=>new URL(u,location.href).href,lib=(cdn,file)=>LIBS?abs(LIBS+file):`https://cdn.jsdelivr.net/npm/${cdn}/${file}`;
+const ORT='onnxruntime-web@1.31.1/dist',ortBase=LIBS?abs(LIBS):`https://cdn.jsdelivr.net/npm/${ORT}/`;
+const WEIGHTS=arg.get('pesos')?abs(arg.get('pesos')):`https://huggingface.co/LiquidAI/LFM3-Audio-2B-ONNX/resolve/${REV}/`;
+const TURN=arg.get('pesos')?WEIGHTS+'smart-turn.onnx':'https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx';
+const cache=!arg.get('pesos');
+
+// Tempos do Alba (app/config.py, Timing), em segundos
+const K={frame:.032,vadOff:.35,preroll:.3,bars:[[.1,.35],[.2,.22],[.3,.2],[.45,.1],[.6,.1],[.8,.1]],prefetch:.1,sure:.8,hold:.4,sureHold:.3,
+  giveUp:1,duckAfter:.25,duckGain:.25,yieldAfter:.65,fade:.2,collision:.8,collisionYield:.25,collisionYieldSpk:.4,secondBurst:2.5,
+  ahamGap:4,ahamGain:.4};
+
+let ear,brain,micCtx,outCtx,stream,out,soft,live=false,jobs=0,rtf=.5,sounds=[],system='';
+const log=[];                                        // a conversa: {role,text}
+const now=()=>performance.now()/1000;
+const post=(w,m,x)=>w.postMessage(m,x);
+
+/* ---------- a fita: tudo o que o microfone ouviu ---------- */
+const tape={chunks:[],base:0,n:0,add(x){this.chunks.push(x);this.n+=x.length;while(this.chunks.length>4000){this.base+=this.chunks.shift().length}},
+  cut(a,b=this.n){a=Math.max(a,this.base);const o=new Float32Array(Math.max(0,b-a));let p=this.base;
+    for(const c of this.chunks){if(p+c.length>a&&p<b)for(let i=Math.max(0,a-p);i<c.length&&p+i<b;i++)o[p+i-a]=c[i];p+=c.length}return o}};
+
+/* ---------- condutor: a cada 32 ms, quem está com a vez ---------- */
+let on=false,hits=0,voiced=0,silence=9,from=null,epoch=0,asked=0,score=0,commit=false,reply=null;
+let recent=[],ducked=false,burst=-9,overFrom=null,burstFrom=null,lastAham=-9;
+function newTurn(){from=null;voiced=0;commit=false;score=0;asked=0;epoch++}
+function begin(input){                               // escreve e fala a resposta, ainda sem tocar
+  if(reply)cancel();
+  reply={id:++jobs,lines:[],pcm:[],secs:0,queued:0,played:0,out:false,ended:false,heard:null,t0:now(),typed:!!input.text};
+  const hist=log.length>24?log.slice(log.length-12+(log[log.length-12].role==='user'?0:1)):log;
+  if(hist!==log)log.splice(0,log.length-hist.length);
+  post(brain,{t:'reply',id:reply.id,...input,history:hist.slice(),system,voice:$('voice').value})}
+function cancel(){post(brain,{t:'cancel'});reply=null}
+function release(){                                  // começa a tocar
+  const r=reply;if(!r||r.out||r.heard===null)return;
+  if(!r.typed&&(!commit||on||silence<(score>=K.sure?K.sureHold:K.hold)))return;
+  if(r.ended&&!r.lines.length){reply=null;newTurn();return}      // não era fala: esquece
+  // se a máquina fala mais devagar que o tempo real, junta som antes para não engasgar
+  const est=(r.lines[0]?.text.length||40)*.065,need=r.ended?0:Math.max(.24,(rtf-.9)*est+.24);
+  if(!r.pcm.length||r.secs<need)return;
+  r.out=true;r.start=now();r.lag=r.typed?r.start-r.t0:silence;post(out.port,{t:'new'});for(const p of r.pcm)post(out.port,{t:'pcm',pcm:p});r.pcm=[];
+  log.push({role:'user',text:r.heard});show('you',r.heard);r.el=show('alba','');draw_text(r);
+  $('perf').textContent=`Resposta ${r.lag.toFixed(2)} s depois de você parar. Gerar 1 s de voz leva ${rtf.toFixed(2)} s.`;newTurn();ducked=false;recent=[];overFrom=burstFrom=null;burst=-9}
+function heardText(r){                               // o que deu tempo de ouvir da resposta
+  let left=r.played,o=[];for(const l of r.lines){const len=l.done?l.n:Math.max(l.n,l.text.length*.065*24000);
+    if(left>=len){o.push(l.text);left-=len;continue}
+    const w=l.text.split(' '),k=Math.floor(w.length*left/len);if(k)o.push(w.slice(0,k).join(' '));break}return o.join(' ')}
+function interrupt(){
+  const r=reply,t=heardText(r);post(out.port,{t:'stop',s:K.fade});cancel();
+  log.push({role:'assistant',text:t?t+'...':'...'});r.el.textContent=t?t+'… (interrompida)':'(interrompida)';r.el.classList.add('cut');
+  from=burstFrom!==null&&now()-burst<K.secondBurst?burstFrom:overFrom;overFrom=burstFrom=null;recent=[];ducked=false;asked=0;score=0;commit=false;epoch++}
+function finish(){const r=reply;log.push({role:'assistant',text:r.lines.map(l=>l.text).join(' ')});reply=null;
+  if(ducked){ducked=false}if(on&&overFrom!==null)from=overFrom;overFrom=null;recent=[];epoch++}
+
+function onFrame({p,rms,pcm}){
+  tape.add(pcm);const talking=!!(reply&&reply.out),phones=$('phones').checked;
+  const bar=talking&&!phones?.7:.5;                  // com caixa de som, o resto de eco não pode passar por voz
+  hits=p>=bar?hits+1:p<K.vadOff?0:hits;const was=on;on=on?p>=K.vadOff:hits>=2;
+  if(on){silence=0;voiced+=K.frame}else silence+=K.frame;
+  lane(rms*(on?1:.35),0);
+  if(talking){                                       // os dois ao mesmo tempo
+    recent.push(on?K.frame:0);if(recent.length>28)recent.shift();
+    if(on&&overFrom===null)overFrom=tape.n-(K.preroll*16000|0)-1024;
+    const over=recent.reduce((a,b)=>a+b,0),early=now()-reply.start<K.collision+K.collisionYield;
+    if(over>=K.yieldAfter||(early&&over>=(phones?K.collisionYield:K.collisionYieldSpk))||(over>=K.duckAfter&&!ducked&&now()-burst<K.secondBurst)){voiced=over;interrupt();return state()}
+    if(over>=K.duckAfter&&!ducked){ducked=true;post(out.port,{t:'gain',g:K.duckGain,s:.05})}
+    if(!on&&silence>.35){if(ducked){ducked=false;burst=now();burstFrom=overFrom;post(out.port,{t:'gain',g:1,s:.15})}overFrom=null;recent=[];voiced=0} // era só um "aham"
+    return state()}
+  if(on&&!was){                                      // começou, ou continuou depois de uma pausa
+    if(from===null){from=tape.n-(K.preroll*16000|0)-1024;voiced=0}
+    if(reply&&!reply.typed)cancel();commit=false;asked=0;score=0;epoch++}
+  if(!on&&from!==null){
+    while(asked<K.bars.length&&silence>=K.bars[asked][0]){post(ear,{t:'turn',k:[epoch,asked],pcm:tape.cut(Math.max(from,tape.n-128000))});asked++}
+    if(silence>=K.giveUp&&!commit){if(voiced<.16)newTurn();else{commit=true;if(!reply)begin({pcm:tape.cut(from)})}}
+    release()}
+  if(reply&&reply.typed)release();
+  state()}
+function onTurn({k:[e,i],s}){
+  if(e!==epoch||on||from===null||(reply&&reply.out))return;score=s;
+  if(voiced>=.16){if(s>=K.prefetch&&!reply)begin({pcm:tape.cut(from)});if(s>=K.bars[i][1])commit=true}
+  if($('aham').checked&&sounds.length&&s<.15&&voiced>3&&silence<.5&&now()-lastAham>K.ahamGap){lastAham=now();
+    post(soft.port,{t:'new'});post(soft.port,{t:'gain',g:K.ahamGain,s:.001});for(const p of sounds[Math.random()*sounds.length|0])post(soft.port,{t:'pcm',pcm:p})}
+  release()}
+
+function onBrain(d){
+  if(d.t==='load'){$('bar').value=d.got/d.total;$('info').textContent=`${(d.got/1e9).toFixed(2)} de ${(d.total/1e9).toFixed(2)} GB`;return}
+  if(d.t==='note'){$('info').textContent=d.m+'…';return}
+  if(d.t==='sounds'){sounds=d.out;return}
+  if(d.t==='err')fail(d.m);
+  const r=reply;if(!r||d.id!==r.id)return;
+  if(d.t==='err'){if(!r.out){reply=null;newTurn()}else r.ended=true}
+  if(d.t==='heard')r.heard=d.text;
+  if(d.t==='line'){r.lines[d.i]={text:d.text,n:0,done:false};draw_text(r)}
+  if(d.t==='pcm'){r.lines[d.i].n+=d.pcm.length;r.secs+=d.pcm.length/24000;r.queued+=d.pcm.length;if(r.out)post(out.port,{t:'pcm',pcm:d.pcm});else r.pcm.push(d.pcm)}
+  if(d.t==='spoke'){r.lines[d.i].done=true;rtf=d.rtf}
+  if(d.t==='end')r.ended=true;
+  release()}
+function onOut(d){lane(d.rms,1);const r=reply;if(!r||!r.out||d.end)return;if(d.queued<=r.queued)r.played=d.played;
+  if(r.ended&&d.queued===r.queued&&d.played>=r.queued)finish();state()}
+
+/* ---------- tela ---------- */
+const draw_text=r=>{if(r.el)r.el.textContent=r.lines.map(l=>l.text).join(' ')};
+function show(who,text){const e=document.createElement('div');e.className=who==='you'?'you':'';e.textContent=text;$('log').append(e);while($('log').children.length>40)$('log').firstChild.remove();
+  e.scrollIntoView({block:'nearest'});return e}
+function state(){const s=!live?'Parada':reply&&reply.out?(on?'Falando, e ouvindo você':'Falando'):on?'Ouvindo você':reply?'Pensando':'Pode falar';if($('state').textContent!==s)$('state').textContent=s}
+function fail(m){console.error(m);$('err').textContent=m}
+const L=[new Float32Array(300),new Float32Array(300)];let acc=[0,0],lt=0;
+const lane=(v,k)=>{acc[k]=Math.max(acc[k],v)};
+function draw(t){requestAnimationFrame(draw);if(t-lt<50)return;lt=t;const c=$('lane'),w=c.clientWidth*devicePixelRatio|0,h=c.clientHeight*devicePixelRatio|0;
+  if(c.width!==w||c.height!==h){c.width=w;c.height=h}const g=c.getContext('2d'),css=getComputedStyle(document.documentElement);g.clearRect(0,0,w,h);
+  for(const k of[0,1]){L[k].copyWithin(0,1);L[k][299]=acc[k];acc[k]=0;g.fillStyle=css.getPropertyValue(k?'--alba':'--you');
+    for(let i=0;i<300;i++){const a=Math.max(1,Math.min(1,Math.sqrt(L[k][i]*4))*h*.23);g.fillRect(i*w/300,h*(k?.74:.26)-a,Math.max(1,w/300-1),a*2)}}}
+requestAnimationFrame(draw);
+
+/* ---------- partida ---------- */
+function worker(head,...ids){return new Worker(URL.createObjectURL(new Blob([head,...ids.map(src)],{type:'text/javascript'})),{type:'module'})}
+const ready=(w,msg,on)=>new Promise((ok,no)=>{w.onmessage=({data:d})=>{if(d.t==='ready')ok(d);else if(d.t==='fail')no(Error(d.m));else on(d)};w.onerror=e=>no(Error(e.message||'o worker não carregou'));post(w,msg)});
+async function boot(){
+  if(!navigator.gpu)throw Error('Este navegador não oferece WebGPU. Use Chrome ou Edge atualizados.');
+  if(cache)navigator.storage?.persist?.();
+  ear=worker(`import*as ort from'${lib(ORT,'ort.wasm.bundle.min.mjs')}';\n`,'src-dsp','src-ear');
+  brain=worker(`import*as ort from'${lib(ORT,'ort.webgpu.bundle.min.mjs')}';\nimport{Tokenizer}from'${lib('@huggingface/tokenizers@0.3.0/dist','tokenizers.min.mjs')}';\n`,'src-dsp','src-brain');
+  const [,b]=await Promise.all([
+    ready(ear,{t:'load',ortBase,cache,vad:lib('@ricky0123/vad-web@0.0.31/dist','silero_vad_v6.onnx'),turn:TURN},d=>d.t==='frame'?live&&onFrame(d):d.t==='turn'?onTurn(d):d.t==='err'&&fail(d.m)),
+    ready(brain,{t:'load',ortBase,cache,base:WEIGHTS,subgroups:arg.has('subgrupos'),voice:$('voice').value},onBrain)]);
+  $('info').textContent=b.half?'Modelo pronto.':'Modelo pronto, em modo de 32 bits: esta placa não tem shader-f16 e usa mais memória.'}
+async function start(){
+  $('go').disabled=true;$('err').textContent='';
+  try{
+    if(!brain){$('bar').hidden=false;try{await boot()}catch(e){ear?.terminate();brain?.terminate();ear=brain=null;throw e}$('bar').hidden=true}
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
+    const mod=URL.createObjectURL(new Blob([src('src-audio')],{type:'text/javascript'}));
+    micCtx=new AudioContext({sampleRate:16000});outCtx=new AudioContext({sampleRate:24000});
+    await Promise.all([micCtx.audioWorklet.addModule(mod),outCtx.audioWorklet.addModule(mod),micCtx.resume(),outCtx.resume()]);
+    out=new AudioWorkletNode(outCtx,'voz');out.connect(outCtx.destination);out.port.onmessage=e=>onOut(e.data);
+    soft=new AudioWorkletNode(outCtx,'voz');soft.connect(outCtx.destination);
+    const mic=new AudioWorkletNode(micCtx,'mic'),pipe=new MessageChannel();
+    mic.port.postMessage(pipe.port1,[pipe.port1]);post(ear,{t:'mic',port:pipe.port2},[pipe.port2]);
+    const mute=new GainNode(micCtx,{gain:0});micCtx.createMediaStreamSource(stream).connect(mic).connect(mute).connect(micCtx.destination);
+    const d=new Date();system=$('sys').value.trim()+` Agora são ${d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})} de ${d.toLocaleDateString('pt-BR',{dateStyle:'full'})}.`;
+    log.length=0;$('log').replaceChildren();reply=null;on=false;hits=0;silence=9;newTurn();live=true;
+    if($('aham').checked)post(brain,{t:'sounds',voice:$('voice').value});
+    $('go').hidden=true;$('stop').hidden=false;$('txt').disabled=$('send').disabled=false}
+  catch(e){$('bar').hidden=true;stream?.getTracks().forEach(t=>t.stop());
+    fail(e.name==='NotAllowedError'?'O navegador bloqueou o microfone. Libere o acesso nas permissões do site e tente de novo.':e.name==='NotFoundError'?'Nenhum microfone encontrado.':e.message)}
+  $('go').disabled=false;$('go').textContent='Começar';state()}
+function stop(){live=false;if(reply)cancel();stream.getTracks().forEach(t=>t.stop());micCtx.close();outCtx.close();
+  $('go').hidden=false;$('stop').hidden=true;$('txt').disabled=$('send').disabled=true;state()}
+$('go').onclick=start;$('stop').onclick=stop;
+$('aham').onchange=()=>{if(live&&$('aham').checked)post(brain,{t:'sounds',voice:$('voice').value})};
+$('voice').onchange=()=>{sounds=[];if(live&&$('aham').checked)post(brain,{t:'sounds',voice:$('voice').value})};
+$('say').onsubmit=e=>{e.preventDefault();const t=$('txt').value.trim();if(!t||!live)return;$('txt').value='';if(reply&&reply.out)interrupt();newTurn();begin({text:t})};
+window.alba={log,get reply(){return reply},get rtf(){return rtf}};
+</script>
+</body>
+</html>
