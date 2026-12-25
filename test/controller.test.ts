@@ -1607,8 +1607,8 @@ describe("SwarmController with real Pi children", () => {
 			const next: Record<string, { when?: (told: string) => boolean; call: Call }[]> = {
 				"worker-1": [
 					run("echo 'print(1)' > reader.py && git add reader.py && git commit -qm reader && echo draft > notes"),
-					{ call: post({ text: "@worker-2 my reader runs, and has not landed" }) },
-					{ when: read("May I see"), call: post({ text: "@worker-2 here it is", copy: true }) },
+					{ call: post({ kind: "result", text: "@worker-2 my reader runs, and has not landed" }) },
+					{ when: read("May I see"), call: post({ kind: "result", text: "@worker-2 here it is", copy: true }) },
 					{ call: post({ text: "@worker-2 shall we write the docs together?", share: "docs" }) },
 					{ when: read("@worker-1 Yes"), ...write("a.md") },
 					run(`echo B >> ${space}/a.md && echo 'print(2)' > reader.py && git commit -qam better`),
@@ -1626,9 +1626,13 @@ describe("SwarmController with real Pi children", () => {
 					run(`git show ${its}:reader.py`),
 					run(`git show ${its}~1:reader.py`),
 				],
+				verifier: [
+					run("echo ok > report.txt"),
+					{ call: post({ kind: "result", text: "@coordinator nothing to check yet" }) },
+				],
 			};
 			/** What each of a member's calls gave it, in order. */
-			const got: Record<string, string[]> = { "worker-1": [], "worker-2": [] };
+			const got: Record<string, string[]> = { "worker-1": [], "worker-2": [], verifier: [] };
 			const called = new Set<string>();
 			hook = (r) => {
 				if (called.delete(r.member)) got[r.member]!.push(lastTold(r));
@@ -1640,7 +1644,8 @@ describe("SwarmController with real Pi children", () => {
 			};
 			try {
 				await c.start();
-				await until(() => got["worker-2"]!.length === 10 && got["worker-1"]!.length === 7, 60_000, "all the calls");
+				const calls = { "worker-1": 7, "worker-2": 10, verifier: 2 };
+				await until(() => Object.entries(calls).every(([id, n]) => got[id]!.length === n), 60_000, "all the calls");
 				const first = sha(`${its}~1`);
 				const closed = "which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board";
 				expect(got["worker-2"]).toEqual([
@@ -1656,6 +1661,15 @@ describe("SwarmController with real Pi children", () => {
 					expect.stringContaining(`Refused: ${its} has commits that are @worker-1's work alone`),
 					expect.stringContaining("print(1)"),
 				]);
+				// Its result is not where anyone can see it, until a post sends a copy.
+				expect(got["worker-1"]![1]).toContain(
+					`Not on \`${c.branch}\` yet, so no one else sees it and it does not count: commit ${first.slice(0, 7)}, notes (not committed). To land what is part of your work: commit it, git rebase ${c.branch}, run the tests, then git push . HEAD:${c.branch}.`,
+				);
+				// Not said of a copy, of what is no result, or to one that lands nothing.
+				for (const told of [got["worker-1"]![2], got["worker-1"]![6], got.verifier![1]]) {
+					expect(told).toContain("Posted #");
+					expect(told).not.toContain("it does not count");
+				}
 				expect(got["worker-1"]![2]).toContain(`to @worker-2, with a copy of your commit ${first.slice(0, 7)}.`);
 				expect(got["worker-1"]![2]).toContain("What you have not committed is not in it: notes.");
 				expect(got["worker-1"]![3]).toContain("@worker-2 can use it once it agrees, with a post that has share docs.");
@@ -1771,6 +1785,10 @@ describe("SwarmController with real Pi children", () => {
 				await idle("worker-2", 0);
 				expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 				expect(git("ls-tree", "--name-only", c.branch).split("\n")).toEqual(["README.md", "reader.py", "writer.py"]);
+				// What has landed counts, so its author is told nothing of that.
+				const its = JSON.stringify(stub.requests.slice(from).filter((r) => r.member === "worker-1"));
+				expect(its).toContain("reader.py is in");
+				expect(its).not.toContain("it does not count");
 			} finally {
 				hook = undefined;
 				await c.stop();

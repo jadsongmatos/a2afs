@@ -469,6 +469,8 @@ By default, nothing. An agent's work is its own until it opens it. Who needs to 
 - **`Copy:` sends a copy to the agents that the post is to.** In a git repository it is `commit <sha>`, a commit of the author's own branch with all that it was made on. Without git it is `files <hash>`, the files of the author's folder as they are then, which the run keeps in `copies/<author>/` until it ends. What the author does later is not in it, so it sends another. An agent only sets `copy` to true in `post_message`, which fills in the rest.
 - **`Share:` is a space that several agents use together,** the folder `shared/<name>/`, where each of them can write. The first post with a name offers it to the agents that the post is to. Each of them can use it once it has agreed, with a post that has the same `Share:`, and no one else can. You can offer one too. What the run delivers does not come from there: it is still what is on the team branch or, without git, in each member's own folder.
 
+In a git repository, an agent that posts a result (`Kind: result`) is told in the answer what of its work is not on the team branch, unless that post sends a copy: nobody would see it there, and only what is on that branch counts.
+
 Without asking, an agent sees the files of your project, what has landed on the team branch, the board, and the work of a member that is gone, since nobody can ask that one. You see everything. When you have the members work in your own checkout, that is a space that all of them share.
 
 `agents/<id>/ns` says what was opened to an agent, as Plan 9's `/proc/<n>/ns` says what a process sees. Its paths start at the run's folder, `.pi/swarms/<run-id>/`:

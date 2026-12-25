@@ -396,7 +396,7 @@ describe("a coordinator that keeps calling tools in real Pi", () => {
 		expect(malformed.settled).toBe(2);
 	}, 360_000);
 
-	it("has its turn ended by read_board polls and bash sleeps that find nothing new", async () => {
+	it("has its turn ended by read_board polls, bash sleeps and tries at the members' work", async () => {
 		// git trial 4: after a refused finish, 525 read_board calls in one turn, often with a bash
 		// sleep in between, while the members it waited for could not answer until its turn ended.
 		const waitsEnded = (results: { text: string }[]) =>
@@ -422,6 +422,12 @@ describe("a coordinator that keeps calling tools in real Pi", () => {
 		expect(waitsEnded(sleeps.results)).toHaveLength(1);
 		expect(ended(sleeps.results)).toHaveLength(1);
 		expect(sleeps.settled).toBe(2);
+		// A model that does the work itself, since "the swarm isn't producing the files", while what the
+		// members post waits for the end of its turn.
+		const writes = await loop({ batch: [{ tool: "write", args: { path: "a.py", content: "a = 1\n" } }] }, {});
+		expect(writes.turn).toHaveLength(1 + SESSION_WAITS_PER_TURN);
+		expect(writes.results.filter((x) => x.text.startsWith("Refused: the swarm that is running"))).toHaveLength(3);
+		expect(writes.settled).toBe(2);
 	}, 240_000);
 
 	it("has its turn ended by a repeated refused swarm_finish in a batch", async () => {

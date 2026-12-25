@@ -1087,6 +1087,19 @@ describe("a coordinator waiting for members", () => {
 		expect(call("sleep 5")?.terminate).toBeUndefined();
 		expect(call("while true; do sleep 2; done")?.terminate).toBeUndefined();
 		expect(call("sleep 0.5")).toMatchObject({ block: true, terminate: true });
+		// And so does its third try at the members' work, which no post can stop while its turn goes on.
+		f.handlers.get("agent_settled")?.({}, f.ctx);
+		f.handlers.get("agent_start")?.({}, f.ctx);
+		const write = () =>
+			f.handlers.get("tool_call")?.({ toolName: "write", input: { path: "a.py" } }, f.ctx) as unknown as Blocked;
+		for (let i = 0; i < 2; i++) {
+			const tried = write();
+			expect(tried?.reason).toMatch(/^Refused: the swarm that is running .* only when the user asks you to\.$/);
+			expect(tried?.terminate).toBeUndefined();
+		}
+		const last = write();
+		expect(last).toMatchObject({ block: true, terminate: true });
+		expect(last?.reason).toContain("That is 3 calls in this turn that brought nothing: members' posts reach you only");
 	});
 
 	it("tells sleeps from other commands by the commands bash runs, not the text", () => {
@@ -2040,6 +2053,10 @@ describe("work that the user asks for without /swarm", () => {
 				f.seen.opts!.onSessionPosts!([{ seq: 9, ts: 0, from, to: [], kind: "message", text: "Fix it" }], {
 					triggerTurn: true,
 				});
+			const next = () => {
+				settle(f);
+				f.handlers.get("agent_start")!({}, f.ctx);
+			};
 			const refused =
 				/^Refused: the swarm that is running does the work on this project's files, .* end your turn now: their posts wake you\./;
 			await input("Build it");
@@ -2049,14 +2066,14 @@ describe("work that the user asks for without /swarm", () => {
 				expect(call(f, tool, "src/a.py")).toMatch(refused);
 				for (const own of ["AGENTS.md", ".pi/swarm.json"]) expect(call(f, tool, own), own).toBeUndefined();
 			}
-			settle(f);
+			next();
 			posts("worker-1");
 			expect(call(f, "edit", "README.md")).toMatch(refused);
-			settle(f);
+			next();
 			await input("Fix the typo in the README");
 			for (const tool of WRITES) expect(call(f, tool, "README.md")).toBeUndefined();
 			// That turn's, and no longer.
-			settle(f);
+			next();
 			expect(call(f, "edit", "README.md")).toMatch(refused);
 			// What they say to another agent is not asked of this one, and nor is what swarmfs itself sends it.
 			await input("@worker-1 fix the typo");

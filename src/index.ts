@@ -376,8 +376,8 @@ const PLAN_ONLY =
 
 /**
  * Waits for members' posts this session's agent may make in one turn, while a swarm runs: read_board
- * calls that find nothing new, and the coordinator's bash commands that sleep. Members' posts reach it only once its
- * turn ends, so the last of these ends its turn.
+ * calls that find nothing new, the coordinator's bash commands that sleep, and tries at the members' work
+ * (RUNS_WORK in always.ts). Members' posts reach it only once its turn ends, so the last of these ends its turn.
  */
 export const SESSION_WAITS_PER_TURN = 3;
 
@@ -487,8 +487,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		/**
 		 * Count one wait in this session's turn. At the limit, its turn ends here (the same latch as
 		 * the post limit's) and the note says why; below it, the note says to end the turn instead.
+		 * `tried`: it did not wait, but tried what is the members' to do, and `what` says all it needs.
 		 */
-		const waited = (what: string): { note: string; endTurn: boolean } => {
+		const waited = (what: string, tried = false): { note: string; endTurn: boolean } => {
 			waits++;
 			const [how, why] = coordinating()
 				? [
@@ -499,8 +500,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						"Do not poll the board to wait: what is written to you there starts a new turn here, once this one ends.",
 						"",
 					];
-			if (waits < SESSION_WAITS_PER_TURN) return { note: `${what} ${how} End your turn now.`, endTurn: false };
-			const note = `${what} That is ${waits} waits in this turn with nothing new${why}. Your turn ends here.`;
+			if (waits < SESSION_WAITS_PER_TURN)
+				return { note: tried ? what : `${what} ${how} End your turn now.`, endTurn: false };
+			const of = tried ? "calls in this turn that brought nothing" : "waits in this turn with nothing new";
+			const note = `${what} That is ${waits} ${of}${why}. Your turn ends here.`;
 			turnEnd ??= note;
 			return { note, endTurn: true };
 		};
@@ -617,7 +620,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				// team's branch could not be merged over it.
 				if (planning?.only && !planning.called) return { block: true, reason: PLAN_ONLY };
 				const work = typeof path === "string" && isTeamWork(path, ctx.cwd);
-				if (work && swarm && !userAsked) return { block: true, reason: RUNS_WORK };
+				if (work && swarm && !userAsked) {
+					const w = waited(RUNS_WORK, true);
+					return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
+				}
 				if (work && always(ctx) && !here) {
 					planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
 					return { block: true, reason: TEAM_WORK };

@@ -66,6 +66,7 @@ import {
 	checkoutChanges,
 	checkoutState,
 	cleanupWorktrees,
+	fewPaths,
 	findGit,
 	git,
 	gitWrapper,
@@ -73,6 +74,7 @@ import {
 	repoRoot,
 	setAside,
 	snapshotCommit,
+	uncommitted,
 	type Worktree,
 } from "./git.ts";
 import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
@@ -1683,7 +1685,8 @@ export class SwarmController implements SwarmSource {
 			this.board.checkRules(member, this.board.wordsOf(member, req.draft));
 			const entry = this.board.postSync(member, req.draft);
 			m.posts++;
-			const note = [await this.reviews.ranOn(entry, req), this.noteOn(entry.seq)].filter(Boolean).join("\n\n");
+			const notes = [await this.reviews.ranOn(entry, req), await this.notLanded(m, entry), this.noteOn(entry.seq)];
+			const note = notes.filter(Boolean).join("\n\n");
 			return note ? { entry, note } : { entry };
 		}
 		if (req.op === "read") {
@@ -2456,6 +2459,29 @@ export class SwarmController implements SwarmSource {
 		const at = headSync(m.cwd);
 		if (!head || at === head) return undefined;
 		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${head.slice(0, 7)}, the latest commit of \`${this.branch}\`. To check ${head.slice(0, 7)}, run git checkout --detach ${this.branch} first; a sign-off counts only for the commit your checkout is at when you post it.`;
+	}
+
+	/**
+	 * What to tell a member that posts a result while its work is not on the team branch: a small model says
+	 * "Done: commit b2434c8" and waits, and no one else can see that commit. Not when the post sends a copy of it.
+	 */
+	private async notLanded(m: Member, e: BoardEntry): Promise<string | undefined> {
+		if (e.kind !== "result" || e.copy || m.plan.workspace.kind !== "worktree" || !m.worktree || this.noGit)
+			return undefined;
+		const [team, own, changed] = await Promise.all([
+			this.teamHead(),
+			git(m.cwd, "rev-parse", "--verify", "-q", "HEAD^{commit}").catch(() => undefined),
+			uncommitted(m.cwd).catch(() => []),
+		]);
+		if (!team || !own) return undefined;
+		const landed = await git(m.cwd, "merge-base", "--is-ancestor", own, team).then(
+			() => true,
+			() => false,
+		);
+		const what = landed ? [] : [`commit ${own.slice(0, 7)}`];
+		if (changed.length) what.push(`${fewPaths(changed.map((c) => c.path))} (not committed)`);
+		if (!what.length) return undefined;
+		return `Not on \`${this.branch}\` yet, so no one else sees it and it does not count: ${what.join(", ")}. To land what is part of your work: ${changed.length ? "commit it, " : ""}git rebase ${this.branch}, run the tests, then git push . HEAD:${this.branch}.`;
 	}
 
 	/**
