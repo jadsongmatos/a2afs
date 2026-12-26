@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Alba em português</title>
+<title>Alba</title>
 <!--
 Assistente de voz em português no navegador: LFM3-Audio-2B (Liquid AI) em WebGPU, num arquivo só.
 Os pesos (cerca de 2,4 GB) vêm do Hugging Face na primeira vez e ficam no cache do navegador.
@@ -64,7 +64,7 @@ label.in{display:flex;gap:8px;align-items:center;margin:12px 0}
 <body>
 <main>
 <header>
-<h1>Alba em português</h1>
+<h1>Alba</h1>
 <p class="mut">Ouve enquanto fala. Tudo roda neste aparelho; o som do microfone não sai dele.</p>
 </header>
 <div class="row">
@@ -82,14 +82,21 @@ label.in{display:flex;gap:8px;align-items:center;margin:12px 0}
 <p id="perf" class="mut"></p>
 <details>
 <summary>Ajustes</summary>
+<label for="lang">Idioma da conversa</label>
+<select id="lang"></select>
 <label for="voice">Voz</label>
 <select id="voice"><option value="female">Feminina</option><option value="male">Masculina</option></select>
+<label for="wbits">Bits dos pesos do modelo</label>
+<select id="wbits"><option value="4" selected>4 bits: menor e mais rápido</option><option value="8">8 bits: um pouco mais fiel, maior</option><option value="16">16 bits: sem quantização, muito grande</option></select>
+<label for="kbits">Bits do cache KV</label>
+<select id="kbits"><option value="auto" selected>Automático</option><option value="16">16 bits: metade da memória</option><option value="32">32 bits</option></select>
+<p id="vinfo" class="mut"></p>
 <label for="think">Pensar antes de responder (aparece só na tela, nunca é falado)</label>
 <select id="think"><option value="0">Não: responde mais rápido</option><option value="150" selected>Um pouco</option><option value="600">Bastante: demora mais</option></select>
 <label class="in"><input id="phones" type="checkbox"> Estou de fones: interromper fica mais fácil</label>
 <label class="in"><input id="aham" type="checkbox"> Dizer "aham" baixinho enquanto eu falo</label>
 <label for="sys">Quem é a assistente (vale a partir da próxima conversa)</label>
-<textarea id="sys">Você é a Alba, uma assistente de voz brasileira, simpática e direta. Responda sempre em português do Brasil, em uma ou duas frases curtas, como numa conversa falada, sem listas, emojis nem markdown. Escreva os números por extenso. Se não souber, diga que não sabe.</textarea>
+<textarea id="sys"></textarea>
 </details>
 </main>
 
@@ -140,6 +147,48 @@ async function load(url,size,cacheable,onBytes){ // com cache e progresso
 </script>
 
 <!-- ============ ouvido: Silero VAD + Smart Turn, na CPU, sem esperar a GPU ============ -->
+<!-- as variantes do modelo principal publicadas pela Liquid; não há pesos de 16 bits com cache de 32 -->
+<script type="text/plain" id="src-var">
+const VARIANTS={'4/16':['decoder_q4f16',[1413388288]],'4/32':['decoder_q4',[1686859776]],
+  '8/16':['decoder_q8f16',[2055898112]],'8/32':['decoder_q8',[2026265600,303104000]],'16/16':['decoder_fp16',[2128306176,1493966848]]};
+function variant(w,k,f16){const kv=w==='16'?'16':k==='auto'?(f16?'16':'32'):k,[name,sizes]=VARIANTS[`${w}/${kv}`];
+  return{name,sizes,kv,f16:kv==='16',gb:(sizes.reduce((a,b)=>a+b)+1024995336)/1e9}}
+</script>
+
+<!-- ============ idiomas: instruções, começo do pensamento e "ahams" de cada um ============ -->
+<script type="text/plain" id="src-lang">
+const lang=(label,name,locale,sys,think,who,lead,close,aham,now,more)=>({label,name,locale,sys,think,who,lead,close,aham,now,tts:name,cps:.065,join:' ',...more});
+const LANGS={
+pt:lang('Português','Portuguese','pt-BR',"Você é a Alba, uma assistente de voz brasileira, simpática e direta. Responda sempre em português do Brasil, em uma ou duas frases curtas, como numa conversa falada, sem listas, emojis nem markdown. Escreva os números por extenso. Se não souber, diga que não sabe.",' Pense sempre em português, em poucas palavras.','Com isso, ela quer',
+  q=>`\nVou pensar em português, só no que importa, fazendo as contas passo a passo. A pessoa acabou de dizer: "${q}" `,
+  '\nPronto, já sei o que responder.\n',['Aham.','Uhum.'],(h,d)=>`Agora são ${h} de ${d}.`),
+en:lang('English','English','en-US','You are Alba, a friendly and direct voice assistant. Always answer in English, in one or two short sentences, as in a spoken conversation, with no lists, emojis or markdown. Write numbers out in words. If you do not know, say so.',
+  ' Always think in English, briefly.','So they want',q=>`\nI will think only about what matters, doing any math step by step. The person just said: "${q}" `,
+  '\nDone, I know what to answer.\n',['Mm-hmm.','Uh-huh.'],(h,d)=>`It is now ${h} on ${d}.`,{tts:'American English'}),
+es:lang('Español','Spanish','es-ES','Eres Alba, una asistente de voz simpática y directa. Responde siempre en español, en una o dos frases cortas, como en una conversación hablada, sin listas, emojis ni markdown. Escribe los números con palabras. Si no lo sabes, dilo.',
+  ' Piensa siempre en español, en pocas palabras.','Con eso, quiere',q=>`\nVoy a pensar en español, solo en lo que importa, haciendo las cuentas paso a paso. La persona acaba de decir: "${q}" `,
+  '\nListo, ya sé qué responder.\n',['Ajá.','Ujum.'],(h,d)=>`Ahora son las ${h} del ${d}.`),
+fr:lang('Français','French','fr-FR',"Tu es Alba, une assistante vocale sympathique et directe. Réponds toujours en français, en une ou deux phrases courtes, comme dans une conversation orale, sans listes, emojis ni markdown. Écris les nombres en toutes lettres. Si tu ne sais pas, dis-le.",
+  ' Réfléchis toujours en français, en peu de mots.','Elle veut donc',q=>`\nJe vais réfléchir en français, seulement à l'essentiel, en faisant les calculs étape par étape. La personne vient de dire : « ${q} » `,
+  "\nC'est bon, je sais quoi répondre.\n",['Mm-hmm.','Oui.'],(h,d)=>`Il est ${h}, le ${d}.`),
+de:lang('Deutsch','German','de-DE','Du bist Alba, eine freundliche und direkte Sprachassistentin. Antworte immer auf Deutsch, in ein oder zwei kurzen Sätzen, wie in einem gesprochenen Gespräch, ohne Listen, Emojis oder Markdown. Schreibe Zahlen als Wörter. Wenn du etwas nicht weißt, sage es.',
+  ' Denke immer auf Deutsch und fasse dich kurz.','Damit möchte die Person',q=>`\nIch denke auf Deutsch, nur an das Wesentliche, und rechne Schritt für Schritt. Die Person hat gerade gesagt: „${q}“ `,
+  '\nGut, ich weiß, was ich antworte.\n',['Mhm.','Aha.'],(h,d)=>`Jetzt ist es ${h} Uhr am ${d}.`),
+it:lang('Italiano','Italian','it-IT',"Sei Alba, un'assistente vocale simpatica e diretta. Rispondi sempre in italiano, in una o due frasi brevi, come in una conversazione parlata, senza elenchi, emoji o markdown. Scrivi i numeri in lettere. Se non lo sai, dillo.",
+  ' Pensa sempre in italiano, in poche parole.','Quindi vuole',q=>`\nPenserò in italiano, solo a ciò che conta, facendo i conti passo dopo passo. La persona ha appena detto: "${q}" `,
+  '\nBene, so cosa rispondere.\n',['Mm-hmm.','Già.'],(h,d)=>`Adesso sono le ${h} di ${d}.`),
+ja:lang('日本語','Japanese','ja-JP','あなたはアルバという、親しみやすく率直な音声アシスタントです。いつも日本語で、話し言葉の短い一文か二文で答えてください。箇条書き、絵文字、マークダウンは使いません。知らないときは、知らないと言ってください。',
+  ' いつも日本語で短く考えてください。','つまり相手は',q=>`\n日本語で要点だけを考え、計算は一つずつ行います。相手は今「${q}」と言いました。`,
+  '\nよし、答えが決まりました。\n',['うん。','ええ。'],(h,d)=>`現在は${d}の${h}です。`,{cps:.17,join:''}),
+zh:lang('中文','Chinese','zh-CN','你是阿尔巴，一个亲切、直接的语音助手。请始终用中文回答，像日常对话一样，只说一两句简短的话，不要列表、表情符号或标记格式。不知道就直说。',
+  ' 请始终用中文简短地思考。','也就是说，对方想',q=>`\n我用中文只考虑重点，计算要一步一步来。对方刚刚说："${q}" `,
+  '\n好了，我知道怎么回答了。\n',['嗯。','哦。'],(h,d)=>`现在是${d}${h}。`,{cps:.22,join:''}),
+ko:lang('한국어','Korean','ko-KR','당신은 알바라는 친절하고 솔직한 음성 비서입니다. 항상 한국어로, 대화하듯이 짧은 한두 문장으로 대답하세요. 목록, 이모지, 마크다운은 쓰지 마세요. 모르면 모른다고 말하세요.',
+  ' 항상 한국어로 짧게 생각하세요.','즉 상대방은',q=>`\n한국어로 핵심만 생각하고, 계산은 차근차근 하겠습니다. 상대방이 방금 "${q}"라고 말했습니다. `,
+  '\n좋아, 이제 뭐라고 답할지 알겠어.\n',['네.','음.'],(h,d)=>`지금은 ${d} ${h}입니다.`,{cps:.17}),
+};
+</script>
+
 <script type="text/plain" id="src-ear">
 let vad,turn,state,ctx=new Float32Array(64),busy=Promise.resolve();
 const bank80=melBank(80),sr=()=>new ort.Tensor('int64',BigInt64Array.of(16000n),[]);
@@ -206,22 +255,19 @@ async function upTo(ids,o){ // memória exatamente em ids
   const r=await prefill(ids.slice(best?best.ids.length:0),best?best.c:blank(),o);r.c.keep=true;
   snaps.push({ids,c:r.c});while(snaps.length>4)drop(snaps.shift().c);return r.c}
 
-// o modelo pensa em inglês se puder escolher; começado em português, ele continua em português. Citar a última fala evita
+// o modelo pensa em inglês se puder escolher; começado no idioma da conversa, ele continua nele. Citar a última fala evita
 // que ele responda de novo à pergunta anterior
-const THINK_PT=' Pense sempre em português, em poucas palavras.',WHO='Com isso, ela quer',
-  lead=q=>`\nVou pensar em português, só no que importa, fazendo as contas passo a passo. A pessoa acabou de dizer: "${q}" ${WHO}`,
-  CLOSE='\nPronto, já sei o que responder.\n</think>\n';
 function circling(t){ // a última frase, ou uma citação nela, já apareceu: está só ensaiando a resposta
-  t=t.trim();const f=t.split(/(?<=[.!?])["”)]*\s+|\n+/).filter(x=>x.length>8);if(!f.length)return false;
+  t=t.trim();const f=t.split(/(?<=[.!?])["”)]*\s+|(?<=[。！？])|\n+/).filter(x=>x.length>8);if(!f.length)return false;
   const l=f.pop(),old=t.slice(0,-l.length);return f.includes(l)||[...l.matchAll(/["“]([^"”]{6,})["”]/g)].some(m=>old.includes(m[1]))}
 // para sozinho, quando começa a repetir, ou no fim da frase depois do limite. Cortado no meio de uma frase, o modelo
 // continuaria o pensamento na resposta, e ele seria falado
 async function ponder(j,c,q){
-  const ids=[];let r=await prefill([ID.think,...enc(lead(q))],c),ok=false;
+  const l=LANGS[j.lang],ids=[];let r=await prefill([ID.think,...enc(l.lead(q)+l.who)],c),ok=false;
   try{while(ids.length<j.think+60){await alive(j);const b=best(r.v,[ID.think]);if(ENDS.includes(b))break;
-    ids.push(b);r=await step([b],r.c);const t=dec(ids);if(/([.!?]["”)]*|\n)$/.test(t)&&(ids.length>=j.think||circling(t)))break}
+    ids.push(b);r=await step([b],r.c);const t=dec(ids);if(/([.!?。！？]["”」)]*|\n)$/.test(t)&&(ids.length>=j.think||circling(t)))break}
     ok=true}finally{if(!ok)drop(r.c)}
-  return{text:(WHO+dec(ids)).trim(),c:r.c}}
+  return{text:(l.who+dec(ids)).trim(),c:r.c}}
 const ENDS=[ID.end,ID.textEnd,ID.thinkEnd];
 function best(l,ban){for(const i of[ID.mixed,ID.audioStart,...ban])l[i]=-1e9;let b=0;for(let i=1;i<l.length;i++)if(l[i]>l[b])b=i;return b}
 
@@ -234,7 +280,7 @@ async function write(j,first,c,max,onText,must){ // texto guloso; onText(texto a
   return dec(ids)}
 
 async function transcribe(j,pcm){
-  let out='';const head=await upTo([ID.bos,...enc('<|im_start|>system\nPerform ASR in Portuguese.<|im_end|>\n<|im_start|>user\n')]);
+  let out='';const head=await upTo([ID.bos,...enc(`<|im_start|>system\nPerform ASR in ${LANGS[j.lang].name}.<|im_end|>\n<|im_start|>user\n`)]);
   for(let a=0;a<pcm.length;a+=16000*28){const x=pcm.subarray(a,a+16000*28);if(x.length<1600)break;
     const n=1+Math.ceil(Math.max(0,x.length-400)/160),m=logMel(x,bank128,n,1e-12);for(let i=0;i<m.length;i++)m[i]=(m[i]+4)/4;
     const f=(await S.enc.run({input_features:T('float32',m,[1,128,n])})).audio_features;await alive(j);
@@ -270,9 +316,10 @@ class Codec{constructor(){this.all=[];this.at=0;this.a=new Float64Array(960);thi
     this.a=a.slice(-960);this.e=e.slice(-960);this.at=this.all.length;return out}
   tail(){const o=new Float32Array(480);if(this.at)for(let i=0;i<480;i++)o[i]=this.a[i]/this.e[i];return o}}
 
-async function speak(j,text,voice,onPcm){
-  const head=await upTo([ID.bos,...enc(`<|im_start|>system\nPerform TTS in Portuguese using a ${voice} voice.<|im_end|>\n<|im_start|>user\n`)],{want:'hidden_states'});
-  const t0=performance.now(),seen=Array.from({length:Q},()=>new Uint8Array(V)),k=new Codec(),max=25+text.length*1.6;
+async function speak(j,text,voice,lang,onPcm){
+  const L=LANGS[lang];
+  const head=await upTo([ID.bos,...enc(`<|im_start|>system\nPerform TTS in ${L.tts} using a ${voice} voice.<|im_end|>\n<|im_start|>user\n`)],{want:'hidden_states'});
+  const t0=performance.now(),seen=Array.from({length:Q},()=>new Uint8Array(V)),k=new Codec(),max=25+text.length*(L.cps>.1?4:1.6);
   let r=await prefill(enc(text+'<|im_end|>\n<|im_start|>assistant\n<|audio_start|>'),head,{want:'hidden_states'});
   try{for(let n=3;;){await alive(j);const x=await frame(r.v,seen);
     if(x.includes(EOS)||k.all.length>=max)break;
@@ -301,8 +348,9 @@ const spoken=t=>t
   .replace(/\b(\d{1,2})(?::|h)([0-5]\d)\b/g,(_,h,m)=>words(+h)+(+m?' e '+words(+m):' horas'))
   .replace(/\d+(?:\.\d{3})*(?:,\d+)?/g,x=>number(x)).replace(/\s?%/g,' por cento').replace(/\s?°\s?C?\b/g,' graus')
   .replace(/\s×\s/g,' vezes ').replace(/\s=\s/g,' é igual a ').replace(/\s\+\s/g,' mais ');
-function piece(t){ // primeira frase completa de t, ou um trecho até a vírgula se for comprida
-  const m=/^[\s\S]*?[.!?…]+["”)]?(?=\s)/.exec(t)||(t.length>120&&/^[\s\S]{60,}?[,;:](?=\s)/.exec(t));return m?m[0].length:0}
+function piece(t){ // primeira frase completa de t, ou um trecho até a vírgula se for comprida (japonês e chinês não têm espaços)
+  const m=/^[\s\S]*?(?:[.!?…]+["”)»]?(?=\s)|[。！？]+[」』”]?)/.exec(t)||(t.length>120&&/^[\s\S]{60,}?[,;:](?=\s)/.exec(t))||
+    (t.length>50&&/^[\s\S]{25,}?[、，]/.exec(t));return m?m[0].length:0}
 async function reply(j){
   const t0=performance.now();let text=j.text;
   if(j.pcm){text=await transcribe(j,j.pcm);await alive(j)}
@@ -310,17 +358,17 @@ async function reply(j){
   if(!/[\p{L}\p{N}]/u.test(text)){postMessage({t:'end',id:j.id});return}
   const turn=(r,x)=>`<|im_start|>${r}\n${x}<|im_end|>\n`;
   // pedaço a pedaço, para que os mesmos turnos deem sempre os mesmos números
-  const ids=[ID.bos,...enc(turn('system',j.system+(j.think?THINK_PT:'')))];
+  const ids=[ID.bos,...enc(turn('system',j.system+(j.think?LANGS[j.lang].think:'')))];
   for(const m of j.history)ids.push(...(m.role==='user'?enc(turn('user',m.text)+'<|im_start|>assistant\n'):[...enc(m.text),...enc('<|im_end|>\n')]));
   ids.push(...enc(turn('user',text)+'<|im_start|>assistant\n'));
   let c=await upTo(ids),open='<think></think>';
   if(j.think){ // o fechamento é sempre escrito por nós, para separar bem o pensamento da resposta
-    const t=performance.now(),h=await ponder(j,c,text);c=h.c;open=CLOSE;
+    const t=performance.now(),h=await ponder(j,c,text);c=h.c;open=LANGS[j.lang].close+'</think>\n';
     postMessage({t:'thought',id:j.id,text:h.text,ms:performance.now()-t})}
   let at=0,n=0,cost=0,secs=0;const said=new Set();
   const voice=async raw=>{const s=clean(raw);if(!/[\p{L}\p{N}]/u.test(s)||said.has(s))return;said.add(s);const i=n++;
     postMessage({t:'line',id:j.id,i,text:s});
-    const r=await speak(j,spoken(s),j.voice,pcm=>{if(!j.dead)postMessage({t:'pcm',id:j.id,i,pcm},[pcm.buffer])});
+    const r=await speak(j,j.lang==='pt'?spoken(s):s,j.voice,j.lang,pcm=>{if(!j.dead)postMessage({t:'pcm',id:j.id,i,pcm},[pcm.buffer])});
     cost+=r.ms;secs+=r.s;postMessage({t:'spoke',id:j.id,i,rtf:cost/1000/Math.max(secs,.08)})};
   const all=await write(j,enc(open),{c},120,async t=>{const k=piece(t.slice(at));if(k){const s=t.slice(at,at+k);at+=k;await voice(s)}},true);
   await voice(all.slice(at));postMessage({t:'end',id:j.id})}
@@ -330,7 +378,7 @@ onmessage=({data:d})=>{
   if(d.t==='cancel'&&job)job.dead=true;
   if(d.t==='reply'){if(job)job.dead=true;const j=job={...d,dead:false};
     queue=queue.then(()=>j.dead?0:reply(j)).catch(e=>{if(!(e instanceof Cut))postMessage({t:'err',id:j.id,m:'modelo: '+(e.message||e)})})}
-  if(d.t==='sounds')queue=queue.then(async()=>{const out=[];for(const w of['Aham.','Uhum.']){const p=[];await speak(null,w,d.voice,x=>p.push(x));out.push(p)}
+  if(d.t==='sounds')queue=queue.then(async()=>{const out=[];for(const w of LANGS[d.lang].aham){const p=[];await speak(null,w,d.voice,d.lang,x=>p.push(x));out.push(p)}
     postMessage({t:'sounds',out})}).catch(e=>postMessage({t:'err',m:'aham: '+(e.message||e)}))};
 
 async function start(d){
@@ -341,27 +389,29 @@ async function start(d){
     // operador isolado e no codec); sem eles, bate com o ONNX Runtime nativo. ?subgrupos=1 religa, por velocidade
     if(!d.subgroups){const f=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(o={}){
       return f.call(this,{...o,requiredFeatures:[...(o.requiredFeatures||[])].filter(x=>!x.includes('subgroup'))})}}
-    half=a.features.has('shader-f16');ort.env.webgpu.powerPreference='high-performance';
-  const files={dec:half?['decoder_q4f16',1413388288]:['decoder_q4',1686859776],enc:['audio_encoder',510351360],
-    depth:['depth_decoder',335597568],codec:['codec_decoder',179046408]};
-  const total=Object.values(files).reduce((s,f)=>s+f[1],0);let got=0,last=0;
+    const f16=a.features.has('shader-f16'),v=variant(d.wbits,d.kbits,f16);ort.env.webgpu.powerPreference='high-performance';
+    if(v.f16&&!f16)throw Error('Esta placa não tem shader-f16: use pesos de 4 ou 8 bits com cache de 32 bits.');
+    half=v.f16; // o tipo do cache vem do arquivo do modelo
+  const files={dec:[v.name,v.sizes],enc:['audio_encoder',[510351360]],depth:['depth_decoder',[335597568]],codec:['codec_decoder',[179046408]]};
+  const total=Object.values(files).flatMap(f=>f[1]).reduce((a,b)=>a+b,0);let got=0,last=0;
   const bytes=n=>{got+=n;const t=performance.now();if(t-last>150||got>=total){last=t;postMessage({t:'load',got,total})}};
   const json=async f=>JSON.parse(new TextDecoder().decode(await load(d.base+f,0,d.cache,()=>{})));
   tok=new Tokenizer(await json('tokenizer.json'),await json('tokenizer_config.json'));
-  for(const[k,[name,size]]of Object.entries(files)){
+  for(const[k,[name,sizes]]of Object.entries(files)){
     let g=await load(`${d.base}onnx/${name}.onnx`,0,d.cache,()=>{});
-    let data=await load(`${d.base}onnx/${name}.onnx_data`,size,d.cache,bytes);
-    let o={executionProviders:['webgpu'],externalData:[{path:name+'.onnx_data',data}],enableMemPattern:false};
+    const data=[];for(let i=0;i<sizes.length;i++){const path=`${name}.onnx_data${i?'_'+i:''}`;
+      data.push({path,data:await load(`${d.base}onnx/${path}`,sizes[i],d.cache,bytes)})}
+    let o={executionProviders:['webgpu'],externalData:data,enableMemPattern:false};
     if(k==='dec'){o.preferredOutputLocation={logits:'cpu',hidden_states:'cpu'};
       for(let i=0;i<24;i++)for(const n of[`present_conv.${i}`,`present.${i}.key`,`present.${i}.value`])o.preferredOutputLocation[n]='gpu-buffer'}
-    postMessage({t:'note',m:`Preparando ${name} (~${(size/1e6).toFixed(0)} MB)`});
+    postMessage({t:'note',m:`Preparando ${name} (~${(sizes.reduce((a,b)=>a+b)/1e6).toFixed(0)} MB)`});
     S[k]=await ort.InferenceSession.create(g,o);
     // Libera imediatamente os buffers JS temporários antes do próximo modelo (evita pico de OOM)
-    o.externalData=null;o=null;data=null;g=null;
+    o.externalData=null;o=null;data.length=0;g=null;
     await new Promise(r=>setTimeout(r,80));
   }
-  postMessage({t:'note',m:'Aquecendo'});await speak(null,'Oi.',d.voice,()=>{});
-  postMessage({t:'ready',half})}
+  postMessage({t:'note',m:'Aquecendo'});await speak(null,LANGS[d.lang].aham[0],d.voice,d.lang,()=>{});
+  postMessage({t:'ready',half,wbits:d.wbits})}
 </script>
 
 <!-- ============ microfone e alto-falante ============ -->
@@ -421,27 +471,27 @@ function begin(input){                               // escreve e fala a respost
   reply={id:++jobs,lines:[],pcm:[],secs:0,queued:0,played:0,out:false,ended:false,heard:null,t0:now(),typed:!!input.text};
   const hist=log.length>24?log.slice(log.length-12+(log[log.length-12].role==='user'?0:1)):log;
   if(hist!==log)log.splice(0,log.length-hist.length);
-  post(brain,{t:'reply',id:reply.id,...input,history:hist.slice(),system,voice:$('voice').value,think:+$('think').value})}
+  post(brain,{t:'reply',id:reply.id,...input,history:hist.slice(),system,lang:$('lang').value,voice:$('voice').value,think:+$('think').value})}
 function cancel(){post(brain,{t:'cancel'});reply=null}
 function release(){                                  // começa a tocar
   const r=reply;if(!r||r.out||r.heard===null)return;
   if(!r.typed&&(!commit||on||silence<(score>=K.sure?K.sureHold:K.hold)))return;
   if(r.ended&&!r.lines.length){reply=null;newTurn();return}      // não era fala: esquece
   // se a máquina fala mais devagar que o tempo real, junta som antes para não engasgar
-  const est=(r.lines[0]?.text.length||40)*.065,need=r.ended?0:Math.max(.24,(rtf-.9)*est+.24);
+  const est=(r.lines[0]?.text.length||40)*LANGS[$('lang').value].cps,need=r.ended?0:Math.max(.24,(rtf-.9)*est+.24);
   if(!r.pcm.length||r.secs<need)return;
   r.out=true;r.start=now();r.lag=r.typed?r.start-r.t0:silence;post(out.port,{t:'new'});for(const p of r.pcm)post(out.port,{t:'pcm',pcm:p});r.pcm=[];
   log.push({role:'user',text:r.heard});show('you',r.heard);if(r.thought&&r.thought.text)showThought(r.thought);r.el=show('alba','');draw_text(r);
   $('perf').textContent=`Resposta ${r.lag.toFixed(2)} s depois de você parar. Gerar 1 s de voz leva ${rtf.toFixed(2)} s.`;newTurn();ducked=false;recent=[];overFrom=burstFrom=null;burst=-9}
 function heardText(r){                               // o que deu tempo de ouvir da resposta
-  let left=r.played,o=[];for(const l of r.lines){const len=l.done?l.n:Math.max(l.n,l.text.length*.065*24000);
+  const{cps,join}=LANGS[$('lang').value];let left=r.played,o=[];for(const l of r.lines){const len=l.done?l.n:Math.max(l.n,l.text.length*cps*24000);
     if(left>=len){o.push(l.text);left-=len;continue}
-    const w=l.text.split(' '),k=Math.floor(w.length*left/len);if(k)o.push(w.slice(0,k).join(' '));break}return o.join(' ')}
+    const w=join?l.text.split(' '):[...l.text],k=Math.floor(w.length*left/len);if(k)o.push(w.slice(0,k).join(join));break}return o.join(join)}
 function interrupt(){
   const r=reply,t=heardText(r);post(out.port,{t:'stop',s:K.fade});cancel();
   log.push({role:'assistant',text:t?t+'...':'...'});r.el.textContent=t?t+'… (interrompida)':'(interrompida)';r.el.classList.add('cut');
   from=burstFrom!==null&&now()-burst<K.secondBurst?burstFrom:overFrom;overFrom=burstFrom=null;recent=[];ducked=false;asked=0;score=0;commit=false;epoch++}
-function finish(){const r=reply;log.push({role:'assistant',text:r.lines.map(l=>l.text).join(' ')});reply=null;
+function finish(){const r=reply;log.push({role:'assistant',text:r.lines.map(l=>l.text).join(LANGS[$('lang').value].join)});reply=null;
   if(ducked){ducked=false}if(on&&overFrom!==null)from=overFrom;overFrom=null;recent=[];epoch++}
 
 function onFrame({p,rms,pcm}){
@@ -492,7 +542,7 @@ function onOut(d){lane(d.rms,1);const r=reply;if(!r||!r.out||d.end)return;if(d.q
   if(r.ended&&d.queued===r.queued&&d.played>=r.queued)finish();state()}
 
 /* ---------- tela ---------- */
-const draw_text=r=>{if(r.el)r.el.textContent=r.lines.map(l=>l.text).join(' ')};
+const draw_text=r=>{if(r.el)r.el.textContent=r.lines.map(l=>l.text).join(LANGS[$('lang').value].join)};
 function show(who,text){const e=document.createElement('div');e.className=who==='you'?'you':'';e.textContent=text;$('log').append(e);while($('log').children.length>40)$('log').firstChild.remove();
   e.scrollIntoView({block:'nearest'});return e}
 function showThought(t){const e=show('alba',''),d=document.createElement('details'),h=document.createElement('summary'),p=document.createElement('p');
@@ -511,6 +561,27 @@ if(location.protocol==='file:'&&!arg.get('pesos'))$('info').textContent='Aberta 
   'Para guardar, rode "python3 -m http.server 8000" na pasta do arquivo e abra http://localhost:8000.';
 
 /* ---------- partida ---------- */
+// as tabelas também valem aqui na página: entram como script comum (sem eval, que há sites que proíbem)
+for(const i of['src-var','src-lang']){const e=document.createElement('script');e.textContent=src(i);document.head.append(e)}
+let f16=null; // null: ainda não se sabe se a placa tem shader-f16
+function choose(){
+  const w=$('wbits'),k=$('kbits');
+  if(f16===false&&w.value==='16')w.value='4';
+  w.querySelector('[value="16"]').disabled=f16===false;
+  k.querySelector('[value="16"]').disabled=f16===false&&w.value!=='16';
+  k.querySelector('[value="32"]').disabled=w.value==='16';
+  if(k.selectedOptions[0].disabled)k.value='auto';
+  const v=variant(w.value,k.value,f16!==false),gb=v.gb.toFixed(1).replace('.',',');
+  $('vinfo').textContent=`${gb} GB para baixar; o cache usa ${v.kv==='16'?'22':'45'} KB por token.`+
+    (f16===false?' Esta placa não tem shader-f16, então só há cache de 32 bits.':'')+
+    (v.gb>2.8?' Variantes grandes podem não caber na memória do navegador.':'');
+  if(!brain){$('go').textContent='Baixar o modelo e começar';if(location.protocol!=='file:'||arg.get('pesos'))$('info').textContent=`A primeira vez baixa cerca de ${gb} GB. Depois, os arquivos vêm do cache.`}}
+function changed(){ // a variante só vale ao carregar: descarta o modelo atual
+  try{localStorage.setItem('alba-bits',JSON.stringify([$('wbits').value,$('kbits').value]))}catch{}
+  if(live)stop();ear?.terminate();brain?.terminate();ear=brain=null;sounds=[];choose()}
+try{const [w,k]=JSON.parse(localStorage.getItem('alba-bits'));$('wbits').value=w;$('kbits').value=k}catch{}
+$('wbits').onchange=$('kbits').onchange=changed;choose();
+navigator.gpu?.requestAdapter({powerPreference:'high-performance'}).then(a=>{if(a){f16=a.features.has('shader-f16');choose()}}).catch(()=>{});
 // clássico, e não {type:'module'}: aberto direto do arquivo (file://) ou numa pré-visualização, o Chrome recusa workers
 // de módulo vindos de Blob. O import() dentro dele funciona nos três casos.
 // Há pré-visualizações que trocam blob: por um endereço próprio, recusado em workers: aí vai como data:
@@ -544,13 +615,13 @@ postMessage({t:'note',m:'Carregando as bibliotecas'});ort=await import(c.ort);${
 throw Error('não consegui carregar as bibliotecas (rede, bloqueador ou regra do site): '+(err.message||err))})();__depsReady.catch(()=>{});\n`;
   const earHead=head('ort.wasm.bundle.min.mjs',false),brainHead=head('ort.webgpu.bundle.min.mjs',true);
   ear=worker(earHead,'src-dsp','src-ear');
-  brain=worker(brainHead,'src-dsp','src-brain');
+  brain=worker(brainHead,'src-dsp','src-var','src-lang','src-brain');
   const [,b]=await Promise.all([
     ready(ear,'ouvido',{t:'load',cache,turn:TURN},d=>d.t==='frame'?live&&onFrame(d):d.t==='turn'?onTurn(d):d.t==='err'&&fail(d.m)),
-    ready(brain,'cérebro',{t:'load',cache,base:WEIGHTS,subgroups:arg.has('subgrupos'),voice:$('voice').value},onBrain)]);
-  $('info').textContent=b.half?'Modelo pronto. Pesos em 4 bits, cache KV em 16 bits.':'Modelo pronto. Pesos em 4 bits, cache KV em 32 bits: esta placa não tem shader-f16 e usa mais memória.'}
+    ready(brain,'cérebro',{t:'load',cache,lang:$('lang').value,wbits:$('wbits').value,kbits:$('kbits').value,base:WEIGHTS,subgroups:arg.has('subgrupos'),voice:$('voice').value},onBrain)]);
+  $('info').textContent=`Modelo pronto. Pesos em ${b.wbits} bits, cache KV em ${b.half?16:32} bits.`}
 async function start(){
-  $('go').disabled=true;$('err').textContent='';
+  $('go').disabled=true;$('err').textContent='';$('wbits').disabled=$('kbits').disabled=$('lang').disabled=true;
   try{
     // antes do download, para já saber; sem microfone, a conversa segue por escrito e a voz continua saindo
     let deaf='';stream=null;
@@ -570,18 +641,26 @@ async function start(){
     if(stream){const mic=new AudioWorkletNode(micCtx,'mic'),pipe=new MessageChannel();
     mic.port.postMessage(pipe.port1,[pipe.port1]);post(ear,{t:'mic',port:pipe.port2},[pipe.port2]);
     const mute=new GainNode(micCtx,{gain:0});micCtx.createMediaStreamSource(stream).connect(mic).connect(mute).connect(micCtx.destination)}
-    const d=new Date();system=$('sys').value.trim()+` Agora são ${d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})} de ${d.toLocaleDateString('pt-BR',{dateStyle:'full'})}.`;
+    const d=new Date();const l=LANGS[$('lang').value];system=$('sys').value.trim()+' '+l.now(d.toLocaleTimeString(l.locale,{hour:'2-digit',minute:'2-digit'}),d.toLocaleDateString(l.locale,{dateStyle:'full'}));
     log.length=0;$('log').replaceChildren();reply=null;on=false;hits=0;silence=9;newTurn();live=true;
-    if($('aham').checked)post(brain,{t:'sounds',voice:$('voice').value});
+    if($('aham').checked)post(brain,{t:'sounds',voice:$('voice').value,lang:$('lang').value});
     $('go').hidden=true;$('stop').hidden=false;$('txt').disabled=$('send').disabled=false}
   catch(e){$('bar').hidden=true;stream?.getTracks().forEach(t=>t.stop());
 fail(e.message)}
-  $('go').disabled=false;$('go').textContent='Começar';state()}
+  $('go').disabled=$('wbits').disabled=$('kbits').disabled=$('lang').disabled=false;$('go').textContent=brain?'Começar':'Baixar o modelo e começar';state()}
 function stop(){live=false;if(reply)cancel();stream?.getTracks().forEach(t=>t.stop());micCtx.close();outCtx.close();
   $('go').hidden=false;$('stop').hidden=true;$('txt').disabled=$('send').disabled=true;state()}
 $('go').onclick=start;$('stop').onclick=stop;
-$('aham').onchange=()=>{if(live&&$('aham').checked)post(brain,{t:'sounds',voice:$('voice').value})};
-$('voice').onchange=()=>{sounds=[];if(live&&$('aham').checked)post(brain,{t:'sounds',voice:$('voice').value})};
+$('aham').onchange=()=>{if(live&&$('aham').checked)post(brain,{t:'sounds',voice:$('voice').value,lang:$('lang').value})};
+// idioma: cada um tem as suas instruções, e as edições de cada um são lembradas enquanto a página está aberta
+const edited={};let spokenIn='pt';
+for(const[k,l]of Object.entries(LANGS))$('lang').add(new Option(l.label,k));
+try{const k=localStorage.getItem('alba-lang');if(LANGS[k])spokenIn=k}catch{}
+$('lang').value=spokenIn;$('sys').value=LANGS[spokenIn].sys;
+$('lang').onchange=()=>{if(live)stop(); // o modelo continua carregado; a conversa recomeça
+  edited[spokenIn]=$('sys').value;spokenIn=$('lang').value;$('sys').value=edited[spokenIn]??LANGS[spokenIn].sys;sounds=[];
+  try{localStorage.setItem('alba-lang',spokenIn)}catch{}};
+$('voice').onchange=()=>{sounds=[];if(live&&$('aham').checked)post(brain,{t:'sounds',voice:$('voice').value,lang:$('lang').value})};
 $('say').onsubmit=e=>{e.preventDefault();const t=$('txt').value.trim();if(!t||!live)return;$('txt').value='';if(reply&&reply.out)interrupt();newTurn();begin({text:t})};
 window.alba={log,get reply(){return reply},get rtf(){return rtf}};
 </script>
