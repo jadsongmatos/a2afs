@@ -593,6 +593,8 @@ export class SwarmController implements SwarmSource {
 	private stuck: { progress: string; gaps: Unmet[] } | undefined;
 	/** The wakes checkStuck has sent: whom, and the members' progress when it did. */
 	private stuckWakes: { who: MemberId[]; progress: string }[] = [];
+	/** The members' progress when the coordinator was last told that they have all stopped (tellLead). */
+	private toldLead: string | undefined;
 	private checkingStuck = false;
 	/**
 	 * What endWhenDone woke members for, by its text: how often, and their last post at the last time. It
@@ -1792,12 +1794,20 @@ export class SwarmController implements SwarmSource {
 		this.pump();
 	}
 
-	/** Hand the session's agent its unread posts; with `resumed`, the note of a resume, even with none. */
+	/**
+	 * Hand the session's agent its unread posts; with `resumed`, the note of a resume, even with none. A
+	 * coordinator that is woken while no member is at work gets all that they have posted since it last
+	 * read: it alone can go on from there, and the sign-off may have gone to the user.
+	 */
 	private deliverToSession(triggerTurn: boolean, resumed?: string): void {
 		const unread = this.board.unreadFor(this.self);
 		if (!unread.length && !resumed) return;
-		const entries = this.board.entries.filter((e) => unread.includes(e.seq));
-		if (unread.length) this.board.markRead(this.self, unread.at(-1)!);
+		const read = this.board.cursors.get(this.self) ?? 0;
+		const all = this.lead !== USER && ![...this.members.values()].some((m) => m.turnActive || m.queued);
+		const entries = this.board.entries.filter(
+			(e) => unread.includes(e.seq) || (all && unread.length && e.seq > read && this.members.has(e.from)),
+		);
+		if (unread.length) this.board.markRead(this.self, entries.at(-1)!.seq);
 		this.opts.onSessionPosts?.(entries, resumed ? { triggerTurn, resumed } : { triggerTurn });
 	}
 
@@ -2146,21 +2156,23 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * A run is stuck when swarm_finish was refused and then everyone stopped, with no wake pending:
-	 * nobody will act again on their own. The monitor checks on each of its rounds (every 30 s by
-	 * default), which leaves a turn that has just ended time for what follows it. Wake whoever can unblock it, with what the finish lacked:
-	 * the coordinator when members have changed something since the refusal (so it can try again),
-	 * otherwise the members the refusal names. At most STUCK_WAKES wakes in a run, never the same one
-	 * twice with nothing changed in between; after that the run ends as one that cannot go on.
+	 * A run is stuck when everyone has stopped, with no wake pending: nobody will act again on their own.
+	 * The monitor checks on each of its rounds (every 30 s by default), which leaves a turn that has just
+	 * ended time for what follows it. When swarm_finish was not refused, the coordinator is told
+	 * (tellLead). When it was, wake whoever can unblock it, with what the finish lacked: the coordinator
+	 * when members have changed something since the refusal (so it can try again), otherwise the members
+	 * the refusal names. At most STUCK_WAKES wakes in a run, never the same one twice with nothing changed
+	 * in between; after that the run ends as one that cannot go on.
 	 */
 	private async checkStuck(): Promise<void> {
 		const refused = this.stuck;
-		if (!refused || this.checkingStuck || this.ended || this.finishing || !this.settled()) return;
+		if (this.checkingStuck || this.ended || this.finishing || !this.settled()) return;
 		if (this.phase !== "running" && this.phase !== "stalled") return;
 		this.checkingStuck = true;
 		try {
 			const progress = await this.progress();
 			if (this.stuck !== refused || this.ended || this.finishing || !this.settled()) return;
+			if (!refused) return this.tellLead(progress);
 			const running = (id: MemberId) => id === "coordinator" || this.runs(this.members.get(id));
 			const named = [...new Set(refused.gaps.flatMap((g) => g.who))].filter(running);
 			const changed = progress !== refused.progress;
@@ -2184,6 +2196,24 @@ export class SwarmController implements SwarmSource {
 		} finally {
 			this.checkingStuck = false;
 		}
+	}
+
+	/**
+	 * What members post to one another, or to the user, wakes no coordinator, and once they have all
+	 * stopped nobody else can end the run or send one of them on: it is told so, once for what they have
+	 * done. When nothing comes of that, the user is (checkMonitor). With `keepGoing` its nudge does this.
+	 */
+	private tellLead(progress: string): void {
+		if (this.ending || this.opts.policy.keepGoing || progress === this.toldLead) return;
+		this.toldLead = progress;
+		const read = this.board.cursors.get(this.lead) ?? 0;
+		const unread = this.board.entries.some((e) => e.seq > read && this.members.has(e.from));
+		const text = [
+			`@${this.lead} every member has stopped, and nothing else will wake anyone.`,
+			...(unread ? ["What they posted since you last read the board is above."] : []),
+			"Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
+		].join(" ");
+		this.board.postSync("system", { kind: "system", to: [this.lead], text });
 	}
 
 	/**

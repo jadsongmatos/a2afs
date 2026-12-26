@@ -775,7 +775,9 @@ describe("SwarmController with real Pi children", () => {
 			expect(notices).toEqual([`You revoked the key of ada${on}: ${what}`]);
 			expect(ada().activity).toBe("stopped: its key is revoked");
 			await until(() => mentions.length > 0, 10_000, "the coordinator's notice");
+			// Nobody is left at work, so it gets what ada had posted too: it had not read that.
 			expect(mentions).toMatchObject([
+				{ from: "ada", text: "The reader is half done" },
 				{ from: "system", to: ["coordinator"], text: `The user revoked the key of ada${on}: ${what}` },
 			]);
 			// Its first post stays, whois says what became of its key, and it is up for no one.
@@ -3202,6 +3204,12 @@ describe("SwarmController with real Pi children", () => {
 		try {
 			await c.start();
 			await until(() => said(/^There is still time left/), 30_000, "keep-going");
+			// That is all the coordinator is told of a team that has stopped: a round right after it adds nothing.
+			for (let i = 0; i < 4; i++) {
+				c.runMonitor();
+				await sleep(40);
+			}
+			expect(said(/every member has stopped/)).toBe(false);
 			expect(said(WARNING)).toBe(false);
 			skipped = 51;
 			await until(() => said(WARNING), 10_000, "the time warning");
@@ -3465,6 +3473,83 @@ describe("SwarmController with real Pi children", () => {
 				/3 files collected in .*, all of the work together in verifier\/; kept the existing worker-1\/reader.py \(not overwritten\)/,
 			);
 		} finally {
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("tells the coordinator once everyone has stopped, with the sign-off that went to the user", async () => {
+		// With a small model the verifier signed off to @user, which wakes no coordinator: the run, its work
+		// landed and checked, went on until its time limit with nobody at work.
+		const cwd = repo();
+		const woken: BoardEntry[][] = [];
+		const c: SwarmController = controller(cwd, {}, [], (e, o) => {
+			woken.push(e);
+			if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
+		});
+		const post = (args: object): Call => ({ tool: "post_message", args: { kind: "result", ...args } });
+		const land = `echo 'print(1)' > reader.py && git add . && git commit -qm reader && git push -q . HEAD:${c.branch}`;
+		const todo: Record<string, Call[]> = {
+			"worker-1": [
+				post({ text: "@user I begin", kind: "message" }),
+				post({ text: "@coordinator I take reader.py", kind: "message" }),
+				{ tool: "bash", args: { command: land } },
+				post({ text: "@verifier reader.py is in" }),
+			],
+			verifier: [
+				{ tool: "bash", args: { command: "python3 reader.py" } },
+				post({ text: "@user it prints 1", review: "good" }),
+			],
+		};
+		hook = (r) => {
+			const ready = r.member === "worker-1" || JSON.stringify(r.messages).includes("reader.py is in");
+			return (ready && todo[r.member]?.shift()) || { tool: "swarm_wait" };
+		};
+		const rounds = async (n: number) => {
+			for (let i = 0; i < n; i++) {
+				c.runMonitor();
+				await sleep(150);
+			}
+		};
+		const allParked = () => parked(c, "worker-1") && parked(c, "verifier");
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.review) && allParked(), 40_000, "the sign-off");
+			// While a member is at work, a post for the coordinator brings that post alone.
+			expect(woken.splice(0).map((w) => w.map((e) => e.text))).toEqual([["@coordinator I take reader.py"]]);
+			// In a turn of its own the coordinator may be about to act.
+			c.setSessionBusy(true);
+			await rounds(3);
+			expect(woken).toEqual([]);
+			c.setSessionBusy(false);
+			await rounds(4);
+			// Once, and with what it had not read. That was to others.
+			expect(woken.map((w) => w.map((e) => [e.from, e.to, e.kind]))).toEqual([
+				[
+					["worker-1", ["verifier"], "result"],
+					["verifier", ["user"], "result"],
+					["system", ["coordinator"], "system"],
+				],
+			]);
+			expect(woken[0]!.at(-1)!.text).toBe(
+				"@coordinator every member has stopped, and nothing else will wake anyone. What they posted since you last read the board is above. Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
+			);
+			// It is told again only when they have done something since.
+			memberPost(c, "worker-1", { text: "@user do you want more?" });
+			await rounds(4);
+			expect(woken.map((w) => w.map((e) => e.from))).toEqual([
+				["worker-1", "verifier", "system"],
+				["worker-1", "system"],
+			]);
+			// Nor in the final round, after which the run stops.
+			c.finalRound();
+			memberPost(c, "worker-1", { text: "@user that was all" });
+			await sleep(300);
+			await until(() => allParked() && c.idle(), 30_000, "the final round");
+			await rounds(4);
+			expect(woken.flat().filter((e) => e.text.includes("every member has stopped"))).toHaveLength(2);
+			expect(((await c.finish("Done")) as RunResults).outcome).toBe("done");
+		} finally {
+			hook = undefined;
 			await c.stop();
 		}
 	}, 90_000);
@@ -4612,14 +4697,17 @@ describe("turns cut short, with real Pi children", () => {
 			const first = memberPost(c, "verifier", { to: ["coordinator"], text: "Signed off on the latest commit." });
 			await until(() => deliveries.length === 2, 20_000, "the resume");
 			const meanwhile = c.board.entries.find((e) => e.text === "One more thing for you")!;
-			expect(deliveries[0]).toEqual({ seqs: [first.seq] });
+			// Nobody is at work, so it gets what worker-1 told the verifier too: it had not read that.
+			const handoff = c.board.entries.find((e) => e.from === "worker-1")!;
+			expect(handoff.to).toEqual(["verifier"]);
+			expect(deliveries[0]).toEqual({ seqs: [handoff.seq, first.seq] });
 			expect(waiting).toMatch(/^this session · API error · resumes at \d\d:\d\d:\d\d \(1 of 2\)$/);
 			expect(clockless(system(c, /^The coordinator's turn failed/))).toEqual([
 				"The coordinator's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 200 ms, at hh:mm:ss (resume 1 of 2).",
 			]);
-			// The failed turn's post again, with the one that came meanwhile, after the resume's note.
+			// The failed turn's posts again, with the one that came meanwhile, after the resume's note.
 			expect(deliveries[1]).toEqual({
-				seqs: [first.seq, meanwhile.seq],
+				seqs: [handoff.seq, first.seq, meanwhile.seq],
 				resumed:
 					"Your last turn stopped early because the model's API failed (503 Service temporarily unavailable). This resumes it: carry on from where you stopped.",
 			});
