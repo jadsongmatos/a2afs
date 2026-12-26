@@ -133,17 +133,18 @@ function logMel(x,bank,frames,floor){ // -> [mel][quadro], achatado
 async function load(url,size,cacheable,onBytes){ // com cache e progresso
   const counted=r=>{if(!r.ok)throw Error(`${r.status} ao baixar ${url}`);
     return r.body.pipeThrough(new TransformStream({transform(c,k){onBytes(c.byteLength);k.enqueue(c)}}))};
+  // em pedaços e direto no lugar final: dá progresso também ao ler o que já está no aparelho
+  const read=async(body,tick)=>{if(!size){const b=new Uint8Array(await new Response(body).arrayBuffer());tick(b.length);return b}
+    const b=new Uint8Array(size),rd=body.getReader();let n=0;
+    for(;;){const{done,value}=await rd.read();if(done)break;if(n+value.length>size){await rd.cancel();n+=value.length;break}b.set(value,n);n+=value.length;tick(value.length)}
+    if(n!==size)throw Error(`${url}: vieram ${n} bytes de ${size}`);return b};
+  let got=0;const track=onBytes;onBytes=n=>{got+=n;track(n)};
   let store=null;if(cacheable)try{store=await caches.open('alba-pt-1')}catch{} // sem cache em origem nula
   if(store){const hit=await store.match(url);
-    if(hit){const b=new Uint8Array(await hit.arrayBuffer());if(!size||b.length===size){onBytes(b.length);return b}await store.delete(url)}
-    let got=0;const track=onBytes;onBytes=n=>{got+=n;track(n)};
-    try{await store.put(url,new Response(counted(await fetch(url))));const r=await store.match(url);
-      const b=new Uint8Array(await r.arrayBuffer());if(size&&b.length!==size){await store.delete(url);throw Error('arquivo incompleto')}return b}
-    catch(e){console.warn('sem cache para',url,e);track(-got);got=0}}
-  const r=await fetch(url),rd=counted(r).getReader();
-  if(!size)return new Uint8Array(await new Response(new ReadableStream({async pull(c){const{done,value}=await rd.read();done?c.close():c.enqueue(value)}})).arrayBuffer());
-  const b=new Uint8Array(size);let n=0;for(;;){const{done,value}=await rd.read();if(done)break;b.set(value,n);n+=value.length}
-  if(n!==size)throw Error(`${url}: vieram ${n} bytes de ${size}`);return b}
+    if(hit)try{return await read(hit.body,onBytes)}catch(e){console.warn('cache ruim para',url,e);await store.delete(url);track(-got);got=0}
+    try{await store.put(url,new Response(counted(await fetch(url))));return await read((await store.match(url)).body,()=>{})} // já contado ao baixar
+    catch(e){console.warn('sem cache para',url,e);await store.delete(url);track(-got);got=0}}
+  const r=await fetch(url);return read(counted(r),()=>{})}
 </script>
 
 <!-- ============ ouvido: Silero VAD + Smart Turn, na CPU, sem esperar a GPU ============ -->
@@ -394,12 +395,13 @@ async function start(d){
     half=v.f16; // o tipo do cache vem do arquivo do modelo
   const files={dec:[v.name,v.sizes],enc:['audio_encoder',[510351360]],depth:['depth_decoder',[335597568]],codec:['codec_decoder',[179046408]]};
   const total=Object.values(files).flatMap(f=>f[1]).reduce((a,b)=>a+b,0);let got=0,last=0;
-  const bytes=n=>{got+=n;const t=performance.now();if(t-last>150||got>=total){last=t;postMessage({t:'load',got,total})}};
+  let file='';const bytes=n=>{got+=n;const t=performance.now();if(t-last>150||got>=total){last=t;postMessage({t:'load',got,total,file})}};
   postMessage({t:'note',m:'Lendo o vocabulário'});
   const json=async f=>JSON.parse(new TextDecoder().decode(await load(d.base+f,0,d.cache,()=>{})));
   tok=new Tokenizer(await json('tokenizer.json'),await json('tokenizer_config.json'));
   for(const[k,[name,sizes]]of Object.entries(files)){
     postMessage({t:'note',m:`Lendo ${name} (do aparelho ou da internet)`});
+    file=name;
     let g=await load(`${d.base}onnx/${name}.onnx`,0,d.cache,()=>{});
     const data=[];for(let i=0;i<sizes.length;i++){const path=`${name}.onnx_data${i?'_'+i:''}`;
       data.push({path,data:await load(`${d.base}onnx/${path}`,sizes[i],d.cache,bytes)})}
@@ -531,7 +533,8 @@ let stepped='',since=0;
 const step=m=>{stepped=m;since=now();$('info').textContent=m};
 setInterval(()=>{const s=now()-since|0;if(stepped&&s>=3&&!brainReady)$('info').textContent=`${stepped} há ${s} s`},1000);
 function onBrain(d){
-  if(d.t==='load'){stepped='';$('bar').value=d.got/d.total;$('info').textContent=`${(d.got/1e9).toFixed(2)} de ${(d.total/1e9).toFixed(2)} GB`;return}
+  if(d.t==='load'){$('bar').value=d.got/d.total;const n=x=>(x/1e9).toFixed(2).replace('.',',');
+    step(`Lendo ${d.file}: ${n(d.got)} de ${n(d.total)} GB (${Math.floor(100*d.got/d.total)}%)`);return}
   if(d.t==='note'){step(d.m+'…');return}
   if(d.t==='sounds'){sounds=d.out;return}
   if(d.t==='err')fail(d.m);
