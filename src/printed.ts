@@ -59,8 +59,8 @@ function printedMore(output: string, echoes: string[]): boolean {
 	return lines.some((l) => l.trim());
 }
 
-/** Follows what the commands of a member print, for the results that it posts. */
-export function commandsPrinted() {
+/** Follows what the commands of a member print, for the results that it posts. A verifier has made none of the work. */
+export function commandsPrinted(verifier = false) {
 	/** Of each command that ran: that it printed nothing the last time, or that its author was told so, or neither. */
 	const last = new Map<string, "silent" | "told" | "fine">();
 	return {
@@ -88,8 +88,11 @@ export function commandsPrinted() {
 			if (!silent.length) return;
 			for (const c of silent) last.set(c, "told");
 			const [it, has] = silent.length === 1 ? ["it", "it has"] : ["them", "they have"];
+			// Told only to report it, a small model still went on to fix it.
+			const tell = "post a result with review fault to whoever made it, with the command and what it has to print";
+			const what = verifier ? `${tell}, and leave the fix to them` : `if it is yours, fix it, and otherwise ${tell}`;
 			throw new Error(
-				`Post not sent: ${silent.map((c) => `\`${c}\``).join(" and ")} printed nothing when you last ran ${it}. If ${has} to print something, the work fails there, whatever a check of your own printed: if it is yours, fix it, and otherwise post a result with review fault to whoever made it, with the command and what it has to print. If it is right that nothing is printed, post this again.`,
+				`Post not sent: ${silent.map((c) => `\`${c}\``).join(" and ")} printed nothing when you last ran ${it}. If ${has} to print something, the work fails there, whatever a check of your own printed: ${what}. If it is right that nothing is printed, post this again.`,
 			);
 		},
 	};

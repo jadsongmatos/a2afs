@@ -336,7 +336,7 @@ function unsignedBy(run: RunNow, verifier: MemberId): Unmet | undefined {
 		);
 	if (!last.ran)
 		return why(
-			`its last sign-off (#${last.seq}) was posted at ${sha}, but none of its commands ran there after its checkout moved to it, so ${sha} was not tested. @mention it to run the tests at ${sha}.`,
+			`its last sign-off (#${last.seq}) was posted at ${sha}, but none of its commands ran on the files of that commit after its checkout moved to it, so ${sha} was not tested. @mention it to run the tests at ${sha}.`,
 		);
 	if (!last.named && !alone(run))
 		return why(`its last sign-off (#${last.seq}) was made at ${sha} but must name that commit.`);

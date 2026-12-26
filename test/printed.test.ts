@@ -41,6 +41,14 @@ describe("a result that names a command which printed nothing", () => {
 		expect(post(SIGN_OFF)).toThrow("printed nothing");
 	});
 
+	it("is no work for a verifier, which made none of it", () => {
+		const printed = commandsPrinted(true);
+		printed.ended(...SILENT);
+		expect(() => printed.check({ kind: "result", text: SIGN_OFF })).toThrow(
+			"whatever a check of your own printed: post a result with review fault to whoever made it, with the command and what it has to print, and leave the fix to them. If it is right",
+		);
+	});
+
 	it("is told of each of them at once", () => {
 		const { post } = having(["python3 roman.py 1994; python3 roman.py IV", NONE]);
 		expect(post("`python3 roman.py 1994` prints MCMXCIV and `python3 roman.py IV` prints 4")).toThrow(

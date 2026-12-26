@@ -1589,7 +1589,8 @@ export class SwarmController implements SwarmSource {
 	private reports(m: Member, scratch: string): NodeJS.ProcessEnv {
 		const verifier = m.plan.role === "verifier";
 		if (this.noGit) return { SWARMFS_REPORT_FOLDER: verifier ? "1" : join(scratch, "review") };
-		return verifier || m.worktree ? { SWARMFS_REPORT_HEAD: verifier ? "1" : "clean" } : {};
+		const checks = m.worktree && this.landsCommits ? this.commit : "1";
+		return verifier || m.worktree ? { SWARMFS_REPORT_HEAD: verifier ? checks : "clean" } : {};
 	}
 
 	/**

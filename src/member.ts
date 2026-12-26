@@ -71,7 +71,7 @@ export const ENV = {
 	copies: "SWARMFS_COPIES",
 	/** "1" when the run's agents may suggest new ones to the user. */
 	suggest: "SWARMFS_SUGGEST",
-	/** In a git repository, how it says where its last command ran: "1" for a verifier, else "clean" (ran.ts). */
+	/** In a git repository, how it says where its last command ran: see Reports in ran.ts. */
 	reportHead: "SWARMFS_REPORT_HEAD",
 	/** Outside git, the folder whose files it says that of: "1" for a verifier's own, else a path (ran.ts). */
 	reportFolder: "SWARMFS_REPORT_FOLDER",
@@ -342,11 +342,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	});
 	// Where its bash commands ran goes with its posts (ran.ts): the controller credits a sign-off or a
 	// review only to what the last one ran on. In git, a verifier's must be at the commit that its checkout
-	// is at when it posts: one that was moved after the tests ran (a wake, or swarm_wait handing over
-	// posts) was not tested. Without git, the workers' files must have been there, unchanged, all through it.
+	// is at when it posts, with the team's files as that commit has them: one that was moved after the tests
+	// ran (a wake, or swarm_wait handing over posts) was not tested, nor one that it mended. Without git, the workers' files must have been there, unchanged, all through it.
 	const ran = commandsRan({ head: process.env[ENV.reportHead], folder: process.env[ENV.reportFolder] });
 	const said = repeats();
-	const printed = commandsPrinted();
+	const printed = commandsPrinted(process.env[ENV.role] === "verifier");
 	pi.on("tool_call", (event, ctx) => {
 		if (event.toolName !== "post_message") said.did();
 		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());

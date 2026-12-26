@@ -1,6 +1,6 @@
 // What a member's own process says of the commands it ran (src/ran.ts), for the run to know which work a
 // check was made on. Real members say it in test/controller.test.ts and test/no-coordinator.test.ts.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,6 +22,51 @@ describe("where a member's commands ran", () => {
 		expect(ran.said("good")).toEqual({ review: `good ${t.base}`, tested: t.base });
 		// What it asks of others has no commit put to it.
 		expect(ran.said("all")).toEqual({ review: "all", tested: t.base });
+	});
+
+	it("is no commit, for a verifier with a version of its own of a file that the run made", async () => {
+		const t = await repository(["worker-1", "verifier"]);
+		const at = t.at("verifier");
+		mkdirSync(join(t.at("worker-1"), "__pycache__"));
+		t.commit("worker-1", "__pycache__/a.pyc", "1", "Add a cache by mistake");
+		t.commit("worker-1", "relatório b.py", "b\n", "Add b");
+		const made = t.commit("worker-1", "a.py", "a\n", "Add a");
+		t.git("verifier", "checkout", "-q", "--detach", made);
+		let n = 0;
+		/** What it says after a command that did this, which is not told apart from what it had changed before. */
+		const says = (ran: ReturnType<typeof commandsRan>, does = () => {}, command = "python3 a.py") => {
+			ran.starts(`${++n}`);
+			does();
+			ran.ended(`${n}`, command);
+			return ran.said("good");
+		};
+		const write = (path: string, text: string) => () => {
+			writeFileSync(join(at, path), text);
+			utimesSync(join(at, path), n, n);
+		};
+		const ran = commandsRan({ head: t.base }, at);
+		const counts = { review: `good ${made}`, tested: made };
+		expect(says(ran)).toEqual(counts);
+		// What is not the team's: its own new files, the user's files that no one changed, and caches.
+		write("notes.txt", "x\n")();
+		write("old.txt", "changed\n")();
+		write("__pycache__/a.pyc", "2")();
+		expect(says(ran)).toEqual(counts);
+		// What the command itself writes is its output, until the next one runs on that.
+		expect(says(ran, write("a.py", "a, mended\n"))).toEqual(counts);
+		expect(says(ran)).toEqual({ review: "good" });
+		expect(ran.said(undefined)).toEqual({});
+		expect(says(ran, write("a.py", "a, mended again\n"))).toEqual(counts);
+		expect(says(ran)).toEqual({ review: "good" });
+		// The members of a run that share one checkout have no commit to hold it against.
+		expect(says(commandsRan({ head: "1" }, at))).toEqual(counts);
+		// It goes back in the same command as the checks, or before it.
+		const back = () => void t.git("verifier", "checkout", "-q", "--force", "--detach", made);
+		expect(says(ran, back)).toEqual(counts);
+		unlinkSync(join(at, "relatório b.py"));
+		expect(says(ran)).toEqual({ review: "good" });
+		back();
+		expect(says(ran)).toEqual(counts);
 	});
 
 	it("is, for one that works in its worktree, a commit with the files as it has them", async () => {

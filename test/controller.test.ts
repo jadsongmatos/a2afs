@@ -2577,8 +2577,54 @@ describe("SwarmController with real Pi children", () => {
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked again");
 			const r = (await c.finish("Verified")) as FinishRefusal;
 			expect(r.refused).toContain(
-				`none of its commands ran there after its checkout moved to it, so ${b.slice(0, 7)} was not tested`,
+				`none of its commands ran on the files of that commit after its checkout moved to it, so ${b.slice(0, 7)} was not tested`,
 			);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("a verifier that mended the program in its own checkout has to test the team's before it signs off", async () => {
+		const cwd = repo();
+		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: plan() });
+		const from = stub.requests.length;
+		const said = () => stub.requests.slice(from).filter((r) => r.member === "verifier" && r.turn === 1);
+		let made = "";
+		const bash = (command: string) => ({ tool: "bash", args: { command } });
+		const signs = () => ({
+			tool: "post_message",
+			args: { text: `@coordinator all good at ${made.slice(0, 7)}`, kind: "result", review: "good" },
+		});
+		hook = (r) => {
+			if (r.member === "coordinator") return undefined;
+			if (r.member !== "verifier" || r.turn !== 1) return { tool: r.step === 0 ? "read_board" : "swarm_wait" };
+			return (
+				[
+					bash("echo 'echo hello' > hello.sh"),
+					bash("sh hello.sh"),
+					signs(),
+					bash(`git checkout --force --detach ${c.branch} && sh hello.sh`),
+					signs(),
+				][r.round] ?? { tool: "swarm_wait" }
+			);
+		};
+		try {
+			await c.start();
+			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
+			made = landFile(cwd, c.branch, "hello.sh", "echo hi\n");
+			memberPost(c, "worker-1", { text: `Landed ${made.slice(0, 7)}, @verifier please check` });
+			await until(() => said().length > 5, 30_000, "the verifier's sign-off");
+			const told = (round: number) => JSON.stringify(said()[round]?.messages.at(-1));
+			expect(told(2)).toContain("hello");
+			expect(told(3)).toContain(
+				`Post not sent: your checkout has its own version of hello.sh, so what you ran is not what the user gets`,
+			);
+			expect(told(4)).toContain("hi");
+			expect(told(5)).toContain("Posted #");
+			expect(told(5)).not.toContain("does not count");
+			await until(() => parked(c, "verifier"), 30_000, "verifier parked again");
+			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 		} finally {
 			hook = undefined;
 			await c.stop();
@@ -3008,7 +3054,7 @@ describe("SwarmController with real Pi children", () => {
 				stub.requests.slice(from).find((r) => r.member === "verifier" && r.turn === 0 && r.step === step);
 			await until(() => told(steps.length) !== undefined, 30_000, "the verifier's posts");
 			expect(JSON.stringify(told(3)!.messages.at(-1))).toContain(
-				"Post not sent: `sh roman.sh 1994` printed nothing when you last ran it. If it has to print something, the work fails there,",
+				"Post not sent: `sh roman.sh 1994` printed nothing when you last ran it. If it has to print something, the work fails there, whatever a check of your own printed: post a result with review fault to whoever made it,",
 			);
 			expect(c.board.entries.filter((e) => e.from === "verifier").map((e) => [e.kind, e.text])).toEqual([
 				["result", signsOff.args!.text],

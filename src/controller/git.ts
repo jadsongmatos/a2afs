@@ -274,6 +274,35 @@ export async function checkoutState(root: string, ignore?: string): Promise<Chec
 const short = (sha: string | undefined) => (sha ? sha.slice(0, 7) : "no commit");
 
 /**
+ * The files that the commits since `base` changed and that the checkout in `cwd` has in another version than
+ * the commit it is at, each with when it was last written, if it is still there. Not those that running a
+ * program writes, such as a cache that someone committed.
+ */
+export function ownVersions(cwd: string, base: string): Map<string, number | undefined> {
+	const g = (...args: string[]) =>
+		execFileSync("git", ["--no-optional-locks", ...args], {
+			cwd,
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+	const differ = (...commits: string[]) =>
+		g("diff", "--name-only", "--no-renames", "-z", ...commits)
+			.split("\0")
+			.filter((path) => path && !isGenerated(path));
+	try {
+		const here = differ("HEAD");
+		if (!here.length) return new Map();
+		const made = new Set(differ(base, "HEAD"));
+		const top = g("rev-parse", "--show-toplevel").trim();
+		const written = (path: string) => lstatSync(join(top, path), { throwIfNoEntry: false })?.mtimeMs;
+		return new Map(here.flatMap((path) => (made.has(path) ? [[path, written(path)]] : [])));
+	} catch {
+		return new Map();
+	}
+}
+
+/**
  * What a checkout has that its commit does not: changed files, and new ones that git does not ignore. A new
  * folder is one entry, "dir/". Caches and installed dependencies are left out (folders.ts).
  */

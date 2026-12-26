@@ -25,7 +25,7 @@ import { type BoardEntry, type MemberId, USER } from "../types.ts";
 import { history, keepsLog, type MadeCommit, type Team } from "./deliveries.ts";
 import { type Check, names, type RunNow, short, type TeamWork, UNTESTED, type Unmet } from "./ending.ts";
 import { filesState, folderFiles, folderState } from "./folders.ts";
-import { fewPaths, git, headSync, uncommitted } from "./git.ts";
+import { fewPaths, git, headSync, ownVersions, uncommitted } from "./git.ts";
 
 /** A member that works: a worker or a verifier. */
 export interface Reviewer {
@@ -282,7 +282,10 @@ export class Reviews {
 		const target = "commit" in subjectOf(review)! ? review : team.branch;
 		const steps = `Run git checkout --detach ${target}, run the checks there, and post this again right after them${m.verifier ? "" : ", before you go back to your own branch"}.`;
 		if (!at || at !== tested || (m.verifier && headSync(m.cwd) !== tested))
-			return `a review is of the commit that your last command ran at, ${m.verifier ? "with your checkout still there" : "with its files as that commit has them"}, and none ran so. ${steps}`;
+			return (
+				this.mended(m, team) ??
+				`a review is of the commit that your last command ran at, ${m.verifier ? "with your checkout still there" : "with its files as that commit has them"}, and none ran so. ${steps}`
+			);
 		const has = new Set(await lines(team.root, "rev-list", `${team.base}..${at}`));
 		if (needs ? needs.every((sha) => has.has(sha)) : landed.some((c) => c.sha === at)) return undefined;
 		return `your last command ran at ${short(at)}, which ${needs ? `does not have ${what}` : `is no commit of \`${team.branch}\``}. ${steps}`;
@@ -409,8 +412,25 @@ export class Reviews {
 		if (at === head)
 			return made.ran
 				? (inWords ?? this.stillFault(e) ?? (await this.extra(e.from, team, sha)))
-				: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
+				: this.untested(e.from, team, sha);
 		return `Your checkout is at ${short(at)}, not at ${sha}, the latest commit of \`${team.branch}\`, so this sign-off does not count for ${sha}. Run git checkout --detach ${team.branch}, run the committed tests and the program there, and post your sign-off again naming ${sha}.`;
+	}
+
+	/** Why nothing that a verifier ran tested commit `sha`, which its checkout is at. */
+	private untested(id: MemberId, team: Team, sha: string): string {
+		const m = this.host.members().find((x) => x.id === id);
+		const mended = m && this.mended(m, team);
+		return mended
+			? `This sign-off does not count: ${mended}`
+			: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
+	}
+
+	/** For a verifier whose checkout has a version of its own of a file that the team made: what that means. */
+	private mended(m: Reviewer, team: Team): string | undefined {
+		const files = m.verifier ? [...ownVersions(m.cwd, team.base).keys()] : [];
+		if (!files.length) return undefined;
+		const [version, it] = files.length === 1 ? ["version", "it"] : ["versions", "them"];
+		return `your checkout has its own ${version} of ${fewPaths(files)}, so what you ran is not what the user gets: that is only what is on \`${team.branch}\`. If the work needs your change, do not sign off: post a result with review fault to whoever made ${it}, and say what has to change. If it does not, run git checkout --force --detach ${team.branch} and the checks in one command, then post this again right after it.`;
 	}
 
 	/**

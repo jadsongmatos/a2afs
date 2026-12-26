@@ -150,7 +150,10 @@ describe("what a run still lacks", () => {
 				[check({ at: A })],
 				"its last sign-off (#9) was posted with its checkout at aaaaaaa, so it covers that commit, not bbbbbbb. @mention it to check bbbbbbb (each wake moves its checkout there) and to sign off with a post to @coordinator with kind result: a message does not count.",
 			],
-			[[check({ ran: false })], "its last sign-off (#9) was posted at bbbbbbb, but none of its commands ran there"],
+			[
+				[check({ ran: false })],
+				"its last sign-off (#9) was posted at bbbbbbb, but none of its commands ran on the files of that commit",
+			],
 			[[check({ named: false })], "its last sign-off (#9) was made at bbbbbbb but must name that commit."],
 			[[check({ found: "good", review: "1", of: [A] })], "its last review (#9) was not of all the work."],
 		] as [Check[], string][]) {
@@ -780,6 +783,16 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		writeFileSync(join(t.at("verifier"), "answer.txt"), "42\n");
 		const extra = `Your checkout also has changes that are not in ${a.slice(0, 7)}: answer.txt.`;
 		expect((await signs("All good", a)).note).toContain(extra);
+		expect((await verdict("good", a)).note).toContain(extra);
+		// It mended the file that the team made: what it ran then, which is no commit, is not what the user gets.
+		writeFileSync(join(t.at("verifier"), "a.py"), "a, mended\n");
+		const mended =
+			"your checkout has its own version of a.py, so what you ran is not what the user gets: that is only what is on `swarm/run/main`. If the work needs your change, do not sign off: post a result with review fault to whoever made it, and say what has to change. If it does not, run git checkout --force --detach swarm/run/main and the checks in one command, then post this again right after it.";
+		expect((await signs("All good")).note).toBe(`This sign-off does not count: ${mended}`);
+		await expect(
+			t.post("verifier", { kind: "result", to: ["coordinator"], text: "Checked", review: "good" }),
+		).rejects.toThrow(mended);
+		t.git("verifier", "checkout", "-q", "--force", "--detach", "swarm/run/main");
 		expect((await verdict("good", a)).note).toContain(extra);
 		// It was moved to another commit after its last command, so what it has there now is not what it checked.
 		t.git("verifier", "checkout", "-q", "--detach", t.base);

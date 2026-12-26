@@ -78,7 +78,8 @@ import { dueBy, withTask } from "./work.ts";
 export type BoardRequest =
 	/**
 	 * `tested`: the commit the member's checkout was at when its last bash command ended (none: no
-	 * command yet), so a sign-off counts only for a commit that was there while something ran.
+	 * command yet, or one that ran on other versions of the team's files), so a sign-off counts only for a
+	 * commit that was there while something ran.
 	 */
 	| {
 			op: "post";
