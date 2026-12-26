@@ -2162,7 +2162,8 @@ export class SwarmController implements SwarmSource {
 	 * (tellLead). When it was, wake whoever can unblock it, with what the finish lacked: the coordinator
 	 * when members have changed something since the refusal (so it can try again), otherwise the members
 	 * the refusal names. At most STUCK_WAKES wakes in a run, never the same one twice with nothing changed
-	 * in between; after that the run ends as one that cannot go on.
+	 * in between; after that the run ends as one that cannot go on. While a member waits for the user's
+	 * answer, nobody is pressed for what may hang on it.
 	 */
 	private async checkStuck(): Promise<void> {
 		const refused = this.stuck;
@@ -2173,6 +2174,7 @@ export class SwarmController implements SwarmSource {
 			const progress = await this.progress();
 			if (this.stuck !== refused || this.ended || this.finishing || !this.settled()) return;
 			if (!refused) return this.tellLead(progress);
+			if (this.questions.length) return;
 			const running = (id: MemberId) => id === "coordinator" || this.runs(this.members.get(id));
 			const named = [...new Set(refused.gaps.flatMap((g) => g.who))].filter(running);
 			const changed = progress !== refused.progress;
@@ -2208,10 +2210,15 @@ export class SwarmController implements SwarmSource {
 		this.toldLead = progress;
 		const read = this.board.cursors.get(this.lead) ?? 0;
 		const unread = this.board.entries.some((e) => e.seq > read && this.members.has(e.from));
+		// Who asked is named without the @: this is for the coordinator alone.
+		const waits = this.questions.map((q) => `${q.from} waits for the user's answer to #${q.seq}.`);
 		const text = [
 			`@${this.lead} every member has stopped, and nothing else will wake anyone.`,
 			...(unread ? ["What they posted since you last read the board is above."] : []),
-			"Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
+			...waits,
+			waits.length
+				? "Do not finish the run before the user has answered: tell them in a line what waits for them, and end your turn. If they have told you the answer already, @mention who asked with it."
+				: "Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
 		].join(" ");
 		this.board.postSync("system", { kind: "system", to: [this.lead], text });
 	}
@@ -2267,11 +2274,18 @@ export class SwarmController implements SwarmSource {
 		}
 	}
 
-	/** The question to the user that member `id` ended on, while it has no answer. */
+	/** The questions to the user that running members ended on, while they have no answer. */
+	private get questions(): BoardEntry[] {
+		return [...this.members.values()].flatMap((m) => (this.runs(m) && this.openQuestion(m.plan.id)) || []);
+	}
+
+	/** Such a question of member `id`. The coordinator may have passed the user's answer on. */
 	private openQuestion(id: MemberId): BoardEntry | undefined {
 		const last = this.lastPostBy(id);
 		if (last?.kind !== "message" || !last.to.includes(USER) || !/[?？]/.test(last.text)) return undefined;
-		const answers = (e: BoardEntry) => e.from === USER && e.seq > last.seq && (!e.to.length || e.to.includes(id));
+		const answers = (e: BoardEntry) =>
+			e.seq > last.seq &&
+			(e.to.includes(id) ? e.from === USER || e.from === this.lead : e.from === USER && !e.to.length);
 		return this.board.entries.some(answers) ? undefined : last;
 	}
 
@@ -3114,7 +3128,7 @@ export class SwarmController implements SwarmSource {
 			// turns were counted.
 			joining: [...new Set([...this.suggestions.joining, ...this.members.keys()])].filter((id) => !here.has(id)),
 			refused: unanswered(this.board.entries, this.lead),
-			questions: members.flatMap((m) => (m.runs && this.openQuestion(m.id)) || []),
+			questions: this.questions,
 			tasks: this.files.unfinished(),
 			suggest: this.suggestions.on,
 			...facts,
@@ -3125,9 +3139,9 @@ export class SwarmController implements SwarmSource {
 	 * Coordinator reports the goal met: end the run. While the work is not done it is refused with
 	 * the keep-going section: in a timed run before the time warning, and in any run while the finish
 	 * check finds something missing (finishCheck). A blocker overrides both, and goes on the board and
-	 * into results.json; while a member is in a turn, though, only the second time, since a blocker is what
-	 * stops all useful work: a small model gave one for work that a member was about to land. Once the
-	 * final round of a timed run has begun, a finish is always accepted.
+	 * into results.json; while a member is in a turn, though, or waits for the user's answer, only the second
+	 * time, since a blocker is what stops all useful work: a small model gave one for work that a member was
+	 * about to land. Once the final round of a timed run has begun, a finish is always accepted.
 	 * Only one finish is accepted: a second call, in the same turn or later, is refused.
 	 */
 	async finish(summary: string, blocker?: string): Promise<RunResults | FinishRefusal> {
@@ -3142,15 +3156,18 @@ export class SwarmController implements SwarmSource {
 		// The run may have been stopped while the check waited for turns to settle.
 		if (this.ended) return { refused: "The run ended while swarm_finish was checking it. Do not call it again." };
 		const atWork = this.ending ? [] : [...this.members.values()].filter((m) => m.turnActive || m.queued);
-		if (reason && atWork.length && !this.blockerDoubted) {
+		const waits = this.ending ? [] : this.questions;
+		if (reason && (atWork.length || waits.length) && !this.blockerDoubted) {
 			this.blockerDoubted = true;
 			this.finishing = false;
-			this.wakeWhenIdle = true;
+			if (atWork.length) this.wakeWhenIdle = true;
 			const rest = gaps.flatMap((g) => (g.busy ? [] : [`- ${g.text}`]));
 			return {
 				endTurn: true,
 				refused: [
-					`swarm_finish refused this once: ${names(atWork.map((m) => m.plan.id))} ${atWork.length === 1 ? "is" : "are"} at work, so useful work goes on. Your turn ends here: members' posts wake you, and so does the end of their turns.`,
+					atWork.length
+						? `swarm_finish refused this once: ${names(atWork.map((m) => m.plan.id))} ${atWork.length === 1 ? "is" : "are"} at work, so useful work goes on. Your turn ends here: members' posts wake you, and so does the end of their turns.`
+						: `swarm_finish refused this once: ${waits.map((q) => `@${q.from} waits for the user's answer to #${q.seq}`).join(", and ")}, and to finish ends the run. Your turn ends here: the user has the question, and the work goes on with their answer.`,
 					...(rest.length ? [`Still missing:\n${rest.join("\n")}`] : []),
 					"If the blocker stands then, call swarm_finish again with it.",
 				].join("\n\n"),
@@ -3178,7 +3195,8 @@ export class SwarmController implements SwarmSource {
 			}
 			const key = unmet.join(" ");
 			// Refused again with nothing new from members (no post, nothing landed): count it. A refusal
-			// while members work does not count, since their turns are progress.
+			// while members work does not count, since their turns are progress, nor one while a member waits
+			// for the user, who may be away.
 			const busy = gaps.some((g) => g.busy);
 			const progress = await this.progress();
 			// Once everyone has stopped, checkStuck takes it from here (a refusal while members work is
@@ -3186,7 +3204,7 @@ export class SwarmController implements SwarmSource {
 			this.stuck = busy ? undefined : { progress, gaps };
 			this.refusals = {
 				progress,
-				count: busy ? 0 : this.refusals.progress === progress ? this.refusals.count + 1 : 1,
+				count: busy || waits.length ? 0 : this.refusals.progress === progress ? this.refusals.count + 1 : 1,
 			};
 			const why =
 				this.cannotGoOn() ??

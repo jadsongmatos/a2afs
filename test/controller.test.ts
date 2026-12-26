@@ -3554,6 +3554,74 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 90_000);
 
+	it.each([
+		["the user", "user"],
+		["the coordinator, who had it from them", "coordinator"],
+	])(
+		"waits while a member's question to the user is open, until %s answers it",
+		async (_who, answers) => {
+			const woken: string[] = [];
+			const c: SwarmController = controller(
+				repo(),
+				{},
+				[],
+				(e, o) => {
+					woken.push(e.at(-1)!.text);
+					if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
+				},
+				undefined,
+				{ finishGraceMs: 300 },
+			);
+			hook = (r) =>
+				r.member === "worker-1" && r.turn === 0 && r.step === 0
+					? { tool: "post_message", args: { text: "@user do you want JSON or CSV?" } }
+					: { tool: "swarm_wait" };
+			const rounds = async () => {
+				for (let i = 0; i < 3; i++) {
+					c.runMonitor();
+					await sleep(150);
+				}
+			};
+			const question = () => c.board.entries.find((e) => e.from === "worker-1");
+			const pressed = () => c.board.entries.filter((e) => /^@[\w-]+.* swarm_finish was refused/.test(e.text));
+			try {
+				await c.start();
+				await until(
+					() => question() !== undefined && parked(c, "worker-1") && parked(c, "verifier"),
+					40_000,
+					"the question",
+				);
+				const asked = `#${question()!.seq}`;
+				await rounds();
+				expect(woken).toEqual([
+					`@coordinator every member has stopped, and nothing else will wake anyone. What they posted since you last read the board is above. worker-1 waits for the user's answer to ${asked}. Do not finish the run before the user has answered: tell them in a line what waits for them, and end your turn. If they have told you the answer already, @mention who asked with it.`,
+				]);
+				// That they have not answered is no blocker yet, however a model puts it.
+				const blocked = (await c.finish("Blocked", "The user has not answered")) as FinishRefusal;
+				expect(blocked.endTurn).toBe(true);
+				expect(blocked.refused).toContain(
+					`swarm_finish refused this once: @worker-1 waits for the user's answer to ${asked}, and to finish ends the run. Your turn ends here: the user has the question, and the work goes on with their answer.`,
+				);
+				// Nor does the run end when it is told to finish over and over, or press anyone for what is missing.
+				for (let i = 0; i < 4; i++) {
+					c.setSessionBusy(true);
+					expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("No member has landed a commit");
+					c.setSessionBusy(false);
+					await rounds();
+				}
+				expect([c.snapshot().phase, woken.length, pressed()]).toEqual(["running", 1, []]);
+				c.board.postSync(answers, { to: ["worker-1"], text: "CSV" });
+				await until(() => parked(c, "worker-1") && c.idle(), 30_000, "worker-1 to have read it");
+				await rounds();
+				expect([pressed().map((e) => e.to), woken.length]).toEqual([[["worker-1"]], 1]);
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		},
+		90_000,
+	);
+
 	describe("without git, a sign-off covers the files the run delivers", () => {
 		/** Two workers and a verifier, each in a folder of its own. */
 		const folderTeam = (): SwarmPlan => {
