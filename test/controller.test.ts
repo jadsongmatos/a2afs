@@ -1565,7 +1565,7 @@ describe("SwarmController with real Pi children", () => {
 				expect(asked).toMatchObject({ to: ["tester"], text });
 				const part = first(c, "worker-1", "brief")!.seq;
 				expect(errors).toEqual([
-					`Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #${part} went from @coordinator to @worker-1 to you. Do it yourself, ask an agent that did not have it, or refuse #${part}`,
+					`Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #${part} went from @coordinator to @worker-1 to you. A brief asks for work: to tell or ask @worker-1 something, post a message. To pass the work on, ask an agent that did not have it, or refuse #${part}`,
 				]);
 				// On the other computer's board neither the agent that was asked, nor one that it asks in turn, can.
 				const [tester, other] = ["tester", "other"].map((id) => lab.run.member(id));

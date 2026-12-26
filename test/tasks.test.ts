@@ -824,7 +824,7 @@ describe("work that goes from agent to agent", () => {
 				asker: s.keyOf("worker-1"),
 			});
 			expect(() => s.ask("verifier", "worker-1", three.seq)).toThrow(
-				"Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #3 went from @coordinator to @worker-1 to @worker-2 to you. Do it yourself, ask an agent that did not have it, or refuse #3 and say why, which gives it back to @worker-2. To ask @worker-1 something, post a message.",
+				"Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #3 went from @coordinator to @worker-1 to @worker-2 to you. A brief asks for work: to tell or ask @worker-1 something, post a message. To pass the work on, ask an agent that did not have it, or refuse #3 and say why, which gives it back to @worker-2.",
 			);
 			expect(() => s.ask("verifier", "coordinator", three.seq, { whole: true })).toThrow("@coordinator had this work");
 			// A message is no request for work, and one about something else is another matter.

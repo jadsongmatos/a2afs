@@ -399,7 +399,7 @@ export class LocalBoard implements BoardBackend {
 		if (task && again) {
 			const who = had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
 			throw new Error(
-				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. Do it yourself, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}. To ask @${again} something, post a message.`,
+				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. A brief asks for work: to tell or ask @${again} something, post a message. To pass the work on, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}.`,
 			);
 		}
 		const work: Work = {
