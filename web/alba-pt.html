@@ -84,7 +84,7 @@ label.in{display:flex;gap:8px;align-items:center;margin:12px 0}
 <label for="voice">Voz</label>
 <select id="voice"><option value="female">Feminina</option><option value="male">Masculina</option></select>
 <label for="think">Pensar antes de responder (aparece só na tela, nunca é falado)</label>
-<select id="think"><option value="0">Não: responde mais rápido</option><option value="200" selected>Um pouco</option><option value="600">Bastante: demora mais</option></select>
+<select id="think"><option value="0">Não: responde mais rápido</option><option value="150" selected>Um pouco</option><option value="600">Bastante: demora mais</option></select>
 <label class="in"><input id="phones" type="checkbox"> Estou de fones: interromper fica mais fácil</label>
 <label class="in"><input id="aham" type="checkbox"> Dizer "aham" baixinho enquanto eu falo</label>
 <label for="sys">Quem é a assistente (vale a partir da próxima conversa)</label>
@@ -157,9 +157,10 @@ async function done({pcm,k}){ // terminou de falar? últimos 8 s, com zeros ante
   const r=await turn.run({input_features:new ort.Tensor('float32',f,[1,80,800])});postMessage({t:'turn',k,s:r.logits.data[0]})}
 onmessage=async({data:d})=>{
   if(d.t==='load')try{
-    ort.env.wasm.wasmPaths=d.ortBase;ort.env.wasm.numThreads=1;ort.env.logLevel='error';
+    await __depsReady;
+    ort.env.wasm.wasmPaths=CDN.base;ort.env.wasm.numThreads=1;ort.env.logLevel='error';
     const mk=async u=>ort.InferenceSession.create(await load(u,0,d.cache,()=>{}),{executionProviders:['wasm']});
-    vad=await mk(d.vad);turn=await mk(d.turn);state=new ort.Tensor('float32',new Float32Array(256),[2,1,128]);
+    vad=await mk(CDN.vad);turn=await mk(d.turn);state=new ort.Tensor('float32',new Float32Array(256),[2,1,128]);
     postMessage({t:'ready'})}catch(e){postMessage({t:'fail',m:String(e.message||e)})}
   if(d.t==='mic')d.port.onmessage=e=>once(()=>hear(e.data));
   if(d.t==='turn')once(()=>done(d))};
@@ -195,23 +196,41 @@ async function prefill(ids,c,o={}){let r;const size=o.feat?ids.length:1024;
 
 // inícios que se repetem (instruções, conversa até aqui). As convoluções do modelo só guardam o último estado, então
 // a memória não volta para o meio: guardam-se cópias em pontos fixos e só se avança a partir delas.
+// quatro: ouvir, falar, conversa até a vez anterior e até esta. Com menos, a conversa inteira é relida a cada resposta
 let snaps=[];
 const starts=(a,b)=>a.length<=b.length&&a.every((x,i)=>x===b[i]);
 async function upTo(ids,o){ // memória exatamente em ids
   let best=null;for(const s of snaps)if(starts(s.ids,ids)&&(!best||s.ids.length>best.ids.length))best=s;
   if(best&&best.ids.length===ids.length){snaps=snaps.filter(s=>s!==best).concat(best);return best.c}
   const r=await prefill(ids.slice(best?best.ids.length:0),best?best.c:blank(),o);r.c.keep=true;
-  snaps.push({ids,c:r.c});while(snaps.length>8)drop(snaps.shift().c);return r.c}
+  snaps.push({ids,c:r.c});while(snaps.length>4)drop(snaps.shift().c);return r.c}
 
-async function write(j,first,c,max,onText,keep){ // texto guloso; onText(texto até aqui) é esperado; keep: devolve também a memória
-  const ids=[];let r=await prefill(first,c.c,c.o),ok=false;
+// o modelo pensa em inglês se puder escolher; começado em português, ele continua em português. Citar a última fala evita
+// que ele responda de novo à pergunta anterior
+const THINK_PT=' Pense sempre em português, em poucas palavras.',WHO='Com isso, ela quer',
+  lead=q=>`\nVou pensar em português, só no que importa, fazendo as contas passo a passo. A pessoa acabou de dizer: "${q}" ${WHO}`,
+  CLOSE='\nPronto, já sei o que responder.\n</think>\n';
+function circling(t){ // a última frase, ou uma citação nela, já apareceu: está só ensaiando a resposta
+  t=t.trim();const f=t.split(/(?<=[.!?])["”)]*\s+|\n+/).filter(x=>x.length>8);if(!f.length)return false;
+  const l=f.pop(),old=t.slice(0,-l.length);return f.includes(l)||[...l.matchAll(/["“]([^"”]{6,})["”]/g)].some(m=>old.includes(m[1]))}
+// para sozinho, quando começa a repetir, ou no fim da frase depois do limite. Cortado no meio de uma frase, o modelo
+// continuaria o pensamento na resposta, e ele seria falado
+async function ponder(j,c,q){
+  const ids=[];let r=await prefill([ID.think,...enc(lead(q))],c),ok=false;
+  try{while(ids.length<j.think+60){await alive(j);const b=best(r.v,[ID.think]);if(ENDS.includes(b))break;
+    ids.push(b);r=await step([b],r.c);const t=dec(ids);if(/([.!?]["”)]*|\n)$/.test(t)&&(ids.length>=j.think||circling(t)))break}
+    ok=true}finally{if(!ok)drop(r.c)}
+  return{text:(WHO+dec(ids)).trim(),c:r.c}}
+const ENDS=[ID.end,ID.textEnd,ID.thinkEnd];
+function best(l,ban){for(const i of[ID.mixed,ID.audioStart,...ban])l[i]=-1e9;let b=0;for(let i=1;i<l.length;i++)if(l[i]>l[b])b=i;return b}
+
+async function write(j,first,c,max,onText,must){ // texto guloso; onText(texto até aqui) é esperado; must: não aceita resposta vazia
+  const ids=[];let r=await prefill(first,c.c,c.o),empty=must;
   try{for(;;){await alive(j);
-    const l=r.v;l[ID.mixed]=l[ID.audioStart]=l[ID.think]=-1e9;let b=0;for(let i=1;i<l.length;i++)if(l[i]>l[b])b=i;
-    if(b===ID.end||b===ID.textEnd||b===ID.thinkEnd||ids.length>=max)break;
-    ids.push(b);if(onText)await onText(dec(ids));r=await step([b],r.c)}
-    ok=true
-  }finally{if(!ok||!keep)drop(r.c)}
-  return keep?{text:dec(ids),c:r.c}:dec(ids)}
+    const b=best(r.v,empty?[ID.think,...ENDS]:[ID.think]);if(ENDS.includes(b)||ids.length>=max)break;
+    ids.push(b);const t=dec(ids);if(empty)empty=!/[\p{L}\p{N}]/u.test(t);if(onText)await onText(t);r=await step([b],r.c)}
+  }finally{drop(r.c)}
+  return dec(ids)}
 
 async function transcribe(j,pcm){
   let out='';const head=await upTo([ID.bos,...enc('<|im_start|>system\nPerform ASR in Portuguese.<|im_end|>\n<|im_start|>user\n')]);
@@ -290,23 +309,23 @@ async function reply(j){
   if(!/[\p{L}\p{N}]/u.test(text)){postMessage({t:'end',id:j.id});return}
   const turn=(r,x)=>`<|im_start|>${r}\n${x}<|im_end|>\n`;
   // pedaço a pedaço, para que os mesmos turnos deem sempre os mesmos números
-  const ids=[ID.bos,...enc(turn('system',j.system))];
+  const ids=[ID.bos,...enc(turn('system',j.system+(j.think?THINK_PT:'')))];
   for(const m of j.history)ids.push(...(m.role==='user'?enc(turn('user',m.text)+'<|im_start|>assistant\n'):[...enc(m.text),...enc('<|im_end|>\n')]));
   ids.push(...enc(turn('user',text)+'<|im_start|>assistant\n'));
   let c=await upTo(ids),open='<think></think>';
-  if(j.think){ // passado o limite, o pensamento é fechado à força
-    const t=performance.now(),h=await write(j,[ID.think],{c},j.think,null,true);c=h.c;open='</think>';
-    postMessage({t:'thought',id:j.id,text:h.text.trim(),ms:performance.now()-t})}
+  if(j.think){ // o fechamento é sempre escrito por nós, para separar bem o pensamento da resposta
+    const t=performance.now(),h=await ponder(j,c,text);c=h.c;open=CLOSE;
+    postMessage({t:'thought',id:j.id,text:h.text,ms:performance.now()-t})}
   let at=0,n=0,cost=0,secs=0;const said=new Set();
   const voice=async raw=>{const s=clean(raw);if(!/[\p{L}\p{N}]/u.test(s)||said.has(s))return;said.add(s);const i=n++;
     postMessage({t:'line',id:j.id,i,text:s});
     const r=await speak(j,spoken(s),j.voice,pcm=>{if(!j.dead)postMessage({t:'pcm',id:j.id,i,pcm},[pcm.buffer])});
     cost+=r.ms;secs+=r.s;postMessage({t:'spoke',id:j.id,i,rtf:cost/1000/Math.max(secs,.08)})};
-  const all=await write(j,enc(open),{c},120,async t=>{const k=piece(t.slice(at));if(k){const s=t.slice(at,at+k);at+=k;await voice(s)}});
+  const all=await write(j,enc(open),{c},120,async t=>{const k=piece(t.slice(at));if(k){const s=t.slice(at,at+k);at+=k;await voice(s)}},true);
   await voice(all.slice(at));postMessage({t:'end',id:j.id})}
 
 onmessage=({data:d})=>{
-  if(d.t==='load')queue=start(d).catch(e=>postMessage({t:'fail',m:String(e.message||e)}));
+  if(d.t==='load')queue=__depsReady.then(()=>start(d)).catch(e=>postMessage({t:'fail',m:String(e.message||e)}));
   if(d.t==='cancel'&&job)job.dead=true;
   if(d.t==='reply'){if(job)job.dead=true;const j=job={...d,dead:false};
     queue=queue.then(()=>j.dead?0:reply(j)).catch(e=>{if(!(e instanceof Cut))postMessage({t:'err',id:j.id,m:'modelo: '+(e.message||e)})})}
@@ -314,7 +333,7 @@ onmessage=({data:d})=>{
     postMessage({t:'sounds',out})}).catch(e=>postMessage({t:'err',m:'aham: '+(e.message||e)}))};
 
 async function start(d){
-  ort.env.wasm.wasmPaths=d.ortBase;ort.env.logLevel='error';
+  ort.env.wasm.wasmPaths=CDN.base;ort.env.logLevel='error';
   const a=await navigator.gpu?.requestAdapter({powerPreference:'high-performance'});
     if(!a)throw Error('Este navegador não oferece WebGPU. Use Chrome ou Edge atualizados, com aceleração gráfica ligada.');
     // com subgroups, a atenção de janela local do onnxruntime-web 1.31.1 deu resultado errado (medido em SwiftShader, no
@@ -329,11 +348,17 @@ async function start(d){
   const json=async f=>JSON.parse(new TextDecoder().decode(await load(d.base+f,0,d.cache,()=>{})));
   tok=new Tokenizer(await json('tokenizer.json'),await json('tokenizer_config.json'));
   for(const[k,[name,size]]of Object.entries(files)){
-    const g=await load(`${d.base}onnx/${name}.onnx`,0,d.cache,()=>{}),data=await load(`${d.base}onnx/${name}.onnx_data`,size,d.cache,bytes);
-    const o={executionProviders:['webgpu'],externalData:[{path:name+'.onnx_data',data}],enableMemPattern:false};
+    let g=await load(`${d.base}onnx/${name}.onnx`,0,d.cache,()=>{});
+    let data=await load(`${d.base}onnx/${name}.onnx_data`,size,d.cache,bytes);
+    let o={executionProviders:['webgpu'],externalData:[{path:name+'.onnx_data',data}],enableMemPattern:false};
     if(k==='dec'){o.preferredOutputLocation={logits:'cpu',hidden_states:'cpu'};
       for(let i=0;i<24;i++)for(const n of[`present_conv.${i}`,`present.${i}.key`,`present.${i}.value`])o.preferredOutputLocation[n]='gpu-buffer'}
-    postMessage({t:'note',m:`Preparando ${name}`});S[k]=await ort.InferenceSession.create(g,o)}
+    postMessage({t:'note',m:`Preparando ${name} (~${(size/1e6).toFixed(0)} MB)`});
+    S[k]=await ort.InferenceSession.create(g,o);
+    // Libera imediatamente os buffers JS temporários antes do próximo modelo (evita pico de OOM)
+    o.externalData=null;o=null;data=null;g=null;
+    await new Promise(r=>setTimeout(r,80));
+  }
   postMessage({t:'note',m:'Aquecendo'});await speak(null,'Oi.',d.voice,()=>{});
   postMessage({t:'ready',half})}
 </script>
@@ -365,8 +390,8 @@ registerProcessor('voz',class extends AudioWorkletProcessor{
 <script type="module">
 const $=i=>document.getElementById(i),arg=new URLSearchParams(location.search),src=i=>$(i).textContent;
 const LIBS=arg.get('libs'),REV='ac6eed2a1d6b16c785bfc1edc06b623164a22477';
-const abs=u=>new URL(u,location.href).href,lib=(cdn,file)=>LIBS?abs(LIBS+file):`https://cdn.jsdelivr.net/npm/${cdn}/${file}`;
-const ORT='onnxruntime-web@1.31.1/dist',ortBase=LIBS?abs(LIBS):`https://cdn.jsdelivr.net/npm/${ORT}/`;
+const abs=u=>new URL(u,location.href).href;
+const ORT='onnxruntime-web@1.31.1/dist';
 const WEIGHTS=arg.get('pesos')?abs(arg.get('pesos')):`https://huggingface.co/LiquidAI/LFM3-Audio-2B-ONNX/resolve/${REV}/`;
 const TURN=arg.get('pesos')?WEIGHTS+'smart-turn.onnx':'https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx';
 const cache=!arg.get('pesos');
@@ -382,7 +407,7 @@ const now=()=>performance.now()/1000;
 const post=(w,m,x)=>w.postMessage(m,x);
 
 /* ---------- a fita: tudo o que o microfone ouviu ---------- */
-const tape={chunks:[],base:0,n:0,add(x){this.chunks.push(x);this.n+=x.length;while(this.chunks.length>4000){this.base+=this.chunks.shift().length}},
+const tape={chunks:[],base:0,n:0,add(x){this.chunks.push(x);this.n+=x.length;while(this.chunks.length>1500){this.base+=this.chunks.shift().length}},
   cut(a,b=this.n){a=Math.max(a,this.base);const o=new Float32Array(Math.max(0,b-a));let p=this.base;
     for(const c of this.chunks){if(p+c.length>a&&p<b)for(let i=Math.max(0,a-p);i<c.length&&p+i<b;i++)o[p+i-a]=c[i];p+=c.length}return o}};
 
@@ -481,24 +506,52 @@ function draw(t){requestAnimationFrame(draw);if(t-lt<50)return;lt=t;const c=$('l
     for(let i=0;i<300;i++){const a=Math.max(1,Math.min(1,Math.sqrt(L[k][i]*4))*h*.23);g.fillRect(i*w/300,h*(k?.74:.26)-a,Math.max(1,w/300-1),a*2)}}}
 requestAnimationFrame(draw);
 
+if(location.protocol==='file:'&&!arg.get('pesos'))$('info').textContent='Aberta direto do arquivo, a página funciona, mas o navegador não guarda os 2,4 GB: baixa tudo de novo a cada vez. '+
+  'Para guardar, rode "python3 -m http.server 8000" na pasta do arquivo e abra http://localhost:8000.';
+
 /* ---------- partida ---------- */
-function worker(head,...ids){return new Worker(URL.createObjectURL(new Blob([head,...ids.map(src)],{type:'text/javascript'})),{type:'module'})}
-const ready=(w,msg,on)=>new Promise((ok,no)=>{w.onmessage=({data:d})=>{if(d.t==='ready')ok(d);else if(d.t==='fail')no(Error(d.m));else on(d)};w.onerror=e=>no(Error(e.message||'o worker não carregou'));post(w,msg)});
+// clássico, e não {type:'module'}: aberto direto do arquivo (file://) ou numa pré-visualização, o Chrome recusa workers
+// de módulo vindos de Blob. O import() dentro dele funciona nos três casos.
+function worker(head,...ids){return new Worker(URL.createObjectURL(new Blob([head,...ids.map(src)],{type:'text/javascript'})))}
+const ready=(w,name,msg,on)=>new Promise((ok,no)=>{
+  let alive=false;
+  w.onmessage=({data:d})=>{
+    if(d.t==='alive'){alive=true;return}
+    if(d.t==='ready')ok(d);
+    else if(d.t==='fail')no(Error(`[${name}] `+d.m));
+    else on(d);
+  };
+  w.onerror=e=>{
+    const loc=e.filename?` (${e.filename}:${e.lineno||0})`:'';
+    const ctx=!alive?` [a página onde o arquivo foi aberto não deixa criar workers. Baixe o arquivo e abra no Chrome ou Edge]`:' [alive=true]';
+    no(Error(`[${name}] `+(e.message||'falha ao carregar módulo ou worker')+loc+ctx));
+  };
+  post(w,msg);
+});
 async function boot(){
   if(!navigator.gpu)throw Error('Este navegador não oferece WebGPU. Use Chrome ou Edge atualizados.');
+  // numa pré-visualização não há microfone: avisa antes de baixar 2,4 GB
+  if(self.origin==='null'&&location.protocol!=='file:')throw Error('Esta pré-visualização não libera o microfone. Baixe o arquivo e abra no Chrome ou Edge.');
   if(cache)navigator.storage?.persist?.();
-  ear=worker(`import*as ort from'${lib(ORT,'ort.wasm.bundle.min.mjs')}';\n`,'src-dsp','src-ear');
-  brain=worker(`import*as ort from'${lib(ORT,'ort.webgpu.bundle.min.mjs')}';\nimport{Tokenizer}from'${lib('@huggingface/tokenizers@0.3.0/dist','tokenizers.min.mjs')}';\n`,'src-dsp','src-brain');
+  // uma CDN de cada vez: se a primeira estiver bloqueada, tenta a outra
+  const from=LIBS?[f=>abs(LIBS+f.split('/').pop())]:[f=>'https://cdn.jsdelivr.net/npm/'+f,f=>'https://unpkg.com/'+f];
+  const sets=file=>JSON.stringify(from.map(u=>({ort:u(`${ORT}/${file}`),base:u(ORT+'/x').slice(0,-1),tok:u('@huggingface/tokenizers@0.3.0/dist/tokenizers.min.mjs'),vad:u('@ricky0123/vad-web@0.0.31/dist/silero_vad_v6.onnx')})));
+  const head=(file,tok)=>`postMessage({t:'alive'});let ort,Tokenizer,CDN;const __depsReady=(async()=>{let err;for(const c of ${sets(file)})try{
+postMessage({t:'note',m:'Carregando as bibliotecas'});ort=await import(c.ort);${tok?'({Tokenizer}=await import(c.tok));':''}CDN=c;return}catch(e){err=e}
+throw Error('não consegui carregar as bibliotecas (rede, bloqueador ou regra do site): '+(err.message||err))})();__depsReady.catch(()=>{});\n`;
+  const earHead=head('ort.wasm.bundle.min.mjs',false),brainHead=head('ort.webgpu.bundle.min.mjs',true);
+  ear=worker(earHead,'src-dsp','src-ear');
+  brain=worker(brainHead,'src-dsp','src-brain');
   const [,b]=await Promise.all([
-    ready(ear,{t:'load',ortBase,cache,vad:lib('@ricky0123/vad-web@0.0.31/dist','silero_vad_v6.onnx'),turn:TURN},d=>d.t==='frame'?live&&onFrame(d):d.t==='turn'?onTurn(d):d.t==='err'&&fail(d.m)),
-    ready(brain,{t:'load',ortBase,cache,base:WEIGHTS,subgroups:arg.has('subgrupos'),voice:$('voice').value},onBrain)]);
-  $('info').textContent=b.half?'Modelo pronto.':'Modelo pronto, em modo de 32 bits: esta placa não tem shader-f16 e usa mais memória.'}
+    ready(ear,'ouvido',{t:'load',cache,turn:TURN},d=>d.t==='frame'?live&&onFrame(d):d.t==='turn'?onTurn(d):d.t==='err'&&fail(d.m)),
+    ready(brain,'cérebro',{t:'load',cache,base:WEIGHTS,subgroups:arg.has('subgrupos'),voice:$('voice').value},onBrain)]);
+  $('info').textContent=b.half?'Modelo pronto. Pesos em 4 bits, cache KV em 16 bits.':'Modelo pronto. Pesos em 4 bits, cache KV em 32 bits: esta placa não tem shader-f16 e usa mais memória.'}
 async function start(){
   $('go').disabled=true;$('err').textContent='';
   try{
     if(!brain){$('bar').hidden=false;try{await boot()}catch(e){ear?.terminate();brain?.terminate();ear=brain=null;throw e}$('bar').hidden=true}
     stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
-    const mod=URL.createObjectURL(new Blob([src('src-audio')],{type:'text/javascript'}));
+    const mod='data:text/javascript;charset=utf-8,'+encodeURIComponent(src('src-audio')); // data: e não blob:, que o Chrome recusa em file://
     micCtx=new AudioContext({sampleRate:16000});outCtx=new AudioContext({sampleRate:24000});
     await Promise.all([micCtx.audioWorklet.addModule(mod),outCtx.audioWorklet.addModule(mod),micCtx.resume(),outCtx.resume()]);
     out=new AudioWorkletNode(outCtx,'voz');out.connect(outCtx.destination);out.port.onmessage=e=>onOut(e.data);
