@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 25 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 26 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Para continuar
 
@@ -135,7 +135,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1020 testes. Na última suíte completa, em 25 de dezembro, 1018 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1033 testes. Na última suíte completa, em 26 de dezembro, 1031 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -413,12 +413,27 @@ Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o
   - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
   - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
 
-Na noite de 25 de dezembro de 2026, três execuções com um modelo pequeno da API da NVIDIA testaram a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho). Nenhuma chegou ao `swarm_finish`, porque a API passou a recusar tudo, e eu parei as três. Os arquivos entregues estavam certos nas três, e os 96 posts tinham assinatura válida. Uma segunda rodada, com outros dois modelos pequenos da mesma API, ainda está em andamento.
+Em 25 e 26 de dezembro de 2026, duas rodadas com modelos pequenos da API da NVIDIA testaram a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho).
 
-- **Quem precisa do trabalho de outro pede uma cópia.** Aconteceu nas três: para revisar o programa do outro, para usar um arquivo dele e para dar a você uma opinião sobre o que ele escrevia.
+Na primeira, três execuções fizeram os arquivos certos, mas nenhuma chegou ao `swarm_finish`: a API passou a recusar tudo, e eu parei as três. A segunda usou outros dois modelos da mesma API, porque o primeiro não voltou. Cada execução usou a versão com os consertos feitos até ela começar:
+
+| Trabalho                        | Fim                                                         | Tempo  | Arquivos entregues                    |
+| ------------------------------- | ----------------------------------------------------------- | ------ | ------------------------------------- |
+| Uma contagem, com git           | `swarm_finish` aceito                                       | 21 min | Certos, com a resposta de referência  |
+| Relatório de um CSV, sem git    | Ninguém tinha mais o que fazer, e a execução se encerrou    | 12 min | Total errado                          |
+| O mesmo                         | `swarm_finish` aceito                                       | 5 min  | Certos                                |
+| O mesmo                         | `swarm_finish` aceito, mas começou um segundo enxame igual  | 19 min | Certos                                |
+| Dois num arquivo comum, sem git | `swarm_finish` aceito                                       | 21 min | Certos                                |
+| O mesmo                         | A API passou a recusar tudo, e o teste parou no limite dele | 45 min | Certos                                |
+| Dois num arquivo comum, com git | O coordenador encerrou antes da hora                        | 6 min  | O programa não lia a linha de comando |
+| O mesmo                         | O coordenador encerrou antes da hora                        | 21 min | Faltou o arquivo de testes            |
+
+- **Assinaturas:** os 322 posts das duas rodadas conferem com a chave de quem os escreveu.
+- **Quem precisa do trabalho de outro pede uma cópia.** Aconteceu em todas as execuções, menos numa em que tudo passou pela branch da equipe: para revisar o programa do outro, para usar um arquivo dele e para dar a você uma opinião sobre o que ele escrevia.
 - **As recusas ensinam o caminho.** Um agente deu parecer sobre um programa que só tinha visto na branch da equipe. O parecer foi recusado, ele pediu a cópia, recebeu e postou de novo. Outro esqueceu de anexar a cópia e a mandou na tentativa seguinte.
-- **Ninguém viu trabalho fechado,** em nenhuma das chamadas de ferramentas até aqui.
-- **Dois agentes combinaram um espaço por conta própria,** na segunda rodada: um ofereceu a pasta depois que o Pi recusou a escrita fora da dele, o outro concordou, e os dois puseram ali as suas linhas do arquivo comum.
+- **Ninguém viu trabalho fechado,** em nenhuma das chamadas de ferramentas.
+- **Dois agentes combinaram um espaço por conta própria,** na segunda rodada: um ofereceu a pasta depois que o Pi recusou a escrita fora da dele, o outro concordou, e os dois puseram ali as suas linhas do arquivo comum. O verificador não entrou no espaço dos dois: foi recusado e pediu a cópia.
+- **Sem git, o aval só saiu com as cópias na mão.** O `swarm_finish` foi recusado enquanto o verificador não tinha recebido o trabalho de todos.
 
 Defeitos que apareceram, já consertados:
 
@@ -429,7 +444,22 @@ Defeitos que apareceram, já consertados:
 - O monitor dava a execução por parada enquanto o coordenador só esperava o modelo dele responder.
 - O plano deixava sem dono o arquivo com a resposta, e não dizia como dois agentes escrevem no mesmo arquivo.
 - Um arquivo que o coordenador pôs numa pasta inventada, com o nome de um colega, parecia ser trabalho dele. O acesso é recusado, e a recusa diz que ninguém trabalha ali.
-- Dois agentes tinham versões diferentes do mesmo arquivo, e só o verificador era avisado. Agora quem manda a cópia também é.
+- Dois agentes tinham versões diferentes do mesmo arquivo, e só o verificador era avisado. Agora quem manda a cópia também é, e a execução que não pode acabar por isso diz qual é o arquivo.
+- O coordenador punha no pedido um resultado que só tinha adivinhado, e quem fazia certo mudava para bater com ele. Agora o planejador deixa o palpite de fora, e o verificador tira o resultado certo do objetivo.
+- Um pedido ia também para quem o texto só citava, e o verificador tomava para si o pedido dos workers. Agora ele diz quem só é avisado.
+- As mensagens se cruzavam: 81 de 127 posts saíram enquanto havia posts por ler para quem escrevia. Agora a resposta do post diz quais são.
+- Um worker dizia que tinha terminado, mas o commit só estava na branch dele. Agora a resposta diz isso e como pôr o trabalho na branch da equipe.
+- Um worker entregou, no lugar do arquivo de um colega, um provisório que ele mesmo tinha feito. O papel dele agora diz que um provisório não se entrega.
+- Um agente contou a você que o arquivo de um colega era igual ao dele, sem ter visto. O prompt da equipe agora manda não falar do trabalho de outro antes de ver.
+- "None" num campo de texto, como o motivo de um bloqueio, valia como texto, e uma execução acabou sem o aval. Agora vale como vazio.
+- O coordenador estragava a execução de quatro jeitos. Agora são recusados, a não ser que você tenha pedido:
+  - fazer ele mesmo o trabalho, na pasta do projeto, com a execução rodando;
+  - juntar a branch de um worker à sua `main`;
+  - encerrar por um "bloqueio" com agentes no meio do trabalho (recusado só na primeira vez);
+  - refazer o trabalho depois do fim e começar um segundo enxame igual.
+- Um agente procurou a pasta de um colega que não existe, e a recusa dizia para pedir a ele. Agora ela diz quais agentes estão na execução.
+- Uma worktree que só tinha arquivos gerados, como `__pycache__`, ficava para trás no fim.
+- Sem git, o fim da execução falava de branches. Agora diz onde estão os arquivos, e em qual pasta está tudo junto.
 
 ## Agentes: SOUL.md e memory.md
 
