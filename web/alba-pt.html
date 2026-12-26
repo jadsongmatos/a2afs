@@ -531,7 +531,11 @@ const ready=(w,name,msg,on)=>new Promise((ok,no)=>{
 async function boot(){
   if(!navigator.gpu)throw Error('Este navegador não oferece WebGPU. Use Chrome ou Edge atualizados.');
   // numa pré-visualização não há microfone: avisa antes de baixar 2,4 GB
-  if(self.origin==='null'&&location.protocol!=='file:')throw Error('Esta pré-visualização não libera o microfone. Baixe o arquivo e abra no Chrome ou Edge.');
+  // a do Claude também troca blob: por um endereço próprio, que o navegador recusa em workers
+  const probe=URL.createObjectURL(new Blob([''])),mic=(document.permissionsPolicy||document.featurePolicy)?.allowsFeature('microphone')??true;
+  URL.revokeObjectURL(probe);
+  if(location.protocol!=='file:'&&(self.origin==='null'||!probe.startsWith('blob:')||!mic))
+    throw Error('A página não funciona dentro desta pré-visualização. Baixe o arquivo e abra no Chrome ou Edge do computador.');
   if(cache)navigator.storage?.persist?.();
   // uma CDN de cada vez: se a primeira estiver bloqueada, tenta a outra
   const from=LIBS?[f=>abs(LIBS+f.split('/').pop())]:[f=>'https://cdn.jsdelivr.net/npm/'+f,f=>'https://unpkg.com/'+f];
