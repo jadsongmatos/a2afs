@@ -324,7 +324,7 @@ describe("bashRefusal: folders as bash sees them", () => {
 		// sed edits in place the files after its script, and its script is no file.
 		for (const sed of ["sed -i 's|/etc|x|' ../a.py", "sed -i '' -f fix.sed ../a.py", "sed -ni.bak -e 1p a.py ../a.py"])
 			expect(refused(sed), sed).toMatch(/sed -i \.\.\/a\.py is outside/);
-		for (const sed of ["sed -i 's|/etc|x|' a.py", "sed -i -e 's|/etc|x|' a.py", "sed -n 's|/etc|x|p' /etc/hosts"])
+		for (const sed of ["sed -i '/etc/d' a.py", "sed -i -e 's|/etc|x|' a.py", "sed -n 's|/etc|x|p' /etc/hosts"])
 			expect(refused(sed), sed).toBeUndefined();
 	});
 });

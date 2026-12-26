@@ -1445,18 +1445,27 @@ describe("finishing and planning", () => {
 
 	it("the turn that plans a swarm writes no file: the members start from the last commit, without it", async () => {
 		const f = fakePi({ always: false });
-		const call = (toolName: string) =>
-			f.handlers.get("tool_call")!({ toolName, input: { path: "answer.txt" } }, f.ctx) as unknown as
+		const call = (toolName: string, input: Record<string, string> = { path: "answer.txt" }) =>
+			f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as
 				| { block: boolean; reason: string }
 				| undefined;
+		const run = (command: string) => call("bash", { command });
 		// Without a swarm to plan, this session's agent writes as it likes.
 		expect(call("write")).toBeUndefined();
+		expect(run("echo 5 > answer.txt")).toBeUndefined();
 		await f.commands.get("swarm")?.handler("Build gguf-peek", f.ctx);
-		for (const tool of ["write", "edit"]) {
-			expect(call(tool)).toMatchObject({ block: true });
-			expect(call(tool)?.reason).toMatch(/^Refused: this turn only plans the swarm, .* Call swarm_plan now\.$/);
+		for (const held of [
+			call("write"),
+			call("edit"),
+			// Nor one that is for agents: the members would start without it.
+			call("write", { path: "AGENTS.md" }),
+			run("echo 5 > answer.txt"),
+		]) {
+			expect(held).toMatchObject({ block: true });
+			expect(held?.reason).toMatch(/^Refused: this turn only plans the swarm, .* Call swarm_plan now\.$/);
 		}
 		expect(call("read")).toBeUndefined();
+		expect(run("git status && python3 answer.py > /dev/null")).toBeUndefined();
 		// The reminder is still for the plan. Once there is one, the work is the run's until it is over.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(call("write")).toMatchObject({ block: true });
@@ -1986,6 +1995,13 @@ describe("work that the user asks for without /swarm", () => {
 		return systemPromptOptions.sections.swarm;
 	};
 	const settle = (f: ReturnType<typeof fakePi>) => f.handlers.get("agent_settled")!({}, f.ctx);
+	const run = (f: ReturnType<typeof fakePi>, command: string) => {
+		const held = f.handlers.get("tool_call")!({ toolName: "bash", input: { command } }, f.ctx);
+		return (held as unknown as { reason: string } | undefined)?.reason;
+	};
+	/** A turn that the user starts. */
+	const asks = (f: ReturnType<typeof fakePi>, text = "Build it") =>
+		f.handlers.get("input")!({ text, source: "interactive" }, f.ctx);
 
 	it("is planned as a swarm's: the session's agent has the tool, and is told so while none runs", async () => {
 		const f = fakePi();
@@ -2029,6 +2045,9 @@ describe("work that the user asks for without /swarm", () => {
 		const f = fakePi();
 		const sub = join(f.ctx.cwd, "docs", "deep");
 		mkdirSync(sub, { recursive: true });
+		await asks(f);
+		// What the user asks for in the shell is done: it is no work for a swarm, until the agent is told to plan one.
+		expect(run(f, "rm -rf build && git commit -qam x")).toBeUndefined();
 		for (const tool of WRITES) {
 			expect(call(f, tool, "src/a.py")).toMatch(
 				/^Refused: a swarm does the work on this project's files, .* Call swarm_plan now\./,
@@ -2042,11 +2061,51 @@ describe("work that the user asks for without /swarm", () => {
 			expect(call(f, tool, join(tmpdir(), "notes.txt"))).toBeUndefined();
 		}
 		expect(call(f, "read", "src/a.py")).toBeUndefined();
+		// Then it does not write them in the shell instead. The user's commits are still its to make.
+		expect(run(f, "echo 'x = 1' > src/a.py")).toMatch(/^Refused: a swarm does the work/);
+		expect(run(f, "git commit -qam x")).toBeUndefined();
 		await f.swarmPlan();
 		// Nor once the swarm has started, for the rest of the turn that planned it.
 		expect(call(f, "write", "src/a.py")).toMatch(/^Refused: the swarm that is running does the work/);
 		await f.commands.get("swarm")!.handler("stop", f.ctx);
 		expect(call(f, "write", "src/a.py")).toMatch(/^Refused: a swarm does the work/);
+	});
+
+	it("is not planned again in the turn that its run ended in, unless the user asked for something since", async () => {
+		for (const always of [true, false]) {
+			const f = fakePi({ always });
+			const turn = () => f.handlers.get("agent_start")!({}, f.ctx);
+			const ended = async (typed?: string) => {
+				turn();
+				await f.swarmPlan();
+				settle(f);
+				turn();
+				if (typed) await asks(f, typed);
+				await f.tool("swarm_finish", { summary: "Done" });
+			};
+			// The members' last post woke it: it ends the run, and then writes a file that they made, or merges it.
+			await ended();
+			expect(call(f, "write", "a.py")).toBe(
+				"Refused: the swarm has ended, and the user has asked you for nothing since it started, so change nothing in the project and plan no other swarm. What the members made is where the swarm left it: tell the user where, and end your turn.",
+			);
+			expect(run(f, "git log --oneline && python3 a.py")).toBeUndefined();
+			expect(run(f, "cat > a.py <<'EOF'\nx = 1\nEOF")).toMatch(/^Refused: the swarm has ended/);
+			expect(run(f, "git merge swarm/run/main")).toMatch(
+				/^Refused: the swarm has ended.* That is 3 calls in this turn that brought nothing\. Your turn ends here\.$/,
+			);
+			settle(f);
+			// It is not reminded of a plan.
+			expect(f.userMessages).toEqual([]);
+			// The next turn is as any other.
+			turn();
+			expect(call(f, "write", "a.py")?.startsWith("Refused: a swarm does the work") ?? false).toBe(always);
+			expect(run(f, "git merge swarm/run/main")).toBeUndefined();
+			f.handlers.get("agent_settled")!({ aborted: true }, f.ctx);
+
+			await ended("Finish, and copy the files here");
+			expect(call(f, "write", "a.py")).toBeUndefined();
+			settle(f);
+		}
 	});
 
 	it("is the run's while one goes: this session writes the project's files only when the user asks it to", async () => {
@@ -2074,25 +2133,21 @@ describe("work that the user asks for without /swarm", () => {
 			posts("worker-1");
 			expect(call(f, "edit", "README.md")).toMatch(refused);
 			// Nor does it in the shell, where it changes no more of the user's checkout either.
-			const run = (command: string) => {
-				const held = f.handlers.get("tool_call")!({ toolName: "bash", input: { command } }, f.ctx);
-				return (held as unknown as { reason: string } | undefined)?.reason;
-			};
 			next();
 			f.seen.teamBranch = "swarm/run/main";
-			expect(run("git show swarm/run/main:a.py && python3 a.py > /dev/null")).toBeUndefined();
-			expect(run("echo 5 > answer.txt")).toMatch(refused);
-			expect(run("git merge --no-ff swarm/run/worker-1")).toBe(
+			expect(run(f, "git show swarm/run/main:a.py && python3 a.py > /dev/null")).toBeUndefined();
+			expect(run(f, "echo 5 > answer.txt")).toMatch(refused);
+			expect(run(f, "git merge --no-ff swarm/run/worker-1")).toBe(
 				"Refused: git merge changes the user's own checkout, and that is not yours to change while the swarm runs. What its members land is on `swarm/run/main`: look at it with git log or git show. The user takes it from there once the run has ended. Run git merge here only when the user asks you to.",
 			);
 			// The third such try ends its turn, whichever way it tried.
-			expect(run("sed -i s/a/b/ README.md")).toMatch(
+			expect(run(f, "sed -i s/a/b/ README.md")).toMatch(
 				/That is 3 calls in this turn that brought nothing.* Your turn ends here\.$/,
 			);
 			next();
 			await input("Fix the typo in the README, and commit it");
 			for (const tool of WRITES) expect(call(f, tool, "README.md")).toBeUndefined();
-			expect(run("sed -i s/a/b/ README.md && git commit -qam typo")).toBeUndefined();
+			expect(run(f, "sed -i s/a/b/ README.md && git commit -qam typo")).toBeUndefined();
 			// That turn's, and no longer.
 			next();
 			expect(call(f, "edit", "README.md")).toMatch(refused);

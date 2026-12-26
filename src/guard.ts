@@ -958,15 +958,15 @@ const onlyLooks = (sub: string, words: readonly string[]): boolean =>
 		: words.some((w) => (sub === "apply" ? /^--(check|stat|numstat|summary)$/ : /^--dry-run$/).test(w));
 
 /**
- * For the session's agent while a run goes: why it does not run a bash command that by its own words changes what is
- * its members' to change, or undefined. `theirs` says why of a file. `git` says it of a git command, by its name, that
+ * For the session's agent: why it does not run a bash command that by its own words changes what is not its own to
+ * change now, or undefined. `theirs` says why of a file. `git`, if given, says it of a git command, by its name, that
  * changes a checkout whose files are `theirs`. A script or program that the command runs is not checked.
  */
 export function changesRefusal(
 	command: string,
 	cwd: string,
 	theirs: (abs: string) => string | undefined,
-	git: (sub: string) => string,
+	git: ((sub: string) => string) | undefined,
 	env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
 	const { pathOf, gitIn, read } = bashReader(cwd, env);
@@ -978,7 +978,7 @@ export function changesRefusal(
 		git: (args) => {
 			const { dir, words } = gitIn(args);
 			const [sub, ...rest] = said(words);
-			if (!sub || !CHANGES_CHECKOUT.has(sub) || onlyLooks(sub, rest)) return undefined;
+			if (!git || !sub || !CHANGES_CHECKOUT.has(sub) || onlyLooks(sub, rest)) return undefined;
 			return dir !== undefined && theirs(join(dir, ".git")) ? git(sub) : undefined;
 		},
 	});

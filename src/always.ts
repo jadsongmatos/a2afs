@@ -21,6 +21,14 @@ export const TEAM_WORK =
 	"Refused: a swarm does the work on this project's files, and the user starts it from your plan. Call swarm_plan now. They can also choose there that you do this work yourself.";
 
 /**
+ * Why it changes nothing in the project in the turn that a run ended in, unless the user asked it for something since the
+ * run started. It is not told to plan: a small model wrote a member's file there, was told to plan a swarm for it, and
+ * started the same one anew.
+ */
+export const RUN_ENDED =
+	"Refused: the swarm has ended, and the user has asked you for nothing since it started, so change nothing in the project and plan no other swarm. What the members made is where the swarm left it: tell the user where, and end your turn.";
+
+/**
  * Why it does not write one while a run goes, in a turn that the user did not ask it for anything in. In the
  * project's folder every member sees the file, and takes it for the project's own instead of asking for a copy.
  */
@@ -31,17 +39,19 @@ export const RUNS_WORK =
  * Why it runs no git command that changes the user's checkout in such a turn: a small model merged a worker's branch
  * into the user's while the run went. `team`: the branch that the members land their work on, if they do.
  */
-const runsGit = (sub: string, team?: string): string =>
+export const runsGit = (sub: string, team?: string): string =>
 	`Refused: git ${sub} changes the user's own checkout, and that is not yours to change while the swarm runs.${team ? ` What its members land is on \`${team}\`: look at it with git log or git show. The user takes it from there once the run has ended.` : ""} Run git ${sub} here only when the user asks you to.`;
 
-/** Why it does not run a bash command in such a turn: by its own words, it writes one of those files or changes that checkout. */
-export const runsCommand = (command: string, cwd: string, team?: string): string | undefined =>
-	changesRefusal(
-		command,
-		cwd,
-		(abs) => (isTeamWork(abs, cwd) ? RUNS_WORK : undefined),
-		(sub) => runsGit(sub, team),
-	);
+/**
+ * Why it does not run a bash command that by its own words changes the project: `files`, when it writes one of those
+ * files, and what `git` says, by the name of a git command that changes the user's checkout, when that is refused too.
+ */
+export const commandRefusal = (
+	command: string,
+	cwd: string,
+	files: string,
+	git?: (sub: string) => string,
+): string | undefined => changesRefusal(command, cwd, (abs) => (isTeamWork(abs, cwd) ? files : undefined), git);
 
 /** Whether a reply ends with a question: then the turn is the user's, and a reminder to plan would be in its way. */
 export const endsAsking = (reply: string): boolean => /\?[^\p{L}\p{N}]*$/u.test(reply);

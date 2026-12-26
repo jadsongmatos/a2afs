@@ -26,7 +26,17 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, RUNS_WORK, runsCommand, TEAM_WORK } from "./always.ts";
+import {
+	alwaysPrompt,
+	commandRefusal,
+	endsAsking,
+	isTeamWork,
+	MORE_WORK,
+	RUN_ENDED,
+	RUNS_WORK,
+	runsGit,
+	TEAM_WORK,
+} from "./always.ts";
 import { ASK_FIELDS, asked, given, userDraft } from "./asking.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
@@ -466,7 +476,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// Whether the user chose to have the work done in this session, in the last plan's dialog.
 		let here = false;
 		// Whether this session's turn is for something the user asked its agent since the run started: only then
-		// does it write the project's files beside the run (RUNS_WORK in always.ts).
+		// does it change the project beside the run, or in the turn that the run ends in (notNow).
 		let userAsked = false;
 		// The model API error this session's last reply ended with, if any. A reply that ends well
 		// after it (Pi's own retry got through) clears it; once the turn settles, the swarm is told.
@@ -586,6 +596,25 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			return snap;
 		};
 
+		/**
+		 * Why this session's agent does not write the project's files now, if it does not; and, with `git`, why it
+		 * runs no git command that changes the user's checkout either. A try that `counts` is one of the turn's waits.
+		 * After one that `plans`, it is to propose a swarm for the work, and is reminded of it.
+		 */
+		const notNow = (
+			ctx: ExtensionContext,
+		): { files: string; git?: (sub: string) => string; counts?: true; plans?: true } | undefined => {
+			const swarm = running();
+			if (swarm)
+				return userAsked ? undefined : { files: RUNS_WORK, git: (sub) => runsGit(sub, swarm.teamBranch), counts: true };
+			// What it wrote here while planning would be in no commit: the members start without it, and the team's
+			// branch could not be merged over it.
+			if (planning?.only && !planning.called) return { files: PLAN_ONLY };
+			// A run ended in this turn.
+			if (usageTarget) return userAsked ? undefined : { files: RUN_ENDED, git: () => RUN_ENDED, counts: true };
+			return always(ctx) && !here ? { files: TEAM_WORK, plans: true } : undefined;
+		};
+
 		// A swarm tool ended this session's turn (its post limit, a repeated refusal, a run that cannot
 		// go on). Pi ends a turn only when every result of a tool batch asks to, so from then on every
 		// tool call in this turn is refused and asks too. The swarm tools run one at a time, which makes
@@ -606,11 +635,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				reason: w.note,
 				...(w.endTurn ? { terminate: true } : {}),
 			});
-			// The project's files and the user's checkout are the members' work and the user's own while a run goes,
-			// unless the user has asked this agent for something in this turn.
-			const beside = swarm && !userAsked;
-			const runs = beside && typeof command === "string" && runsCommand(command, ctx.cwd, swarm.teamBranch);
-			if (runs) return hold(waited(runs, true));
+			const rule = notNow(ctx);
+			// The user may have asked for this very command, such as to delete a folder: it is no work for a swarm
+			// until the agent has been told to plan one.
+			if (typeof command === "string" && rule && !(rule.plans && !planning)) {
+				const why = commandRefusal(command, ctx.cwd, rule.files, rule.git);
+				if (why) return rule.counts ? hold(waited(why, true)) : { block: true, reason: why };
+			}
 			const closed = swarm?.closed?.();
 			const ownFolder = self.folder();
 			const secret = othersFiles(self.names(), {
@@ -627,16 +658,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						? others(toolPath(path, ctx.cwd))
 						: undefined;
 			if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
-			if (event.toolName === "write" || event.toolName === "edit") {
-				// What it wrote here while planning would be in no commit: the members start without it, and the
-				// team's branch could not be merged over it.
-				if (planning?.only && !planning.called) return { block: true, reason: PLAN_ONLY };
-				const work = typeof path === "string" && isTeamWork(path, ctx.cwd);
-				if (work && beside) return hold(waited(RUNS_WORK, true));
-				if (work && always(ctx) && !here) {
-					planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
-					return { block: true, reason: TEAM_WORK };
-				}
+			const writes = rule && (event.toolName === "write" || event.toolName === "edit");
+			// The turn of /swarm <goal> writes nothing at all.
+			if (writes && (rule.files === PLAN_ONLY || (typeof path === "string" && isTeamWork(path, ctx.cwd)))) {
+				if (rule.counts) return hold(waited(rule.files, true));
+				if (rule.plans) planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
+				return { block: true, reason: rule.files };
 			}
 			if (typeof command !== "string" || !isSleep(command) || !coordinating()) return undefined;
 			return hold(waited("Not run: sleeping does not bring members' posts sooner."));
