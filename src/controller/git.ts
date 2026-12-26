@@ -297,7 +297,9 @@ export function checkoutChanges(before: CheckoutState, after: CheckoutState): st
 	if (before.branch !== after.branch) out.push(`HEAD moved from ${name(before)} to ${name(after)}`);
 	else if (before.head !== after.head)
 		out.push(`${before.branch ?? "HEAD"} moved from ${short(before.head)} to ${short(after.head)}`);
-	const lines = (s: string) => new Set(s.split("\n").filter(Boolean));
+	// A program that the session's agent ran left its caches, which are no change to look into.
+	const lines = (s: string) =>
+		new Set(s.split("\n").filter((l) => l && !(l.startsWith("??") && isGenerated(l.slice(3)))));
 	const was = lines(before.status);
 	const now = lines(after.status);
 	const added = [...now].filter((l) => !was.has(l)).map((l) => l.slice(3));

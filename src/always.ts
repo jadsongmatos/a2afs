@@ -2,6 +2,7 @@
 // for any work on the project's files, and does the rest itself: a question needs no team. The plan's
 // dialog is still the user's: they start the swarm there, or have the work done in this session.
 import { basename, sep } from "node:path";
+import { changesRefusal } from "./guard.ts";
 import { inProject, toolPath } from "./paths.ts";
 import { howToPlan, type PlanningOptions } from "./plan.ts";
 import { projectRoot } from "./prompts.ts";
@@ -25,6 +26,22 @@ export const TEAM_WORK =
  */
 export const RUNS_WORK =
 	"Refused: the swarm that is running does the work on this project's files, its members each in a workspace of their own. Do none of it here. Ask one of them with post_message, or end your turn now: their posts wake you. You write such a file yourself only when the user asks you to.";
+
+/**
+ * Why it runs no git command that changes the user's checkout in such a turn: a small model merged a worker's branch
+ * into the user's while the run went. `team`: the branch that the members land their work on, if they do.
+ */
+const runsGit = (sub: string, team?: string): string =>
+	`Refused: git ${sub} changes the user's own checkout, and that is not yours to change while the swarm runs.${team ? ` What its members land is on \`${team}\`: look at it with git log or git show. The user takes it from there once the run has ended.` : ""} Run git ${sub} here only when the user asks you to.`;
+
+/** Why it does not run a bash command in such a turn: by its own words, it writes one of those files or changes that checkout. */
+export const runsCommand = (command: string, cwd: string, team?: string): string | undefined =>
+	changesRefusal(
+		command,
+		cwd,
+		(abs) => (isTeamWork(abs, cwd) ? RUNS_WORK : undefined),
+		(sub) => runsGit(sub, team),
+	);
 
 /** Whether a reply ends with a question: then the turn is the user's, and a reminder to plan would be in its way. */
 export const endsAsking = (reply: string): boolean => /\?[^\p{L}\p{N}]*$/u.test(reply);

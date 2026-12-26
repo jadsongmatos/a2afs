@@ -118,7 +118,7 @@ describe("the files that are closed to an agent", () => {
 		const why = closedWork(nsFile(dir, "worker-2"), "swarm/run/main");
 		for (const part of ["worktrees", "folders", "scratch", "kept"]) {
 			expect(why(join(dir, part, "worker-1", "src", "a.py")), part).toBe(
-				`${join(dir, part, "worker-1", "src", "a.py")} is @worker-1's work, which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board to send you a copy, or to share a space with you. On \`swarm/run/main\` is what anyone has landed: a file there may not be @worker-1's.`,
+				`${join(dir, part, "worker-1", "src", "a.py")} is @worker-1's work, which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board to land its work on \`swarm/run/main\`, to send you a copy, or to share a space with you. A file that is on \`swarm/run/main\` already may not be @worker-1's.`,
 			);
 			// Its own is open, and is no reason to read the file that says what else is.
 			expect(why(join(dir, part, "worker-2", "a.py")), part).toBeUndefined();

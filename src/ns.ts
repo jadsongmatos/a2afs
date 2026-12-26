@@ -122,7 +122,7 @@ export const spacesIn = (file: string): string[] =>
 
 /** How an agent gets to see a teammate's work. `landed`: the team's branch, in a run that has one. */
 const askFor = (who: MemberId, landed: string | undefined): string =>
-	`Ask @${who} on the board to send you a copy, or to share a space with you.${landed ? ` On \`${landed}\` is what anyone has landed: a file there may not be @${who}'s.` : ""}`;
+	`Ask @${who} on the board to ${landed ? `land its work on \`${landed}\`, to ` : ""}send you a copy, or to share a space with you.${landed ? ` A file that is on \`${landed}\` already may not be @${who}'s.` : ""}`;
 
 /** The folders of a run that have one for each agent. */
 const WORKPLACES: ReadonlySet<string> = new Set(["worktrees", "folders", "scratch", "kept"]);

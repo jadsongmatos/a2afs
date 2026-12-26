@@ -575,6 +575,8 @@ export class SwarmController implements SwarmSource {
 	/** Counts the session's turns, so a refusal repeated within one turn can end it. */
 	private sessionTurn = 0;
 	private lastRefusal: { turn: number; unmet: string } | undefined;
+	/** A finish for a blocker was refused while members were at work: the next one is not. */
+	private blockerDoubted = false;
 	/** Refused finishes in a row with the same members' progress (their last post and the team head). */
 	private refusals = { progress: "", count: 0 };
 	/** The coordinator's posts in its current turn since a member last posted. */
@@ -849,13 +851,18 @@ export class SwarmController implements SwarmSource {
 		return nsFile(this.runDir, this.self);
 	}
 
+	/** The branch that the members land their commits on, when they work on commits. */
+	get teamBranch(): string | undefined {
+		return this.landsCommits ? this.branch : undefined;
+	}
+
 	/** Why a path, or what a git command shows, is work that a teammate has not opened to this session's agent. */
 	closed(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined } {
 		const { ns, branch: team } = this;
 		const branches = this.plan.members.flatMap((m) => m.workspace.branch ?? []);
 		const refs = `swarm/${this.runId}/`;
 		return {
-			work: closedWork(ns, this.landsCommits ? team : undefined),
+			work: closedWork(ns, this.teamBranch),
 			commits: (words) => closedCommits(words, { cwd: this.root, refs, team, branches, ns: readNs(ns) }),
 		};
 	}
@@ -3088,7 +3095,9 @@ export class SwarmController implements SwarmSource {
 	 * Coordinator reports the goal met: end the run. While the work is not done it is refused with
 	 * the keep-going section: in a timed run before the time warning, and in any run while the finish
 	 * check finds something missing (finishCheck). A blocker overrides both, and goes on the board and
-	 * into results.json. Once the final round of a timed run has begun, a finish is always accepted.
+	 * into results.json; while a member is in a turn, though, only the second time, since a blocker is what
+	 * stops all useful work: a small model gave one for work that a member was about to land. Once the
+	 * final round of a timed run has begun, a finish is always accepted.
 	 * Only one finish is accepted: a second call, in the same turn or later, is refused.
 	 */
 	async finish(summary: string, blocker?: string): Promise<RunResults | FinishRefusal> {
@@ -3102,6 +3111,21 @@ export class SwarmController implements SwarmSource {
 		const unmet = gaps.map((g) => g.text);
 		// The run may have been stopped while the check waited for turns to settle.
 		if (this.ended) return { refused: "The run ended while swarm_finish was checking it. Do not call it again." };
+		const atWork = this.ending ? [] : [...this.members.values()].filter((m) => m.turnActive || m.queued);
+		if (reason && atWork.length && !this.blockerDoubted) {
+			this.blockerDoubted = true;
+			this.finishing = false;
+			this.wakeWhenIdle = true;
+			const rest = gaps.flatMap((g) => (g.busy ? [] : [`- ${g.text}`]));
+			return {
+				endTurn: true,
+				refused: [
+					`swarm_finish refused this once: ${names(atWork.map((m) => m.plan.id))} ${atWork.length === 1 ? "is" : "are"} at work, so useful work goes on. Your turn ends here: members' posts wake you, and so does the end of their turns.`,
+					...(rest.length ? [`Still missing:\n${rest.join("\n")}`] : []),
+					"If the blocker stands then, call swarm_finish again with it.",
+				].join("\n\n"),
+			};
+		}
 		const keep = () =>
 			section(this.prompts, "keep-going", this.runVars(left === undefined ? undefined : left / 60_000)) ??
 			"Keep improving the weakest results.";

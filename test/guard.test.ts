@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bashRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
+import { bashRefusal, changesRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
 import { othersFiles, usersFiles } from "../src/home.ts";
 import { closedWork, copyPath, emptyNs, nsFile, nsText } from "../src/ns.ts";
 import { loadPrompts } from "../src/prompts.ts";
@@ -321,6 +321,11 @@ describe("bashRefusal: folders as bash sees them", () => {
 		expect(refused("cd src | cat; mkdir ../dist")).toMatch(/mkdir \.\.\/dist is outside/);
 		// A background cd runs in a subshell of its own.
 		expect(refused("cd src & mkdir ../dist")).toMatch(/mkdir \.\.\/dist is outside/);
+		// sed edits in place the files after its script, and its script is no file.
+		for (const sed of ["sed -i 's|/etc|x|' ../a.py", "sed -i '' -f fix.sed ../a.py", "sed -ni.bak -e 1p a.py ../a.py"])
+			expect(refused(sed), sed).toMatch(/sed -i \.\.\/a\.py is outside/);
+		for (const sed of ["sed -i 's|/etc|x|' a.py", "sed -i -e 's|/etc|x|' a.py", "sed -n 's|/etc|x|p' /etc/hosts"])
+			expect(refused(sed), sed).toBeUndefined();
 	});
 });
 
@@ -428,6 +433,65 @@ describe("bashRefusal: a teammate's work that is not open to the agent", () => {
 			expect(refused(command, sharing), command).toBeUndefined();
 		expect(refused(`echo x > ${root}/a.py`, sharing)).toContain(` or a space you share (${space})`);
 		expect(refused(`cp a.py ${theirs}/`, sharing)).toContain(closed);
+	});
+});
+
+describe("changesRefusal: what the session's agent leaves to others while a run goes", () => {
+	const project = join(root, "project");
+	const theirs = (abs: string) =>
+		abs.startsWith(`${project}/`) && !abs.includes("/.pi/") ? `not ${abs.slice(project.length + 1)}` : undefined;
+	const env = { HOME: join(root, "home"), TMPDIR: scratch };
+	const why = (command: string, cwd = project) => changesRefusal(command, cwd, theirs, (sub) => `no ${sub}`, env);
+
+	it("is every git command that changes the checkout, wherever the words say that it runs", () => {
+		for (const [command, sub] of [
+			// What a coordinator ran in a real run: it put a merge commit on the user's branch.
+			["git merge --no-ff swarm/run/worker-1 2>&1", "merge"],
+			["git log --oneline -3 && git checkout swarm/run/main", "checkout"],
+			["cd src && git pull", "pull"],
+			[`cd /tmp && git -C ${project}/src cherry-pick abc1234`, "cherry-pick"],
+			["git -c user.name=x commit -qam done", "commit"],
+			["bash -c 'git reset --hard HEAD~1'", "reset"],
+			["env GIT_EDITOR=true timeout 60 git rebase main", "rebase"],
+			["echo $(git stash pop)", "stash"],
+			// Words that only look elsewhere.
+			["git stash push -m list", "stash"],
+			["git merge --stat topic", "merge"],
+		] as const)
+			expect(why(command), command).toBe(`no ${sub}`);
+	});
+
+	it("is every file of the project that a command writes by its own words", () => {
+		for (const [command, file] of [
+			["echo 5 > answer.txt", "answer.txt"],
+			["cat > src/a.py <<'EOF'\nx = 1\nEOF", "src/a.py"],
+			["python3 a.py | tee -a out/log.txt", "out/log.txt"],
+			["sed -i 's/a/b/' README.md", "README.md"],
+			["sed -n -i.bak -e 's/a/b/' README.md", "README.md"],
+			["sed --in-place --expression='s/a/b/' README.md", "README.md"],
+			["cp /tmp/a.py src/a.py", "src/a.py"],
+			["mv a.py /tmp", "a.py"],
+			["cd src && rm -rf build", "src/build"],
+			[`cd /tmp && touch ${project}/a.py`, "a.py"],
+		] as const)
+			expect(why(command), command).toBe(`not ${file}`);
+	});
+
+	it("is nothing that only looks, nor what it does in a folder of its own", () => {
+		for (const command of [
+			"git log --oneline -3; git status --short; git branch -a; git diff --stat main..topic",
+			"git show HEAD:a.py | sed -n '1,5p'",
+			"git stash list && git stash show -p && git apply --check fix.patch && git commit --dry-run",
+			// As a coordinator did, to land an answer itself: the checkout is its own.
+			"git worktree add --detach /tmp/look topic && cd /tmp/look && echo 5 > answer.txt && git add answer.txt && git commit -qm x",
+			"python3 a.py > /dev/null 2>&1; python3 a.py > /tmp/out.txt",
+			"cp -r a.py src /tmp/look && sed 's/a/b/' a.py",
+			"echo 'git merge topic > a.py'; grep -rn 'git merge' docs",
+			"echo later >> .pi/notes.md && mkdir -p .pi/tmp",
+			// Where it writes cannot be told from its words.
+			'echo x > "$OUT"',
+		])
+			expect(why(command), command).toBeUndefined();
 	});
 });
 

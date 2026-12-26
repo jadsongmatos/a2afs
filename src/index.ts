@@ -26,7 +26,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, RUNS_WORK, TEAM_WORK } from "./always.ts";
+import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, RUNS_WORK, runsCommand, TEAM_WORK } from "./always.ts";
 import { ASK_FIELDS, asked, given, userDraft } from "./asking.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
@@ -193,6 +193,8 @@ export interface LiveSwarm extends SwarmSource {
 	readonly suggestions?: Suggestions;
 	/** The file that says what this session's agent sees of its teammates' work (ns.ts). */
 	readonly ns?: string;
+	/** The branch that the members land their commits on, when they work on commits. */
+	readonly teamBranch?: string;
 	/** Why a path, or what a git command shows, is work that a teammate has not opened to this session's agent. */
 	closed?(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined };
 	/** Looks now at which keys the user has revoked (controller/revoked.ts). */
@@ -599,6 +601,16 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			// And which other computers are accepted is the user's to say, and no agent's. In a swarm, it sees
 			// no more of its teammates' work than they have opened to it (ns.ts).
 			const swarm = running();
+			const hold = (w: { note: string; endTurn: boolean }) => ({
+				block: true,
+				reason: w.note,
+				...(w.endTurn ? { terminate: true } : {}),
+			});
+			// The project's files and the user's checkout are the members' work and the user's own while a run goes,
+			// unless the user has asked this agent for something in this turn.
+			const beside = swarm && !userAsked;
+			const runs = beside && typeof command === "string" && runsCommand(command, ctx.cwd, swarm.teamBranch);
+			if (runs) return hold(waited(runs, true));
 			const closed = swarm?.closed?.();
 			const ownFolder = self.folder();
 			const secret = othersFiles(self.names(), {
@@ -620,18 +632,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				// team's branch could not be merged over it.
 				if (planning?.only && !planning.called) return { block: true, reason: PLAN_ONLY };
 				const work = typeof path === "string" && isTeamWork(path, ctx.cwd);
-				if (work && swarm && !userAsked) {
-					const w = waited(RUNS_WORK, true);
-					return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
-				}
+				if (work && beside) return hold(waited(RUNS_WORK, true));
 				if (work && always(ctx) && !here) {
 					planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
 					return { block: true, reason: TEAM_WORK };
 				}
 			}
 			if (typeof command !== "string" || !isSleep(command) || !coordinating()) return undefined;
-			const w = waited("Not run: sleeping does not bring members' posts sooner.");
-			return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
+			return hold(waited("Not run: sleeping does not bring members' posts sooner."));
 		});
 		// Pi refuses a call with malformed arguments before tool_call sees it, and that result never
 		// asks to end the turn. So once a reply after the one that ended the turn still has calls that

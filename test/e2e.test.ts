@@ -424,9 +424,15 @@ describe("a coordinator that keeps calling tools in real Pi", () => {
 		expect(sleeps.settled).toBe(2);
 		// A model that does the work itself, since "the swarm isn't producing the files", while what the
 		// members post waits for the end of its turn.
-		const writes = await loop({ batch: [{ tool: "write", args: { path: "a.py", content: "a = 1\n" } }] }, {});
-		expect(writes.turn).toHaveLength(1 + SESSION_WAITS_PER_TURN);
-		expect(writes.results.filter((x) => x.text.startsWith("Refused: the swarm that is running"))).toHaveLength(3);
+		const WRITE = { tool: "write", args: { path: "a.py", content: "a = 1\n" } };
+		const MERGE = { tool: "bash", args: { command: "git merge --no-ff topic" } };
+		const writes = await loop({ batch: [WRITE, MERGE] }, {});
+		// Both of the first reply, then the write of the second ends the turn and the merge after it is refused.
+		expect(writes.turn).toHaveLength(3);
+		const said = (start: string) => writes.results.filter((x) => x.text.startsWith(start));
+		expect(said("Refused: the swarm that is running")).toHaveLength(2);
+		expect(said("Refused: git merge changes the user's own checkout")).toHaveLength(1);
+		expect(ended(writes.results)).toHaveLength(1);
 		expect(writes.settled).toBe(2);
 	}, 240_000);
 

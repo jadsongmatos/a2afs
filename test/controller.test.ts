@@ -3279,7 +3279,7 @@ describe("SwarmController with real Pi children", () => {
 		const c = controller(cwd, {}, mentions, undefined, undefined, { finishGraceMs: 300 });
 		hook = (r) => {
 			if (r.member !== "worker-1") return undefined;
-			if (r.turn === 1 && r.step === 0) return { tool: "bash", args: { command: "sleep 4" } };
+			if (r.turn > 0 && r.step === 0) return { tool: "bash", args: { command: "sleep 4" } };
 			return undefined;
 		};
 		try {
@@ -3300,11 +3300,27 @@ describe("SwarmController with real Pi children", () => {
 			expect(more.refused).toMatch(/^swarm_finish refused: the work is not done yet/);
 			expect(more.refused).toContain("@worker-1 is still working (a turn is in progress).");
 			expect(more.refused).toMatch(/Find more cases[\s\S]*Ask the members/);
-			await until(
-				() => mentions.some((e) => e.from === "system" && e.text.startsWith("Every member has ended its turn")),
-				20_000,
-				"idle wake",
+			const wakes = () =>
+				mentions.filter((e) => e.from === "system" && e.text.startsWith("Every member has ended its turn")).length;
+			await until(() => wakes() === 1, 20_000, "idle wake");
+			// A blocker stops all useful work, so while a member is at work it is taken only the second time.
+			c.post({ text: "@worker-1 and another" });
+			await until(() => c.snapshot().members.find((m) => m.id === "worker-1")!.state === "tool", 20_000, "bash again");
+			const blocker = "worker-1's branch is private, so its work cannot be merged";
+			const doubted = (await c.finish("Stopped", blocker)) as FinishRefusal;
+			expect(doubted.refused).toMatch(
+				/^swarm_finish refused this once: @worker-1 is at work, so useful work goes on\. Your turn ends here: .*\n\nStill missing:\n- @verifier has not signed off[\s\S]*\n\nIf the blocker stands then, call swarm_finish again with it\.$/,
 			);
+			expect(doubted.refused).not.toContain("a turn is in progress");
+			expect(doubted.endTurn).toBe(true);
+			await until(() => wakes() === 2, 20_000, "the wake that it was promised");
+			c.post({ text: "@worker-1 and the last one" });
+			await until(
+				() => c.snapshot().members.find((m) => m.id === "worker-1")!.state === "tool",
+				20_000,
+				"bash at last",
+			);
+			expect(((await c.finish("Stopped", blocker)) as RunResults).earlyFinish).toMatchObject({ blocker });
 		} finally {
 			hook = undefined;
 			await c.stop();

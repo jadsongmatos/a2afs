@@ -128,6 +128,25 @@ describe("checkoutState and checkoutChanges", () => {
 		]);
 	});
 
+	it("leaves out the caches of a program that was run there, and no file of the project's", async () => {
+		const { root } = dirtySubmodule();
+		mkdirSync(join(root, "node_modules"));
+		writeFileSync(join(root, "node_modules", "kept.js"), "1\n");
+		git(root, "add", "-f", "node_modules/kept.js");
+		git(root, "commit", "-qm", "kept");
+		const before = await checkoutState(root);
+		for (const dir of ["__pycache__", "src/__pycache__"]) {
+			mkdirSync(join(root, dir), { recursive: true });
+			writeFileSync(join(root, dir, "a.cpython-313.pyc"), "x");
+		}
+		expect(checkoutChanges(before, await checkoutState(root))).toEqual([]);
+		appendFileSync(join(root, "node_modules", "kept.js"), "2\n");
+		writeFileSync(join(root, "src", "a.py"), "1\n");
+		expect(checkoutChanges(before, await checkoutState(root))).toEqual([
+			"new or changed: node_modules/kept.js, src/a.py",
+		]);
+	});
+
 	it("sees a new file, staging and a commit inside a dirty submodule", async () => {
 		const { root, sub } = dirtySubmodule();
 		const before = await checkoutState(root);

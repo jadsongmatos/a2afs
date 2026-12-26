@@ -104,6 +104,7 @@ function fakeFactory(
 		drafts?: Parameters<LiveSwarm["post"]>[0][];
 		/** The work that the coordinator's teammates have not opened to it. */
 		closed?: ReturnType<NonNullable<LiveSwarm["closed"]>>;
+		teamBranch?: string;
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -178,6 +179,9 @@ function fakeFactory(
 				posts.push(e);
 				log.push(`post ${d.text}${"card" in d ? ` with ${d.card}` : ""}`);
 				return e;
+			},
+			get teamBranch() {
+				return seen.teamBranch;
 			},
 			closed: () => seen.closed ?? { work: () => undefined, commits: () => undefined },
 			withCard: async (d) => (d.introduces ? { ...d, card: `the card of ${d.introduces}` } : d),
@@ -2069,9 +2073,26 @@ describe("work that the user asks for without /swarm", () => {
 			next();
 			posts("worker-1");
 			expect(call(f, "edit", "README.md")).toMatch(refused);
+			// Nor does it in the shell, where it changes no more of the user's checkout either.
+			const run = (command: string) => {
+				const held = f.handlers.get("tool_call")!({ toolName: "bash", input: { command } }, f.ctx);
+				return (held as unknown as { reason: string } | undefined)?.reason;
+			};
 			next();
-			await input("Fix the typo in the README");
+			f.seen.teamBranch = "swarm/run/main";
+			expect(run("git show swarm/run/main:a.py && python3 a.py > /dev/null")).toBeUndefined();
+			expect(run("echo 5 > answer.txt")).toMatch(refused);
+			expect(run("git merge --no-ff swarm/run/worker-1")).toBe(
+				"Refused: git merge changes the user's own checkout, and that is not yours to change while the swarm runs. What its members land is on `swarm/run/main`: look at it with git log or git show. The user takes it from there once the run has ended. Run git merge here only when the user asks you to.",
+			);
+			// The third such try ends its turn, whichever way it tried.
+			expect(run("sed -i s/a/b/ README.md")).toMatch(
+				/That is 3 calls in this turn that brought nothing.* Your turn ends here\.$/,
+			);
+			next();
+			await input("Fix the typo in the README, and commit it");
 			for (const tool of WRITES) expect(call(f, tool, "README.md")).toBeUndefined();
+			expect(run("sed -i s/a/b/ README.md && git commit -qam typo")).toBeUndefined();
 			// That turn's, and no longer.
 			next();
 			expect(call(f, "edit", "README.md")).toMatch(refused);
