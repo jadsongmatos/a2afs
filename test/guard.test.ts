@@ -423,6 +423,7 @@ describe("bashRefusal: a teammate's work that is not open to the agent", () => {
 		mkdirSync(space, { recursive: true });
 		expect(refused(`echo x > ${space}/a.py`, ctx)).toContain("is a space that other agents share");
 		mkdirSync(join(runDir, "ns"), { recursive: true });
+		writeFileSync(nsFile(runDir, "worker-1"), nsText(emptyNs("worker-1")));
 		writeFileSync(file, nsText({ ...emptyNs("worker-2"), spaces: [{ name: "parser", with: ["worker-1"], post: 4 }] }));
 		const sharing: GuardContext = { ...ctx, spaces: [space] };
 		for (const command of [

@@ -20,7 +20,7 @@
 // open too, since nobody can ask for it any more. Like the other guards, this keeps a model from a
 // mistake; it is no wall, since all agents run as the same user.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { type Entry, formatEntry, type Pair, pairsOf, parseNdb } from "./ndb.ts";
 import { inside, landsAt } from "./paths.ts";
@@ -129,6 +129,18 @@ const WORKPLACES: ReadonlySet<string> = new Set(["worktrees", "folders", "scratc
 
 const real = (p: string) => landsAt(p) ?? p;
 
+/** The agents of a run, by its folder: those that have a namespace there. */
+const agentsOf = (run: string): MemberId[] => {
+	try {
+		// The run writes one as <id>.new first.
+		return readdirSync(dirname(nsFile(run, "any")))
+			.filter((id) => !id.includes("."))
+			.sort();
+	} catch {
+		return [];
+	}
+};
+
 /**
  * For the agent whose namespace is in `file`: why a path is work that a teammate has not opened to it,
  * or undefined when it is not. Symbolic links are followed, so a link does not hide one.
@@ -173,6 +185,10 @@ export function closedWork(file: string, landed?: string): (abs: string) => stri
 			return `${abs} ${what}. You see the copy that it sent you in #${sent.post}: ${see}. For its work as it is now, ask @${who} for another.`;
 		}
 		if (guess) return `${abs} is not where @${who} works, and nothing in it is its work. ${askFor(who, landed)}`;
+		// A name that the agent made up: there is no one to ask.
+		const agents = agentsOf(run);
+		if (agents.length && !agents.includes(who))
+			return `${abs} is no one's work, since there is no @${who} in this run. Its agents are ${agents.map((id) => `@${id}`).join(", ")}.`;
 		return `${abs} is @${who}'s work, which no one else sees until @${who} opens it to them. ${askFor(who, landed)}`;
 	};
 }

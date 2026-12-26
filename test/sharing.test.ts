@@ -162,6 +162,19 @@ describe("the files that are closed to an agent", () => {
 		);
 	});
 
+	it("are not those of a name that no agent of the run has", () => {
+		const dir = run();
+		for (const id of ["verifier", "worker-1", "worker-2"]) save(nsFile(dir, id), nsText(emptyNs(id)));
+		// One that the run is about to replace.
+		save(`${nsFile(dir, "worker-1")}.new`, nsText(emptyNs("worker-1")));
+		const why = closedWork(nsFile(dir, "worker-2"), "swarm/run/main");
+		for (const part of ["worktrees", "copies"])
+			expect(why(join(dir, part, "worker-verifier", "a.py"))).toBe(
+				`${join(dir, part, "worker-verifier", "a.py")} is no one's work, since there is no @worker-verifier in this run. Its agents are @verifier, @worker-1, @worker-2.`,
+			);
+		expect(why(join(dir, "worktrees", "worker-1"))).toContain("is @worker-1's work");
+	});
+
 	it("are closed by way of a link too", () => {
 		const dir = run();
 		save(join(dir, "folders", "worker-1", "a.py"), "a\n");
