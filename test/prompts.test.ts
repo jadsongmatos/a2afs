@@ -113,7 +113,13 @@ describe("SWARM.md", () => {
 		// A coordinator's guess at the output in its brief made a verifier call a right program faulty.
 		expect(v).toContain("Work out yourself, from the goal, what the output has to be.");
 		expect(v).toMatch(/Check each requirement in the goal on the real program.*run the tool on it/);
+		// A verifier saw the goal's command print nothing, called the functions in the file itself, and
+		// signed off that the command prints the right answer.
+		expect(v).toContain(
+			"When a command that has to work prints nothing, or something else, that is a failure to report: never put a check of your own in its place",
+		);
 		expect(v).toMatch(/If anything fails, do not sign off/);
+		expect(v).toMatch(/and the commands you ran with what each one printed\.$/);
 		expect(defaultSoul("worker")).toContain(
 			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board. A stub is for your own tests: leave it out of what you deliver, since that file is your teammate's to make.",
 		);

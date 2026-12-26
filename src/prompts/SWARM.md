@@ -83,7 +83,7 @@ The board tools: post_message posts to everyone and wakes the members you @menti
 
 ## wake
 
-Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it another way or say "not checked". Then act, post what changed with its commit SHA, and finish with swarm_wait.
+Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it yourself, in another way than its author did, or say "not checked". Then act, post what changed with its commit SHA, and finish with swarm_wait.
 
 ## wake: coordinator
 
@@ -165,7 +165,7 @@ The board tools: post_message posts to everyone and wakes the members you @menti
 
 ## wake (no git)
 
-Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it another way or say "not checked". Then act, post which files you saved, and finish with swarm_wait.
+Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it yourself, in another way than its author did, or say "not checked". Then act, post which files you saved, and finish with swarm_wait.
 
 ## wake: coordinator (no git)
 

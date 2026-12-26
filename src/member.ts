@@ -406,7 +406,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			kind: Type.Optional(
 				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {
 					description:
-						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix; brief to ask the agents in `to` for work, such as a part of your task. Leave it out for all else: a claim, a question, a request for a copy",
+						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix; brief to ask the agents in `to` for work, such as a part of your task. Leave it out for all else: a claim, a question, an answer, a request for a copy",
 				}),
 			),
 			ref: Type.Optional(
