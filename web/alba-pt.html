@@ -125,7 +125,7 @@ function logMel(x,bank,frames,floor){ // -> [mel][quadro], achatado
 async function load(url,size,cacheable,onBytes){ // com cache e progresso
   const counted=r=>{if(!r.ok)throw Error(`${r.status} ao baixar ${url}`);
     return r.body.pipeThrough(new TransformStream({transform(c,k){onBytes(c.byteLength);k.enqueue(c)}}))};
-  const store=cacheable&&globalThis.caches?await caches.open('alba-pt-1').catch(()=>null):null;
+  let store=null;if(cacheable)try{store=await caches.open('alba-pt-1')}catch{} // sem cache em origem nula
   if(store){const hit=await store.match(url);
     if(hit){const b=new Uint8Array(await hit.arrayBuffer());if(!size||b.length===size){onBytes(b.length);return b}await store.delete(url)}
     let got=0;const track=onBytes;onBytes=n=>{got+=n;track(n)};
@@ -512,7 +512,11 @@ if(location.protocol==='file:'&&!arg.get('pesos'))$('info').textContent='Aberta 
 /* ---------- partida ---------- */
 // clássico, e não {type:'module'}: aberto direto do arquivo (file://) ou numa pré-visualização, o Chrome recusa workers
 // de módulo vindos de Blob. O import() dentro dele funciona nos três casos.
-function worker(head,...ids){return new Worker(URL.createObjectURL(new Blob([head,...ids.map(src)],{type:'text/javascript'})))}
+// Há pré-visualizações que trocam blob: por um endereço próprio, recusado em workers: aí vai como data:
+function worker(head,...ids){const code=[head,...ids.map(src)].join('');
+  try{return new Worker(URL.createObjectURL(new Blob([code],{type:'text/javascript'})))}
+  catch{return new Worker('data:text/javascript;charset=utf-8,'+encodeURIComponent(code))}}
+const boxed=()=>{try{return self!==top}catch{return true}};
 const ready=(w,name,msg,on)=>new Promise((ok,no)=>{
   let alive=false;
   w.onmessage=({data:d})=>{
@@ -530,12 +534,6 @@ const ready=(w,name,msg,on)=>new Promise((ok,no)=>{
 });
 async function boot(){
   if(!navigator.gpu)throw Error('Este navegador não oferece WebGPU. Use Chrome ou Edge atualizados.');
-  // numa pré-visualização não há microfone: avisa antes de baixar 2,4 GB
-  // a do Claude também troca blob: por um endereço próprio, que o navegador recusa em workers
-  const probe=URL.createObjectURL(new Blob([''])),mic=(document.permissionsPolicy||document.featurePolicy)?.allowsFeature('microphone')??true;
-  URL.revokeObjectURL(probe);
-  if(location.protocol!=='file:'&&(self.origin==='null'||!probe.startsWith('blob:')||!mic))
-    throw Error('A página não funciona dentro desta pré-visualização. Baixe o arquivo e abra no Chrome ou Edge do computador.');
   if(cache)navigator.storage?.persist?.();
   // uma CDN de cada vez: se a primeira estiver bloqueada, tenta a outra
   const from=LIBS?[f=>abs(LIBS+f.split('/').pop())]:[f=>'https://cdn.jsdelivr.net/npm/'+f,f=>'https://unpkg.com/'+f];
@@ -553,24 +551,29 @@ throw Error('não consegui carregar as bibliotecas (rede, bloqueador ou regra do
 async function start(){
   $('go').disabled=true;$('err').textContent='';
   try{
-    if(!brain){$('bar').hidden=false;try{await boot()}catch(e){ear?.terminate();brain?.terminate();ear=brain=null;throw e}$('bar').hidden=true}
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
+    // antes do download, para já saber; sem microfone, a conversa segue por escrito e a voz continua saindo
+    let deaf='';stream=null;
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}})}
+    catch(e){deaf=e.name==='NotFoundError'?'Nenhum microfone encontrado':'O navegador não liberou o microfone aqui'}
+    if(deaf)fail(deaf+'. Você pode conversar por escrito, e a Alba responde em voz.');
+    if(!brain){$('bar').hidden=false;try{await boot()}catch(e){ear?.terminate();brain?.terminate();ear=brain=null;
+      if(boxed())e.message=(/WebGPU/.test(e.message)?'Esta pré-visualização não dá acesso à placa de vídeo':e.message.replace(/\.$/,''))+'. A página está aberta dentro de outro app ou site: abra o arquivo baixado direto no Chrome ou Edge do computador.';throw e}$('bar').hidden=true}
     const mod='data:text/javascript;charset=utf-8,'+encodeURIComponent(src('src-audio')); // data: e não blob:, que o Chrome recusa em file://
     micCtx=new AudioContext({sampleRate:16000});outCtx=new AudioContext({sampleRate:24000});
     await Promise.all([micCtx.audioWorklet.addModule(mod),outCtx.audioWorklet.addModule(mod),micCtx.resume(),outCtx.resume()]);
     out=new AudioWorkletNode(outCtx,'voz');out.connect(outCtx.destination);out.port.onmessage=e=>onOut(e.data);
     soft=new AudioWorkletNode(outCtx,'voz');soft.connect(outCtx.destination);
-    const mic=new AudioWorkletNode(micCtx,'mic'),pipe=new MessageChannel();
+    if(stream){const mic=new AudioWorkletNode(micCtx,'mic'),pipe=new MessageChannel();
     mic.port.postMessage(pipe.port1,[pipe.port1]);post(ear,{t:'mic',port:pipe.port2},[pipe.port2]);
-    const mute=new GainNode(micCtx,{gain:0});micCtx.createMediaStreamSource(stream).connect(mic).connect(mute).connect(micCtx.destination);
+    const mute=new GainNode(micCtx,{gain:0});micCtx.createMediaStreamSource(stream).connect(mic).connect(mute).connect(micCtx.destination)}
     const d=new Date();system=$('sys').value.trim()+` Agora são ${d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})} de ${d.toLocaleDateString('pt-BR',{dateStyle:'full'})}.`;
     log.length=0;$('log').replaceChildren();reply=null;on=false;hits=0;silence=9;newTurn();live=true;
     if($('aham').checked)post(brain,{t:'sounds',voice:$('voice').value});
     $('go').hidden=true;$('stop').hidden=false;$('txt').disabled=$('send').disabled=false}
   catch(e){$('bar').hidden=true;stream?.getTracks().forEach(t=>t.stop());
-    fail(e.name==='NotAllowedError'?'O navegador bloqueou o microfone. Libere o acesso nas permissões do site e tente de novo.':e.name==='NotFoundError'?'Nenhum microfone encontrado.':e.message)}
+fail(e.message)}
   $('go').disabled=false;$('go').textContent='Começar';state()}
-function stop(){live=false;if(reply)cancel();stream.getTracks().forEach(t=>t.stop());micCtx.close();outCtx.close();
+function stop(){live=false;if(reply)cancel();stream?.getTracks().forEach(t=>t.stop());micCtx.close();outCtx.close();
   $('go').hidden=false;$('stop').hidden=true;$('txt').disabled=$('send').disabled=true;state()}
 $('go').onclick=start;$('stop').onclick=stop;
 $('aham').onchange=()=>{if(live&&$('aham').checked)post(brain,{t:'sounds',voice:$('voice').value})};
