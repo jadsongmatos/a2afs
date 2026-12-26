@@ -30,6 +30,7 @@ import { mailFor } from "./mail/maildir.ts";
 import { namesIn, shownText } from "./message.ts";
 import { closedCommits, closedWork, openedWords, readNs, shortWhat, spacesIn } from "./ns.ts";
 import { inProject, inside, landsAt, ownCopy, toolPath } from "./paths.ts";
+import { commandsPrinted } from "./printed.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { commandsRan } from "./ran.ts";
@@ -345,6 +346,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// posts) was not tested. Without git, the workers' files must have been there, unchanged, all through it.
 	const ran = commandsRan({ head: process.env[ENV.reportHead], folder: process.env[ENV.reportFolder] });
 	const said = repeats();
+	const printed = commandsPrinted();
 	pi.on("tool_call", (event, ctx) => {
 		if (event.toolName !== "post_message") said.did();
 		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
@@ -378,7 +380,10 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		return why ? { block: true, reason: why } : undefined;
 	});
 	pi.on("tool_result", (event) => {
-		if (event.toolName === "bash") ran.ended(event.toolCallId, String(event.input.command ?? ""));
+		if (event.toolName !== "bash") return;
+		const command = String(event.input.command ?? "");
+		ran.ended(event.toolCallId, command);
+		printed.ended(command, event.content.map((c) => (c.type === "text" ? c.text : "")).join(""));
 	});
 	const tools = readTools();
 	const texts = (name: BoardTool, base: ToolText) => {
@@ -430,6 +435,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		async execute(_id, params) {
 			said.check(params);
 			const work = asked(params);
+			printed.check({ text: params.text, ...work });
 			const sent = params.copy ? await copyNow(process.env[ENV.copies]) : undefined;
 			const { entry, note } = await board.post({
 				text: params.text,

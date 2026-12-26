@@ -2977,6 +2977,48 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 60_000);
 
+	it("a member that says what a silent command printed is refused, until it has run it again", async () => {
+		// A small model saw the right answer another way, and signed off that the command had printed it.
+		const cwd = repo();
+		const c = controller(cwd);
+		const from = stub.requests.length;
+		const runs: Call = { tool: "bash", args: { command: "sh roman.sh 1994" } };
+		const signsOff: Call = {
+			tool: "post_message",
+			args: { text: "@user signing off: `sh roman.sh 1994` → MCMXCIV", review: "good" },
+		};
+		/** worker-1 lands the program and hands it to the verifier, who waits for that in its first turn. */
+		const landed = (script: string): Call => {
+			const at = landFile(cwd, c.branch, "roman.sh", script).slice(0, 7);
+			memberPost(c, "worker-1", { text: `Landed roman.sh at ${at}, @verifier please check` });
+			return { tool: "swarm_wait" };
+		};
+		const steps = [
+			() => landed("x=1\n"),
+			() => runs,
+			() => signsOff,
+			() => landed("echo MCMXCIV\n"),
+			() => runs,
+			() => signsOff,
+		];
+		hook = (r) => (r.member === "verifier" && r.turn === 0 && steps[r.step]?.()) || { tool: "swarm_wait" };
+		try {
+			await c.start();
+			const told = (step: number) =>
+				stub.requests.slice(from).find((r) => r.member === "verifier" && r.turn === 0 && r.step === step);
+			await until(() => told(steps.length) !== undefined, 30_000, "the verifier's posts");
+			expect(JSON.stringify(told(3)!.messages.at(-1))).toContain(
+				"Post not sent: `sh roman.sh 1994` printed nothing when you last ran it. If it has to print something, the work fails there,",
+			);
+			expect(c.board.entries.filter((e) => e.from === "verifier").map((e) => [e.kind, e.text])).toEqual([
+				["result", signsOff.args!.text],
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
+
 	it("members get the SWARM.md prompt, tool texts and a shared branch; results count posts and silence", async () => {
 		const cwd = repo();
 		writeFileSync(join(cwd, "SWARM.md"), "## tool: read_board\n\nCatch up on the board (project text).\n");
