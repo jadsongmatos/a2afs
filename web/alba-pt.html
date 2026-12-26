@@ -554,7 +554,10 @@ async function start(){
     // antes do download, para já saber; sem microfone, a conversa segue por escrito e a voz continua saindo
     let deaf='';stream=null;
     try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}})}
-    catch(e){deaf=e.name==='NotFoundError'?'Nenhum microfone encontrado':'O navegador não liberou o microfone aqui'}
+    catch(e){const site=/^https?:$/.test(location.protocol)&&isSecureContext&&!boxed();
+      deaf=e.name==='NotFoundError'?'Nenhum microfone encontrado':site&&e.name!=='NotAllowedError'?'Não consegui abrir o microfone':site?'O microfone está bloqueado para este site: libere no cadeado ao lado do endereço e toque em Parar e Começar'
+        :`Aberta deste jeito (${location.protocol}//), a página não pode pedir o microfone. Abra por um endereço https:// ou http://localhost`;
+      deaf+=` [${e.name}]`}
     if(deaf)fail(deaf+'. Você pode conversar por escrito, e a Alba responde em voz.');
     if(!brain){$('bar').hidden=false;try{await boot()}catch(e){ear?.terminate();brain?.terminate();ear=brain=null;
       if(boxed())e.message=(/WebGPU/.test(e.message)?'Esta pré-visualização não dá acesso à placa de vídeo':e.message.replace(/\.$/,''))+'. A página está aberta dentro de outro app ou site: abra o arquivo baixado direto no Chrome ou Edge do computador.';throw e}$('bar').hidden=true}
