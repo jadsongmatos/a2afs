@@ -343,7 +343,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// Where its bash commands ran goes with its posts (ran.ts): the controller credits a sign-off or a
 	// review only to what the last one ran on. In git, a verifier's must be at the commit that its checkout
 	// is at when it posts, with the team's files as that commit has them: one that was moved after the tests
-	// ran (a wake, or swarm_wait handing over posts) was not tested, nor one that it mended. Without git, the workers' files must have been there, unchanged, all through it.
+	// ran (a wake, or swarm_wait handing over posts) was not tested, nor one that it mended. Without git, the
+	// workers' files must have been there, unchanged, all through it.
 	const ran = commandsRan({ head: process.env[ENV.reportHead], folder: process.env[ENV.reportFolder] });
 	const said = repeats();
 	const printed = commandsPrinted(process.env[ENV.role] === "verifier");

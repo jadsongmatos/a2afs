@@ -135,7 +135,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1033 testes. Na última suíte completa, em 26 de dezembro, 1031 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1047 testes. Na última suíte completa, em 26 de dezembro, 1045 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -417,22 +417,25 @@ Em 25 e 26 de dezembro de 2026, duas rodadas com modelos pequenos da API da NVID
 
 Na primeira, três execuções fizeram os arquivos certos, mas nenhuma chegou ao `swarm_finish`: a API passou a recusar tudo, e eu parei as três. A segunda usou outros dois modelos da mesma API, porque o primeiro não voltou. Cada execução usou a versão com os consertos feitos até ela começar:
 
-| Trabalho                        | Fim                                                         | Tempo  | Arquivos entregues                    |
-| ------------------------------- | ----------------------------------------------------------- | ------ | ------------------------------------- |
-| Uma contagem, com git           | `swarm_finish` aceito                                       | 21 min | Certos, com a resposta de referência  |
-| Relatório de um CSV, sem git    | Ninguém tinha mais o que fazer, e a execução se encerrou    | 12 min | Total errado                          |
-| O mesmo                         | `swarm_finish` aceito                                       | 5 min  | Certos                                |
-| O mesmo                         | `swarm_finish` aceito, mas começou um segundo enxame igual  | 19 min | Certos                                |
-| Dois num arquivo comum, sem git | `swarm_finish` aceito                                       | 21 min | Certos                                |
-| O mesmo                         | A API passou a recusar tudo, e o teste parou no limite dele | 45 min | Certos                                |
-| Dois num arquivo comum, com git | O coordenador encerrou antes da hora                        | 6 min  | O programa não lia a linha de comando |
-| O mesmo                         | O coordenador encerrou antes da hora                        | 21 min | Faltou o arquivo de testes            |
+| Trabalho                        | Fim                                                                         | Tempo  | Arquivos entregues                    |
+| ------------------------------- | --------------------------------------------------------------------------- | ------ | ------------------------------------- |
+| Uma contagem, com git           | `swarm_finish` aceito                                                       | 21 min | Certos, com a resposta de referência  |
+| Relatório de um CSV, sem git    | Ninguém tinha mais o que fazer, e a execução se encerrou                    | 12 min | Total errado                          |
+| O mesmo                         | `swarm_finish` aceito                                                       | 5 min  | Certos                                |
+| O mesmo                         | `swarm_finish` aceito, mas começou um segundo enxame igual                  | 19 min | Certos                                |
+| Dois num arquivo comum, sem git | `swarm_finish` aceito                                                       | 21 min | Certos                                |
+| O mesmo                         | A API passou a recusar tudo, e o teste parou no limite dele                 | 45 min | Certos                                |
+| Dois num arquivo comum, com git | O coordenador encerrou antes da hora                                        | 6 min  | O programa não lia a linha de comando |
+| O mesmo                         | O coordenador encerrou antes da hora                                        | 21 min | Faltou o arquivo de testes            |
+| O mesmo                         | Ninguém acordou o coordenador para encerrar, e o teste parou no limite dele | 40 min | Certos                                |
+| O mesmo, com todos os consertos | `swarm_finish` aceito                                                       | 19 min | Certos                                |
 
-- **Assinaturas:** os 322 posts das duas rodadas conferem com a chave de quem os escreveu.
+- **Assinaturas:** os 360 posts das duas rodadas conferem com a chave de quem os escreveu.
 - **Quem precisa do trabalho de outro pede uma cópia.** Aconteceu em todas as execuções, menos numa em que tudo passou pela branch da equipe: para revisar o programa do outro, para usar um arquivo dele e para dar a você uma opinião sobre o que ele escrevia.
 - **As recusas ensinam o caminho.** Um agente deu parecer sobre um programa que só tinha visto na branch da equipe. O parecer foi recusado, ele pediu a cópia, recebeu e postou de novo. Outro esqueceu de anexar a cópia e a mandou na tentativa seguinte.
 - **Ninguém viu trabalho fechado,** em nenhuma das chamadas de ferramentas.
 - **Dois agentes combinaram um espaço por conta própria,** na segunda rodada: um ofereceu a pasta depois que o Pi recusou a escrita fora da dele, o outro concordou, e os dois puseram ali as suas linhas do arquivo comum. O verificador não entrou no espaço dos dois: foi recusado e pediu a cópia.
+- **O espaço comum também funcionou como planejado,** já com todos os consertos: o plano dizia o nome dele e quem o oferecia. Os dois workers puseram ali as suas linhas sem esperar um pelo outro, e um deles levou o arquivo pronto para a branch da equipe.
 - **Sem git, o aval só saiu com as cópias na mão.** O `swarm_finish` foi recusado enquanto o verificador não tinha recebido o trabalho de todos.
 
 Defeitos que apareceram, já consertados:
@@ -457,6 +460,12 @@ Defeitos que apareceram, já consertados:
   - juntar a branch de um worker à sua `main`;
   - encerrar por um "bloqueio" com agentes no meio do trabalho (recusado só na primeira vez);
   - refazer o trabalho depois do fim e começar um segundo enxame igual.
+- Agentes usavam um pedido de trabalho (`brief`) para avisar que tinham terminado ou para pedir uma cópia. Se o pedido ia para quem tinha dado o trabalho, a recusa falava em passar o trabalho adiante, o que ninguém queria. Agora ela começa por como perguntar ou avisar, e a ferramenta diz que uma pergunta ou o pedido de uma cópia é uma mensagem comum.
+- O programa não imprimia nada quando rodado como o objetivo pedia. O verificador viu isso, chamou as funções dele por conta própria e deu o aval, dizendo que o comando tinha imprimido o resultado certo.
+  - Dizer no papel dele que um comando calado é uma falha não bastou: numa comparação à parte, o modelo ainda deu um aval assim em uma de quatro tentativas. Com o texto antigo, foram três de quatro.
+  - Agora um resultado que cita um comando que não imprimiu nada para quem o escreve é recusado, uma vez por comando. Repassada em 84 sessões gravadas, com 323 posts, a regra recusa só aquele aval.
+- Na mesma comparação, o verificador consertou o programa no checkout dele, viu que funcionava e deu o aval para o commit, que não tinha o conserto. Um aval assim não conta mais. A resposta diz o que fazer: relatar a falha a quem fez o arquivo, ou voltar à versão da equipe e conferir de novo.
+- O verificador deu o aval só a você, o que não acorda o coordenador, e a execução ficou parada até o limite com o trabalho pronto. Agora, quando todos param, o coordenador é acordado uma vez, com o que os agentes postaram. Se um agente espera uma resposta sua, a execução espera por ela.
 - Um agente procurou a pasta de um colega que não existe, e a recusa dizia para pedir a ele. Agora ela diz quais agentes estão na execução.
 - Uma worktree que só tinha arquivos gerados, como `__pycache__`, ficava para trás no fim.
 - Sem git, o fim da execução falava de branches. Agora diz onde estão os arquivos, e em qual pasta está tudo junto.
