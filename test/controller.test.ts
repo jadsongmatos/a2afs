@@ -51,6 +51,7 @@ import { Client } from "../src/ninep/client.ts";
 import { DMDIR, OREAD } from "../src/ninep/fcall.ts";
 import { dir, type Node, textFile } from "../src/ninep/tree.ts";
 import { copyPath } from "../src/ns.ts";
+import { withoutCoordinator } from "../src/plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { Registry } from "../src/registry.ts";
@@ -2786,6 +2787,51 @@ describe("SwarmController with real Pi children", () => {
 			await c.stop();
 		}
 	}, 60_000);
+
+	it("a brief that the coordinator sends again as the run starts is a message, and members read the user's own words", async () => {
+		// Nobody else takes a turn while the coordinator is in its own.
+		const c = controller(repo(), { maxActiveTurns: 1 }, [], undefined, undefined, {
+			plan: { ...withWorker2(), request: "Print each row as `name = value`." },
+		});
+		const from = stub.requests.length;
+		const again = (...to: string[]) => ({ to, kind: "brief" as const, text: "Build reader.py" });
+		c.setSessionBusy(true);
+		try {
+			await c.start();
+			expect(c.post(again("worker-1"))).toMatchObject({ kind: "message", to: ["worker-1"] });
+			expect(c.post(again("worker-1", "worker-2", "verifier")).kind).toBe("message");
+			expect(c.board.entries.filter((e) => e.kind === "brief" && e.to.includes("worker-1"))).toHaveLength(1);
+			// What only a task can have is no repetition, and nor is a new brief for a member that has answered.
+			expect(c.post({ ...again("worker-1"), due: Date.now() + 600_000 }).kind).toBe("brief");
+			memberPost(c, "worker-2", { kind: "result", text: "@coordinator done" });
+			expect(c.post(again("worker-2")).kind).toBe("brief");
+			expect(c.post(again("worker-1", "worker-2")).kind).toBe("brief");
+			// Later, a brief is for more work.
+			c.setSessionBusy(false);
+			c.setSessionBusy(true);
+			expect(c.post(again("verifier")).kind).toBe("brief");
+			c.setSessionBusy(false);
+			const first = () => stub.requests.slice(from).find((r) => r.member === "worker-1");
+			await until(() => first() !== undefined, 30_000, "worker-1's first turn");
+			expect(first()!.system).toContain("<user_request>\nPrint each row as `name = value`.\n</user_request>");
+		} finally {
+			await c.stop();
+		}
+		expect(JSON.parse(readFileSync(join(c.runDir, "plan.json"), "utf8")).request).toBe(
+			"Print each row as `name = value`.",
+		);
+		// Without a coordinator, what this session asks of a member is what its user wants of it now.
+		const alone = controller(repo(), { coordinator: false }, [], undefined, undefined, {
+			plan: withoutCoordinator(plan()),
+		});
+		alone.setSessionBusy(true);
+		try {
+			await alone.start();
+			expect(alone.post(again("worker-1")).kind).toBe("brief");
+		} finally {
+			await alone.stop();
+		}
+	}, 90_000);
 
 	it("coordinator wakes wait for a free turn and respect the budget", async () => {
 		// Budget: a mention of the coordinator is held like any other wake.

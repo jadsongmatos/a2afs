@@ -235,6 +235,8 @@ export interface SwarmPlan {
 	noCoordinator?: boolean;
 	/** Whose session the run is started from, when Pi was opened as another agent than DEFAULT_AGENT. */
 	session?: MemberId;
+	/** What the user asked for, in their own words (request.ts), which the goal and the briefs only sum up. */
+	request?: string;
 }
 
 export interface SwarmSnapshot {

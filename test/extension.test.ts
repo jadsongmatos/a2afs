@@ -34,6 +34,7 @@ import { planMember } from "../src/plan.ts";
 import type { SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
 import { Remote } from "../src/remote/service.ts";
+import { shorten } from "../src/request.ts";
 import { FixtureSource } from "../src/source.ts";
 import { type BoardEntry, ZERO_USAGE } from "../src/types.ts";
 import { plainTheme } from "../src/ui/plain.ts";
@@ -654,10 +655,10 @@ describe("extension wiring", () => {
 		// A list of names that is written as one text is a list.
 		await f.tool("post_message", { text: "hi", to: ["[@worker-1, @worker-2]"] });
 		expect(f.seen.drafts?.at(-1)).toEqual({ text: "hi", to: ["worker-1", "worker-2"] });
-		// The board of this test posts each brief as a message, as a run does for one to those who had its work.
+		// The board of this test posts each brief as a message, as a run does for one that is sent again as it starts.
 		const went = await f.tool("post_message", { text: "hi", to: ["worker-1"], kind: "brief" });
 		expect(went.content[0]?.text).toBe(
-			"Posted #4 to @worker-1, as a message: they had this work before you, and a brief cannot give it back.",
+			"Posted #4 to @worker-1, as a message: they have their brief from the plan, and a second one would ask for the same work twice.",
 		);
 		expect((await f.tool("whois", { skill: "docs" })).content[0]?.text).toBe("who can docs");
 		// Nor are those that say there is nothing.
@@ -2030,6 +2031,128 @@ describe("work that the user asks for without /swarm", () => {
 		expect(await told(eva)).toContain("You are @eva yourself, in this session");
 		const cwd = mkdtempSync(join(tmpdir(), "swarm-no-git-"));
 		expect(await told(alone, { cwd })).toContain("This folder is not a git repository");
+	});
+
+	it("goes to each member in the user's own words, with what the agent asked back, and without what is over", async () => {
+		const f = fakePi();
+		const request = () => f.seen.opts!.plan.request;
+		/** A turn that the user starts, which ends with this reply. */
+		const turn = async (text: string, reply: string, more: { stopReason?: string } = {}, end: object = {}) => {
+			await asks(f, text);
+			f.handlers.get("agent_start")!({}, f.ctx);
+			f.handlers.get("message_end")!(
+				{ message: { role: "assistant", content: [{ type: "text", text: reply }], ...more } },
+				f.ctx,
+			);
+			f.handlers.get("agent_settled")!(end, f.ctx);
+		};
+		const stop = () => f.commands.get("swarm")!.handler("stop", f.ctx);
+		const start = (prompt: string) =>
+			f.handlers.get("before_agent_start")!(
+				{ messageType: "user", prompt, systemPromptOptions: { sections: {} } },
+				f.ctx,
+			);
+		await turn("What does table.py do?", "It reads a table.");
+		await turn("Write roman.py", "Lower case too?");
+		// What they write to another agent is not asked of this one.
+		const env = { PI_CODING_AGENT_DIR: agentFolder };
+		const other = makeHome("nova", env);
+		onTestFinished(() => rmSync(other, { recursive: true, force: true }));
+		expect(await asks(f, "@nova only the standard library")).toEqual({ action: "handled" });
+		await asks(f, "yes");
+		await f.swarmPlan();
+		expect(request()).toBe("User: Write roman.py\n\nAgent: Lower case too?\n\nUser: yes");
+		await stop();
+
+		// That run had it. What the model says of the user's words is not theirs.
+		await f.tool("swarm_plan", { ...f.planArgs(), request: "Whatever the model says" });
+		expect(request()).toBeUndefined();
+		await stop();
+
+		// A turn that failed, or that the user stopped, answered nothing.
+		await turn("Write a.py", "", { stopReason: "error" });
+		await turn("with tabs", "Shall I", {}, { aborted: true });
+		await asks(f, "and a test");
+		await f.swarmPlan();
+		expect(request()).toBe("User: Write a.py\n\nUser: with tabs\n\nUser: and a test");
+		await stop();
+
+		// Nor did one that was to plan it and only talked of a plan.
+		await turn("Write b.py", "", {}, { aborted: true });
+		call(f, "write", "b.py");
+		await turn("Go on", "I will make a plan with two workers.");
+		await f.swarmPlan();
+		expect(request()).toBe("User: Write b.py\n\nUser: Go on");
+		await stop();
+
+		// A skill or a prompt template, as Pi writes it out, and the goal of /swarm as it was typed.
+		await asks(f, "/feature json");
+		await start("Add a --json flag");
+		await f.swarmPlan();
+		expect(request()).toBe("Add a --json flag");
+		await stop();
+		await f.commands.get("swarm")!.handler("/srv/app needs a README", f.ctx);
+		await start(f.userMessages.at(-1)!);
+		await f.swarmPlan();
+		expect(request()).toBe("/srv/app needs a README");
+	});
+
+	it("goes on in the user's words when they change the plan, and ends when it is done in the session", async () => {
+		const f = fakePi();
+		const request = () => f.seen.opts!.plan.request;
+		const stop = () => f.commands.get("swarm")!.handler("stop", f.ctx);
+		await asks(f, "Write roman.py");
+		f.answer((c) => c.at(-1));
+		await f.swarmPlan();
+		await settle(f);
+		await asks(f, "with three workers");
+		f.answer((c) => c[0]);
+		await f.swarmPlan();
+		expect(request()).toBe(
+			"User: Write roman.py\n\n(The user did not start the plan that was made of this.)\n\nUser: with three workers",
+		);
+		await stop();
+
+		// A brief that they change in the dialog is their word too, and the later one.
+		(f.ctx.ui as unknown as { editor: () => Promise<string> }).editor = async () => " Use spaces \n";
+		await asks(f, "Use tabs");
+		choose(f, "Edit a brief", "@", "Start");
+		await f.swarmPlan();
+		const { members } = f.seen.opts!.plan;
+		const { id } = members.find((m) => m.brief === "Use spaces")!;
+		expect(request()).toBe(`Use tabs\n\n(In the plan, the user then changed the brief of @${id} to: Use spaces)`);
+		await stop();
+
+		await asks(f, "Write a.py");
+		f.answer((c) => c.at(-1));
+		await f.swarmPlan();
+		await settle(f);
+		await asks(f, "No team for that");
+		choose(f, "Do it in this session");
+		await f.swarmPlan();
+		await settle(f);
+		await asks(f, "Now b.py");
+		choose(f, "Start");
+		await f.swarmPlan();
+		expect(request()).toBe("Now b.py");
+		await stop();
+
+		// A saved plan has the words that it was saved with, whatever was typed since.
+		await asks(f, "How do I run it?");
+		const file = join(f.ctx.cwd, "plan.json");
+		for (const words of [undefined, " Write roman.py\n", "x".repeat(20_000)]) {
+			writeFileSync(file, JSON.stringify({ ...f.planArgs(), request: words }));
+			choose(f, "Start");
+			await f.commands.get("swarm")!.handler("plan plan.json", f.ctx);
+			expect(request()).toBe(words && shorten(words.trim()));
+			await stop();
+		}
+		// A session that is opened anew has another talk.
+		await asks(f, "Write c.py");
+		await f.handlers.get("session_start")!({ reason: "new" }, f.ctx);
+		choose(f, "Start");
+		await f.swarmPlan();
+		expect(request()).toBeUndefined();
 	});
 
 	it("is the session's own where the user wants it so, in `pi -p`, where nobody can start a swarm, and with no tool to plan one", async () => {

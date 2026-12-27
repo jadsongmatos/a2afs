@@ -98,6 +98,29 @@ describe("SWARM.md", () => {
 			}
 	});
 
+	it("gives a worker and a verifier the user's own words before their brief, and leaves no gap without them", () => {
+		const p = loadPrompts(dir(), {});
+		const asked = { ...plan, request: "Rebuild wc.\n\nIt prints `3 a.txt`." };
+		const prompt = (of: typeof plan, id: string, noGit: boolean) =>
+			memberPrompt(of, of.members.find((m) => m.id === id)!, "/tmp/wt", p, "b", noGit);
+		for (const noGit of [false, true]) {
+			expect(prompt(asked, "worker-1", noGit)).toMatch(
+				/word for word:\n\n<user_request>\nRebuild wc\.\n\nIt prints `3 a\.txt`\.\n<\/user_request>\n\nThe goal and the briefs only sum it up\. .* leaves something out\.\n\nYour brief: Own wc\n/,
+			);
+			expect(prompt(asked, "verifier", noGit)).toMatch(
+				/check the work against the user's own words\.\n\nYour brief: Check both\n/,
+			);
+			expect(prompt(asked, "coordinator", noGit)).not.toContain("user_request");
+			const without = prompt(plan, "worker-1", noGit);
+			expect(without).not.toContain("user_request");
+			expect(without).toMatch(/\S\n\nYour brief: Own wc\n/);
+			expect(without).not.toContain("\n\n\n");
+		}
+		// Only an empty value, and only of a placeholder that is a paragraph, takes the paragraph with it.
+		expect(render("a\n\n{{request}}\n\nb {{brief}}\n\nc", { request: "", brief: "" })).toBe("a\n\nb \n\nc");
+		expect(render("{{request}}\n\nb", { request: "x" })).toBe("x\n\nb");
+	});
+
 	it("gives each role a default soul: its duty, the same in any run", () => {
 		const v = defaultSoul("verifier");
 		expect(v).toContain("you never change the program");
@@ -107,12 +130,14 @@ describe("SWARM.md", () => {
 		// A verifier ran `cd test && python3 -m unittest …` while the goal's command, run from the top,
 		// found no tests: the goal's own check command is run as written, from the top.
 		expect(v).toContain(
-			"If the goal or your brief gives a command to check the work, run that command exactly as written, from the top of your workspace, never from a subfolder",
+			"If the user, the goal or your brief gives a command to check the work, run that command exactly as written, from the top of your workspace, never from a subfolder",
 		);
 		expect(v).toMatch(/Never rewrite them, or the code they test, in a script of your own/);
 		// A coordinator's guess at the output in its brief made a verifier call a right program faulty.
-		expect(v).toContain("Work out yourself, from the goal, what the output has to be.");
-		expect(v).toMatch(/Check each requirement in the goal on the real program.*run the tool on it/);
+		expect(v).toContain("Work out yourself, from what was asked, what the output has to be.");
+		expect(v).toMatch(/Check each requirement on the real program.*run the tool on it/);
+		// The goal and the briefs left out the format of a file, and the verifier signed off on another one.
+		expect(v).toContain("those in the user's own words, when you have them, and those in the goal");
 		// A verifier saw the goal's command print nothing, called the functions in the file itself, and
 		// signed off that the command prints the right answer.
 		expect(v).toContain(
@@ -299,6 +324,12 @@ describe("repo-relative paths", () => {
 		);
 		const same = buildPlan(input("Edit src/app.py"), model);
 		expect(relativeBriefs(same, "/work/app")).toEqual({ plan: same, changed: [] });
+		// The user's own words go to each member too. They are no brief, so none of those has changed.
+		const asked = buildPlan(input("Edit src/app.py"), model, { request: "Fix /work/app/src/app.py, please" });
+		expect(relativeBriefs(asked, "/work/app")).toEqual({
+			plan: { ...same, request: "Fix src/app.py, please" },
+			changed: [],
+		});
 	});
 
 	it("tells the planner and the coordinator to name files repo-relative", () => {

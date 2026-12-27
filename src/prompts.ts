@@ -42,6 +42,7 @@ export const PLACEHOLDERS = [
 	"n",
 	"others",
 	"goal",
+	"request",
 	"brief",
 	"workspace",
 	"branch",
@@ -164,8 +165,10 @@ export function loadPrompts(cwd: string, env: NodeJS.ProcessEnv = process.env): 
 	return out;
 }
 
+/** A template with its values. A placeholder that is a paragraph by itself leaves none when its value is empty. */
 export function render(template: string, vars: Vars): string {
-	return template.replace(/\{\{\s*([\w-]+)\s*\}\}/g, (_, k: keyof Vars) => {
+	const said = template.replace(/^\{\{\s*([\w-]+)\s*\}\}\n\n/gm, (all, k: keyof Vars) => (vars[k] === "" ? "" : all));
+	return said.replace(/\{\{\s*([\w-]+)\s*\}\}/g, (_, k: keyof Vars) => {
 		const v = vars[k];
 		if (v === undefined) throw new Error(`SWARM.md: no value for {{${k}}} here`);
 		return String(v);

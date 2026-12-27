@@ -74,6 +74,7 @@ import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { otherComputers } from "./remote/session.ts";
+import { shorten, UserRequest, withBrief } from "./request.ts";
 import { allRuns } from "./runs/session.ts";
 import { sessionAgent } from "./session-agent.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
@@ -478,6 +479,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// Whether this session's turn is for something the user asked its agent since the run started: only then
 		// does it change the project beside the run, or in the turn that the run ends in (notNow).
 		let userAsked = false;
+		// What the user typed for the work that is planned next, which each member of its run gets too.
+		const request = new UserRequest();
 		// The model API error this session's last reply ended with, if any. A reply that ends well
 		// after it (Pi's own retry got through) clears it; once the turn settles, the swarm is told.
 		let replyError: string | undefined;
@@ -726,6 +729,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			uiCtx = ctx;
 			planning = undefined;
 			here = false;
+			request.clear();
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
 			void computers.start(ctx);
 			mail.start(ctx);
@@ -779,7 +783,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		pi.on("input", async (event, ctx) => {
 			if (event.source === "extension") return;
 			const sent = await toAgents(event, ctx);
-			if (!sent) userAsked = true;
+			if (!sent) {
+				userAsked = true;
+				request.typed(event.text);
+			}
 			return sent;
 		});
 		// When Pi closes, nothing else keeps running: neither the swarm, nor what this session's own agent
@@ -845,6 +852,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			userAsked = false;
 			turnEnd = undefined;
 			repliesSinceTurnEnd = 0;
+			// What the user asked for is still to be answered after a turn that failed or was stopped, and after one
+			// that was to plan it and neither did nor asked them anything.
+			const unplanned = planning && !planning.called && !endsAsking(reply);
+			if (!(event as { aborted?: boolean }).aborted && !replyError && !unplanned) request.answered(reply);
 			if (planning) {
 				const p = planning;
 				const itsTurn = !p.only && !replyError && endsAsking(reply);
@@ -960,6 +971,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						plan = {
 							...plan,
 							members: plan.members.map((m) => (m.id === target.id ? { ...m, brief: brief.trim() } : m)),
+							...(plan.request ? { request: withBrief(plan.request, target.id, brief.trim()) } : {}),
 						};
 					}
 					continue;
@@ -1167,6 +1179,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			swarm.setSessionBusy(sessionActive);
 			swarm.recordSessionUsage(turnUsage);
 			await swarm.start();
+			request.clear();
 			coordinatorSelf = undefined;
 			try {
 				if (coordinated)
@@ -1259,6 +1272,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						...(await gitState(ctx.cwd)),
 						coordinator: policy.coordinator,
 						...self.forPlan(),
+						request: request.text,
 					}),
 					ctx,
 				);
@@ -1274,6 +1288,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					},
 					() => {
 						here = true;
+						request.clear();
 					},
 				);
 				if (!approved && here)
@@ -1284,6 +1299,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						details: shown && { ...shown, outcome: "here" },
 					};
 				if (!approved) {
+					request.declined();
 					return {
 						content: text("The user cancelled the swarm plan. Ask what to change."),
 						details: shown && { ...shown, outcome: "cancelled" },
@@ -1396,6 +1412,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 
 		pi.on("before_agent_start", async (event, ctx) => {
+			if (event.messageType === "user") request.prompt(event.prompt);
 			const options = event.systemPromptOptions;
 			options.sections = { ...options.sections, ...self.sections(running() ? coordinatorSelf : undefined) };
 			if (always(ctx)) {
@@ -1918,6 +1935,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const { git } = await gitState(ctx.cwd);
 			planTool();
 			here = false;
+			request.typed(goal, false);
 			planning = { again: `Run /swarm ${goal} again`, only: true, called: false, nudged: false };
 			pi.sendUserMessage(planningPrompt(goal, { git, coordinator: policy.coordinator, ...self.forPlan() }));
 		};
@@ -1938,9 +1956,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			}
 			let input: PlanInput;
 			let { coordinator } = policy;
+			let words: string | undefined;
 			try {
-				const raw = JSON.parse(readFileSync(resolve(ctx.cwd, file), "utf8")) as PlanInput & { noCoordinator?: unknown };
+				const raw = JSON.parse(readFileSync(resolve(ctx.cwd, file), "utf8")) as PlanInput & {
+					noCoordinator?: unknown;
+					request?: unknown;
+				};
 				if (raw.noCoordinator === true) coordinator = false;
+				if (typeof raw.request === "string") words = shorten(raw.request.trim());
 				input = {
 					id: raw.id,
 					goal: raw.goal,
@@ -1967,6 +1990,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						...(await gitState(ctx.cwd)),
 						coordinator,
 						...self.forPlan(),
+						request: words,
 					}),
 					ctx,
 				),

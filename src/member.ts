@@ -152,8 +152,10 @@ export const formatEntry = (e: BoardEntry, ns?: string): string => {
  */
 export const postedText = (e: BoardEntry, kind: string = e.kind): string => {
 	const { to, told } = readersOf(e);
-	const back = kind === "brief" && e.kind === "message";
-	const as = back ? ", as a message: they had this work before you, and a brief cannot give it back" : "";
+	const why = e.ref
+		? "they had this work before you, and a brief cannot give it back"
+		: "they have their brief from the plan, and a second one would ask for the same work twice";
+	const as = kind === "brief" && e.kind === "message" ? `, as a message: ${why}` : "";
 	const copy = e.copy ? `, with a copy of your ${e.copy.startsWith("files") ? "files" : shortWhat(e.copy)}` : "";
 	return `Posted #${e.seq}${to && ` to ${to}`}${told.length ? ` (${told[0]})` : ""}${copy}${as}.${nextText(e)}`;
 };

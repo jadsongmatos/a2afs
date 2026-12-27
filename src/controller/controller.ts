@@ -18,6 +18,7 @@ import {
 import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
 import type { Standing, TaskSource } from "../board/tasks.ts";
+import { agentsIn } from "../board/work.ts";
 import { cardText, memberCard, writesSpecs } from "../card.ts";
 import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
@@ -36,6 +37,7 @@ import { isSession, leadOf, planMember, relativeBrief, sessionOf } from "../plan
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
+import { requestText } from "../request.ts";
 import type { SwarmSource } from "../source.ts";
 import type { AgentAsk, Decision, Suggestion } from "../suggestion.ts";
 import {
@@ -387,6 +389,7 @@ export function promptVars(
 		n: team.length,
 		others: others.map((x) => `@${x.id} (${x.role})`).join(", "),
 		goal: plan.goal,
+		request: requestText(plan.request, m.role),
 		brief: m.brief,
 		workspace: workspaceText(m, cwd, noGit, root, branch),
 		branch,
@@ -1910,10 +1913,24 @@ export class SwarmController implements SwarmSource {
 	/** A post by the agent of the user's session, under the same board rules as members. */
 	post(draft: Parameters<LocalBoard["postSync"]>[1]): BoardEntry {
 		this.board.checkRules(this.self, draft.text ?? "");
-		const back = this.board.goesBack(this.self, draft);
-		const entry = this.board.postSync(this.self, back ? { ...draft, kind: "message" } : draft);
+		const told = this.board.goesBack(this.self, draft) || this.asksAgain(draft);
+		const entry = this.board.postSync(this.self, told ? { ...draft, kind: "message" } : draft);
 		this.sessionPosts++;
 		return entry;
+	}
+
+	/**
+	 * Whether a brief of the coordinator's asks for what the plan has asked for already: in the turn that the run started
+	 * in, of members that have their brief and have answered nothing yet. Small models send each member its brief once
+	 * more there, or say in one that they wait. As a message, it leaves nobody with two tasks for the same work.
+	 */
+	private asksAgain(draft: BoardDraft): boolean {
+		if (this.lead !== this.self || !this.sessionBusy || this.sessionTurn > 1) return false;
+		if (draft.kind !== "brief" || draft.ref || draft.whole || draft.review || draft.due !== undefined) return false;
+		const asked = agentsIn(draft.to);
+		const answered = (id: MemberId) =>
+			this.board.entries.some((e) => e.from === id && (e.kind === "result" || e.kind === "reject"));
+		return asked.length > 0 && asked.every((id) => this.members.has(id) && !answered(id));
 	}
 
 	/**

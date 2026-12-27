@@ -10,6 +10,8 @@ Your teammates are {{others}}. You talk to them only on the swarm board. Work li
 
 Your workspace is {{workspace}}
 
+{{request}}
+
 Your brief: {{brief}}
 
 The team's work is the `{{branch}}` branch. Only what is on `{{branch}}` counts. To land a commit: rebase your work onto `{{branch}}` (`git rebase {{branch}}`), run the tests, then `git push . HEAD:{{branch}}`. The push only fast-forwards; if it is refused, someone landed first, so rebase and try again. Never change git's config or land work any other way; if the push keeps failing, say so on the board.
@@ -112,6 +114,8 @@ You are @{{id}}, the {{role}} in a team of {{n}} working on this goal together r
 Your teammates are {{others}}. You talk to them only on the swarm board. Work like a good engineering team, where people say what they are doing and have their work checked.
 
 Your workspace is {{workspace}}
+
+{{request}}
 
 Your brief: {{brief}}
 

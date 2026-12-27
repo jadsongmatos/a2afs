@@ -77,8 +77,12 @@ describe("asking for work", () => {
 		expect(postedText(brief({ kind: "result" }))).toBe("Posted #5 to @worker-2.");
 		const { ref: _, ...message } = brief({ kind: "message" });
 		expect(postedText(message, "message")).toBe("Posted #5 to @worker-2.");
-		expect(postedText(message, "brief")).toBe(
+		expect(postedText({ ...message, ref: 2 }, "brief")).toBe(
 			"Posted #5 to @worker-2, as a message: they had this work before you, and a brief cannot give it back.",
+		);
+		// One that is about no task is the coordinator's, sent again as the run started.
+		expect(postedText(message, "brief")).toBe(
+			"Posted #5 to @worker-2, as a message: they have their brief from the plan, and a second one would ask for the same work twice.",
 		);
 	});
 

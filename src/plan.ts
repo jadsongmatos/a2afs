@@ -142,12 +142,13 @@ export const sessionOf = (plan: Pick<SwarmPlan, "noCoordinator" | "session">): M
 /**
  * Bind a swarm_plan call to the session's model (see planMember for where each member works). With
  * `coordinator` false, no agent coordinates the run (withoutCoordinator). `session` is the agent that Pi
- * was opened as, if not the folder's own.
+ * was opened as, if not the folder's own. `request` is what the user asked for, in their own words: never
+ * the call's to say.
  */
 export function buildPlan(
 	input: PlanInput,
 	model: HostedModel,
-	opts: GitState & { coordinator?: boolean; session?: MemberId } = {},
+	opts: GitState & { coordinator?: boolean; session?: MemberId; request?: string | undefined } = {},
 ): SwarmPlan {
 	const git = opts.git ?? true;
 	const id = slug(input.id || input.goal);
@@ -171,6 +172,7 @@ export function buildPlan(
 		...(git && opts.snapshot ? { snapshot: true } : {}),
 		...(git && opts.uncommitted ? { uncommitted: opts.uncommitted } : {}),
 		...(opts.session && opts.session !== DEFAULT_AGENT ? { session: opts.session } : {}),
+		...(opts.request ? { request: opts.request } : {}),
 	};
 	return opts.coordinator === false ? withoutCoordinator(plan) : plan;
 }
@@ -215,7 +217,8 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**
  * Rewrite absolute paths into the repository (root) in the briefs as repo-relative ones: each
  * member works in its own worktree, and an absolute path would send its writes into the user's
- * checkout instead. Returns the plan and the ids of the members whose briefs changed.
+ * checkout instead. Those in the user's own words are rewritten too, for the same reason. Returns the plan
+ * and the ids of the members whose briefs changed.
  */
 export function relativeBriefs(plan: SwarmPlan, root: string): { plan: SwarmPlan; changed: string[] } {
 	const changed: string[] = [];
@@ -225,7 +228,9 @@ export function relativeBriefs(plan: SwarmPlan, root: string): { plan: SwarmPlan
 		changed.push(m.id);
 		return { ...m, brief };
 	});
-	return { plan: changed.length ? { ...plan, members } : plan, changed };
+	const request = plan.request && relativeBrief(plan.request, root);
+	if (!changed.length && request === plan.request) return { plan, changed };
+	return { plan: { ...plan, members, ...(request ? { request } : {}) }, changed };
 }
 
 /** One brief, with its paths under `root` relative, as relativeBriefs makes them. */

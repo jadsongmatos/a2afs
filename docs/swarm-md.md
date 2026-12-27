@@ -38,19 +38,20 @@ A member's prompt is `team` and `board`, in that order, with `no coordinator` be
 
 Placeholders, written `{{name}}`:
 
-| Placeholder                          | Value                                                                                                                         |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `id`, `role`, `brief`                | The member, its role and its brief                                                                                            |
-| `n`, `others`, `example`             | Team size (coordinator included), the other members as `@id (role)`, and one other member's id                                |
-| `goal`                               | The swarm's goal                                                                                                              |
-| `workspace`                          | Where the member works, generated from its workspace kind                                                                     |
-| `branch`, `own_branch`               | The run's shared branch, and the member's own worktree branch                                                                 |
-| `coordinator`, `verifier`, `workers` | Those members' ids (`workers` as `@a, @b`). In a run without a coordinator, `coordinator` is `user`                           |
-| `session`                            | Your session's agent, in a run without a coordinator                                                                          |
-| `minutes`                            | Minutes left, in `time-warning`                                                                                               |
-| `finish`                             | The coordinator's rule for `swarm_finish` (see below)                                                                         |
-| `finish_now`                         | What the coordinator does on a sign-off: finish now, or in a timed run not yet (see below)                                    |
-| `specs`                              | Who adjusts a refused request: the members whose card lists the skill `spec` (by default the coordinator), else whoever asked |
+| Placeholder                          | Value                                                                                                                                                                         |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`, `role`, `brief`                | The member, its role and its brief                                                                                                                                            |
+| `n`, `others`, `example`             | Team size (coordinator included), the other members as `@id (role)`, and one other member's id                                                                                |
+| `goal`                               | The swarm's goal                                                                                                                                                              |
+| `request`                            | What you asked for, [word for word](#what-you-asked-for-word-for-word), and what the member does with it. Empty for your session's own agent, and when there is nothing of it |
+| `workspace`                          | Where the member works, generated from its workspace kind                                                                                                                     |
+| `branch`, `own_branch`               | The run's shared branch, and the member's own worktree branch                                                                                                                 |
+| `coordinator`, `verifier`, `workers` | Those members' ids (`workers` as `@a, @b`). In a run without a coordinator, `coordinator` is `user`                                                                           |
+| `session`                            | Your session's agent, in a run without a coordinator                                                                                                                          |
+| `minutes`                            | Minutes left, in `time-warning`                                                                                                                                               |
+| `finish`                             | The coordinator's rule for `swarm_finish` (see below)                                                                                                                         |
+| `finish_now`                         | What the coordinator does on a sign-off: finish now, or in a timed run not yet (see below)                                                                                    |
+| `specs`                              | Who adjusts a refused request: the members whose card lists the skill `spec` (by default the coordinator), else whoever asked                                                 |
 
 ## Agents: SOUL.md and memory.md
 
@@ -158,6 +159,18 @@ While swarmfs is on, you ask for work as in any Pi session, and your session's a
 While a run goes, the project's files are its members' to write, and your checkout is yours. In a turn in which you asked it for nothing, your session's agent does not get to `write` or `edit` such a file, nor to run a command that by its own words writes one (`echo 5 > answer.txt`, `sed -i`, `rm`) or changes your checkout (`git merge`, `git checkout`, `git commit`). What it wrote on its own would lie in the project's folder, where the members take it for the project's and not for work to ask a copy of, and what it merged would be on your branch before you have seen it. Its third such try in one turn ends that turn, since what the members post reaches it only then. What a script or program does that it runs is not checked. The same holds for the rest of the turn in which the run ends: the agent tells you where the work is, and it neither writes that work once more nor plans a swarm for it. You take it from there, or ask for what comes next.
 
 While a run goes, your session's agent plans no other: it gives that run what more you ask for. `pi -p` plans none at all, since nobody can start one there, and neither does a Pi whose `--tools` leaves out `swarm_plan`.
+
+### What you asked for, word for word
+
+The goal and the briefs are what your session's model made of your request, and a small model leaves out what counts, such as the format of a line or a command that has to work. So each worker and verifier also gets your own words, in the placeholder `request` of the section `team`: a worker does its part the way you asked, and a verifier checks the work against them.
+
+They are what you typed to your session's agent for the plan, or the goal of `/swarm <goal>`:
+
+- When the agent asked you something first, its question and your answer are there too. What it answered without a plan, before that, is not.
+- When you do not start a plan, your request goes on with what you type next. A brief that you edit in the plan's menu is added to it.
+- A skill or a prompt template is there as Pi writes it out. Of more than 12,000 characters, the beginning and the end are there, and a note of how much is left out.
+
+A run keeps them in its `plan.json` as `request`, so `/swarm plan <file>` gives them to the members again. In a plan file of your own you can leave it out.
 
 ### When a run may end
 
