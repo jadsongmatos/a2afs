@@ -483,7 +483,17 @@ agent=worker-2
 
 A line `gone=<id>` names a member whose work is open because it is gone.
 
-A tool call that names what is closed is refused, and the refusal says whom to ask: a teammate's worktree, folder or branch, or a commit that is on that branch alone. A folder with a teammate's name right in the run's folder is refused too: nobody works there, so a file in it only looks like that teammate's work. For a name that no agent of the run has, the refusal says which agents there are. Your session's agent has the same rule while the run goes. This is a [guardrail, not a sandbox](swarm-md.md#format): it goes by the words of a command, so it does not see what a script opens, or that a search of the whole project goes through the run's folder too.
+A tool call that names what is closed is refused, and the refusal says whom to ask: a teammate's worktree, folder or branch, or a commit that is on that branch alone. A folder with a teammate's name right in the run's folder is refused too: nobody works there, so a file in it only looks like that teammate's work. For a name that no agent of the run has, the refusal says which agents there are. Your session's agent has the same rule while the run goes.
+
+In a bash command, these count as naming a path:
+
+- a word, or the file of a redirection (`cat < ../worker-1/a.py`);
+- the value of a variable or an option (`PYTHONPATH=../worker-1`, `--rootdir=../worker-1`, `-I../worker-1`), and each part of a list with colons;
+- a path in quotes in a script that the command gives to an interpreter, as in `python3 -c "…"` or a here-document.
+
+When a path goes on with a variable or a wildcard, the folder before that counts: `cat ../$w/a.py` could be any teammate's file, so it is refused.
+
+This is a [guardrail, not a sandbox](swarm-md.md#format). It does not see what a program or a script in a file opens, that a search of the whole project goes through the run's folder too, or that `$P/.pi` leads there when the same command set `P` to the project's folder.
 
 Copies and spaces stay in their run. An agent of another run or computer gets neither, and the author of the post is told so. In the event, these are the tags `["copy","commit","<sha>"]`, or `["copy","files","<hash>"]`, and `["share","<name>"]`, so the signature covers them.
 

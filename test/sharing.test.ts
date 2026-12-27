@@ -297,6 +297,11 @@ describe("the commits that are closed to an agent", { timeout: 60_000 }, () => {
 			"git show",
 		])
 			expect(why(command), command).toBeUndefined();
+		// The guard ends a name in * when only bash can tell the rest of it: any branch that begins so may be meant.
+		for (const command of ["git show swarm/run/*", "git show swarm/run/worker-*", `git log -p ${branch}..swarm/run/w*`])
+			expect(why(command), command).toMatch(/^swarm\/run\/worker-2 has commits that are @worker-2's work alone/);
+		for (const command of ["git show swarm/run/worker-1*", "git show swarm/*", "git show topic*", "git log -- src/*"])
+			expect(why(command), command).toBeUndefined();
 	});
 
 	it("open with a copy, which has all that is below it and nothing that comes after", async () => {

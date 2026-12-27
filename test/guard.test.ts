@@ -1,10 +1,11 @@
 // The bash guardrail, on commands Qwen3.5-9B members ran in two real runs of the README's
 // word-count example (paths adapted), and on what each rule must still allow.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { bashRefusal, changesRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
 import { othersFiles, usersFiles } from "../src/home.ts";
 import { closedWork, copyPath, emptyNs, nsFile, nsText } from "../src/ns.ts";
@@ -50,6 +51,33 @@ describe("parseBash", () => {
 		const cmds = parseBash('echo "$(cd /x && pwd)" > "$TMPDIR/a"', { TMPDIR: "/s" });
 		expect(cmds.map((c) => c.words[0]?.text)).toEqual(["cd", "pwd", "echo"]);
 		expect(cmds.at(-1)!.writes[0]).toEqual({ text: "/s/a", dynamic: false });
+	});
+
+	it("finds what redirections read, and keeps the text of here-documents", () => {
+		const cmds = parseBash(
+			"python3 - a <<'EOF' > out\nopen('b')\nEOF\nwhile read -r l; do :; done < in; n=$(<count); f <<-X <<Y\n\tone\n\tX\ntwo\nY\nend <<< here 2>&1",
+		);
+		expect(cmds.map((c) => c.reads.map((w) => w.text)).filter((r) => r.length)).toEqual([["in"], ["count"]]);
+		expect(cmds.map((c) => [c.words[0]?.text, c.texts]).filter(([, texts]) => texts!.length)).toEqual([
+			["python3", ["open('b')\nEOF\n"]],
+			["f", ["\tone\n\tX\n", "two\nY\n"]],
+		]);
+		expect(cmds.at(-1)!.words.map((w) => w.text)).toEqual(["end"]);
+		// What runs in <( ) is a command, not a file.
+		expect(
+			parseBash("diff <(sort a) <(sort b) c < d").map((c) => [c.words.map((w) => w.text), c.reads.map((w) => w.text)]),
+		).toEqual([
+			[["diff"], []],
+			[["sort", "a"], []],
+			[["sort", "b"], []],
+			[["c"], ["d"]],
+		]);
+	});
+
+	it("says what is known of a word before the first part that only bash can tell", () => {
+		const [cmd] = parseBash('cat ../w/$f "$D/x" a/`ls`/$f "b/$(ls)" $HOME/c $HOME/$f plain', { HOME: "/h" }).slice(-1);
+		expect(cmd!.words.map((w) => w.known)).toEqual([undefined, "../w/", "", "a/", "b/", undefined, "/h/", undefined]);
+		expect(cmd!.words.map((w) => w.dynamic)).toEqual([false, true, true, true, true, false, true, false]);
 	});
 });
 
@@ -393,6 +421,92 @@ describe("bashRefusal: a teammate's work that is not open to the agent", () => {
 			expect(refused(command, ctx), command).toBeUndefined();
 	});
 
+	it("is refused in every way that the words of a command can name it", () => {
+		for (const command of [
+			// What a small model ran in a real run, once a read of the file had been refused.
+			`PYTHONPATH=${theirs} python3 report.py`,
+			`PYTHONPATH="${theirs}:${ws}" python3 report.py`,
+			"PYTHONPATH=.:../worker-1 python3 report.py",
+			"PYTHONPATH=../worker-1:$PYTHONPATH python3 report.py",
+			"env PYTHONPATH=../worker-1 python3 report.py",
+			"export PYTHONPATH=../worker-1 && python3 report.py",
+			`W=${theirs}; cat "$W/wordcount.py"`,
+			"pytest --rootdir=../worker-1",
+			"gcc -I../worker-1/include a.c",
+			"cat < ../worker-1/wordcount.py",
+			"while read -r l; do echo $l; done < ../worker-1/a.txt",
+			`echo "$(<../worker-1/wordcount.py)"`,
+			"for f in *.py; do diff $f ../worker-1/$f; done",
+			"cat ../worker-1/*.py",
+			`python3 -c "import sys; sys.path.insert(0, '${theirs}'); import wordcount"`,
+			"node -e 'require(\"../worker-1/a.js\")'",
+			"PYTHONPATH=. python3 - <<'EOF'\nprint(open('../worker-1/wordcount.py').read())\nEOF",
+		]) {
+			expect(refused(command, ctx), command).toContain(closed);
+			expect(othersRefusal(command, ws, ctx.others!, worker.env), command).toContain(closed);
+		}
+		// Of a path that goes on with a variable or a wildcard, what is known is a folder with everyone's work in it.
+		for (const command of [
+			"for w in worker-1; do cat ../$w/wordcount.py; done",
+			"cat ../$(echo worker-1)/wordcount.py",
+			"cat ../`echo worker-1`/src/wordcount.py",
+			"cat ../wor$n/wordcount.py",
+			"cat ../wor*/wordcount.py",
+			"cat ../*/wordcount.py",
+			"cat ../{worker-1,verifier}/wordcount.py",
+			`cat ${runDir}/*/worker-1/wordcount.py`,
+			`cat ${dirname(runDir)}/*/worktrees/worker-1/wordcount.py`,
+			`python3 -c "print(open(f'${dirname(theirs)}/{w}/a.py').read())"`,
+		])
+			expect(refused(command, ctx), command).toContain("has the work of every agent of the run in it");
+	});
+
+	it("is found in a path with a colon in it, which is no list", () => {
+		const project = join(root, "a:b");
+		mkdirSync(project, { recursive: true });
+		writeFileSync(join(project, "x"), "");
+		const others = (abs: string) => (abs.startsWith(project) ? `${abs} is closed` : undefined);
+		expect(othersRefusal(`cat ${project}/x`, ws, others, worker.env)).toBe(`Refused: ${project}/x is closed`);
+		expect(othersRefusal(`X=${ws}:${root}/b python3 x.py`, ws, others, worker.env)).toBeUndefined();
+	});
+
+	it("is not looked for in a folder that it refuses, which this very process may serve", () => {
+		// The folder that a run is mounted on (mount.ts): to ask it anything, the session's process would wait for itself.
+		const served = join(root, "served");
+		const others = (abs: string) => (abs.startsWith(served) ? "served by this process" : undefined);
+		const read = vi.spyOn(fs, "readdirSync");
+		syncBuiltinESMExports();
+		try {
+			expect(othersRefusal("cat x:y/z", ws, others, worker.env)).toBeUndefined();
+			expect(read.mock.calls.map(([dir]) => dir)).toEqual(["."]);
+			for (const command of [`cat ${served}/a:b`, `PATH=${served}/bin:/usr/bin ls`, `cat < ${served}/a:b/c`])
+				expect(othersRefusal(command, ws, others, worker.env), command).toBe("Refused: served by this process");
+			expect(read.mock.calls.filter(([dir]) => String(dir).startsWith(served))).toEqual([]);
+		} finally {
+			read.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it("is not what a command names in those ways of its own, or what it only says", () => {
+		for (const command of [
+			`PYTHONPATH=${ws}:$PYTHONPATH python3 report.py`,
+			`PYTHONPATH=${ws}:/usr/lib/python3:../../../../../src python3 report.py`,
+			`docker run -v ${ws}:/work -v ${scratch}:/tmp python python3 report.py`,
+			"git show HEAD:src/a.py",
+			"OUT=$TMPDIR/x; echo a > $OUT; wc -l < $OUT",
+			"for f in *.py src/*; do wc -l $f ./src/$f; done",
+			`python3 -c "print('/'.join('ab'), '{}:{}'.format(1, 2), open('./a.py').read())"`,
+			`cat "$UNKNOWN/wordcount.py" $(git ls-files) \`ls\``,
+			// A file that it writes and a message are text, whatever they speak of.
+			"cat > notes.md <<'EOF'\nThe tests need '../worker-1/wordcount.py'.\nEOF",
+			`git commit -m "Test what '../worker-1/wordcount.py' had"`,
+		]) {
+			expect(refused(command, ctx), command).toBeUndefined();
+			expect(othersRefusal(command, ws, ctx.others!, worker.env), command).toBeUndefined();
+		}
+	});
+
 	it("is refused to the git commands that show it, wherever they stand in a command", () => {
 		for (const command of [
 			"git show closed",
@@ -401,6 +515,7 @@ describe("bashRefusal: a teammate's work that is not open to the agent", () => {
 			"cd src && git diff closed",
 			"git status && (git show closed | head)",
 			`echo "$(git show closed)"`,
+			"diff <(git show closed) wordcount.py",
 			`bash -c "git show closed"`,
 			"GIT_PAGER=cat git show closed",
 		]) {
@@ -414,6 +529,12 @@ describe("bashRefusal: a teammate's work that is not open to the agent", () => {
 		asked.length = 0;
 		expect(refused("git -c color.ui=never log --oneline -3", ctx)).toBeUndefined();
 		expect(asked).toContainEqual(["log", "--oneline", "-3"]);
+		// Of a word with a variable in it, what comes before that.
+		for (const check of [refused, (c: string) => othersRefusal(c, ws, () => undefined, worker.env, ctx.commits)]) {
+			asked.length = 0;
+			expect(check(`for w in worker-1; do git show swarm/${run}/$w:a.py $w; done`, ctx)).toBeUndefined();
+			expect(asked).toEqual([["show", `swarm/${run}/*`]]);
+		}
 		// Without a run there is nothing of a teammate's.
 		expect(othersRefusal("git show closed", ws, () => undefined, worker.env)).toBeUndefined();
 	});
@@ -677,6 +798,17 @@ describe("other agents' files", () => {
 		);
 		expect(othersRefusal(`cat ${join(agents, "coordinator", "memory.md")}`, root, others, env)).toBeUndefined();
 		expect(othersRefusal("git log --oneline && cat src/app.py", root, others, env)).toBeUndefined();
+		const memory = join(agents, "verifier", "memory.md");
+		for (const command of [
+			`cat < ${memory}`,
+			`M=${memory}; cat $M`,
+			`python3 -c "print(open('${memory}').read())"`,
+			`cat ${agents}/verifier/*.md`,
+		])
+			expect(othersRefusal(command, root, others, env), command).toContain("is @verifier's own");
+		expect(othersRefusal(`for a in verifier; do cat ${agents}/$a/SOUL.md; done`, root, others, env)).toContain(
+			"holds every agent's own folder",
+		);
 	});
 
 	it("take a script on the command line, too long for the name of a file", () => {

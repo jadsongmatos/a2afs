@@ -1,13 +1,13 @@
 // The bash guardrail for swarm members: a best-effort read of a bash command that refuses what
 // would leave the member's workspace or move the user's checkout. The session's agent has one too: what is
 // another agent's, and while a run goes what is the members' to do. It reads the command's words, not
-// what they do at run time, so a script, a variable it cannot expand or another program's own file
-// writes are not caught. The controller also pins git to the member's worktree (GIT_DIR and
+// what they do at run time, so a script in a file, a variable it cannot expand or another program's own
+// file writes are not caught. The controller also pins git to the member's worktree (GIT_DIR and
 // GIT_WORK_TREE), so a git command the guard misses still acts on the member's own checkout.
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { inside, landsAt, ownCopy } from "./paths.ts";
 
 export interface GuardContext {
@@ -45,27 +45,33 @@ export interface GuardContext {
 }
 
 /**
- * One simple command: its words (quotes removed), the files its redirections write, and the
- * subshells it runs in (outermost first; empty in the command's own shell). A `cd` changes the
- * folder only for later commands of the same subshell.
+ * One simple command: its words (quotes removed), the files its redirections write and read, what its
+ * here-documents say, and the subshells it runs in (outermost first; empty in the command's own
+ * shell). A `cd` changes the folder only for later commands of the same subshell.
  */
 interface Simple {
 	words: Word[];
 	writes: Word[];
+	reads: Word[];
+	texts: string[];
 	shell: number[];
 }
 
-/** A word after quote removal. `dynamic`: it has a command substitution or a variable not expanded. */
+/**
+ * A word after quote removal. `dynamic`: it has a command substitution or a variable not expanded, and
+ * `known` is its text before the first of them.
+ */
 interface Word {
 	text: string;
 	dynamic: boolean;
+	known?: string;
 }
 
 const SEPARATORS = new Set(["&&", "||", ";", "\n", ";;"]);
 
 /**
  * Split a bash command into simple commands, in the order bash runs them. Handles quotes, escapes,
- * comments, redirections, here-documents (skipped), and `$(...)` / backticks (their inner commands
+ * comments, redirections, here-documents (kept as text), and `$(...)` / backticks (their inner commands
  * come first, as they run first). `( ... )`, command substitutions and each side of a pipe or `&`
  * run in a subshell of their own, which each command's `shell` records. Variables are expanded
  * from `vars` when known; others leave the word dynamic.
@@ -78,10 +84,12 @@ export function parseBash(
 ): Simple[] {
 	const out: Simple[] = [];
 	const stack = [...outer];
-	let cur: Simple = { words: [], writes: [], shell: [] };
+	const simple = (): Simple => ({ words: [], writes: [], reads: [], texts: [], shell: [] });
+	let cur = simple();
 	let i = 0;
-	const heredocs: string[] = [];
+	const heredocs: { tag: string; of: Simple }[] = [];
 	let pendingWrite = false;
+	let pendingRead = false;
 	let pendingSkip = false;
 	let pendingHeredoc: "" | "<<" | "<<-" = "";
 	/** The command now ending is the right side of a pipe: it runs in a subshell. */
@@ -92,26 +100,30 @@ export function parseBash(
 	 * sides in subshells; `&` runs the command before it in one, and the next in this shell.
 	 */
 	const flush = (then?: "pipe" | "background"): boolean => {
-		const had = cur.words.length > 0 || cur.writes.length > 0;
+		const had = cur.words.length + cur.writes.length + cur.reads.length > 0;
 		if (had) {
 			cur.shell = piped || then ? sub() : [...stack];
 			out.push(cur);
 		}
-		cur = { words: [], writes: [], shell: [] };
+		cur = simple();
 		piped = then === "pipe";
 		// A redirection with no word before an operator: `<(cmd)` and `>(cmd)` are process substitutions.
 		pendingWrite = false;
+		pendingRead = false;
 		pendingSkip = false;
 		return had;
 	};
 	const nested = (inner: string) => out.push(...parseBash(inner, vars, ids, sub()));
 	const push = (w: Word) => {
 		if (pendingHeredoc) {
-			heredocs.push(`${pendingHeredoc === "<<-" ? "-" : ""}${w.text}`);
+			heredocs.push({ tag: `${pendingHeredoc === "<<-" ? "-" : ""}${w.text}`, of: cur });
 			pendingHeredoc = "";
 		} else if (pendingWrite) {
 			cur.writes.push(w);
 			pendingWrite = false;
+		} else if (pendingRead) {
+			cur.reads.push(w);
+			pendingRead = false;
 		} else if (pendingSkip) pendingSkip = false;
 		else cur.words.push(w);
 	};
@@ -140,17 +152,19 @@ export function parseBash(
 		if (c === "\n") {
 			flush();
 			i++;
-			// Skip the bodies of here-documents that started on the line just ended.
+			// The bodies of here-documents that started on the line just ended are text, not commands.
 			while (heredocs.length) {
-				const tag = heredocs.shift()!;
+				const { tag, of } = heredocs.shift()!;
 				const strip = tag.startsWith("-");
 				const delim = strip ? tag.slice(1) : tag;
+				const from = i;
 				for (;;) {
 					const e = src.indexOf("\n", i);
 					const line = src.slice(i, e < 0 ? src.length : e);
 					i = e < 0 ? src.length : e + 1;
 					if ((strip ? line.replace(/^\t+/, "") : line) === delim || e < 0) break;
 				}
+				of.texts.push(src.slice(from, i));
 			}
 			continue;
 		}
@@ -195,7 +209,7 @@ export function parseBash(
 				continue;
 			}
 			if (fd[2]!.startsWith(">")) pendingWrite = true;
-			else pendingSkip = true;
+			else pendingRead = true;
 			continue;
 		}
 		if (c === "|" || c === "&") {
@@ -222,7 +236,8 @@ export function parseBash(
 		}
 		// A word.
 		let text = "";
-		let dynamic = false;
+		/** Its text up to the first part that only bash can tell. */
+		let known: string | undefined;
 		while (i < src.length) {
 			const ch = src[i]!;
 			if (" \t\n;&|()<>".includes(ch)) break;
@@ -245,19 +260,19 @@ export function parseBash(
 						i += 2;
 					} else if (d === "$" && src[i + 1] === "(") {
 						i = subst(i + 2);
-						dynamic = true;
+						known ??= text;
 					} else if (d === "`") {
 						const e = src.indexOf("`", i + 1);
 						nested(src.slice(i + 1, e < 0 ? src.length : e));
 						i = e < 0 ? src.length : e + 1;
-						dynamic = true;
+						known ??= text;
 					} else if (d === "$") {
 						const m = /^\$(?:\{(\w+)\}|(\w+))/.exec(src.slice(i));
 						const v = m ? expand(m[1] ?? m[2]!) : undefined;
 						if (m && v !== undefined) text += v;
 						else {
+							if (m) known ??= text;
 							text += m ? m[0] : "$";
-							if (m) dynamic = true;
 						}
 						i += m ? m[0].length : 1;
 					} else {
@@ -268,19 +283,19 @@ export function parseBash(
 				i++;
 			} else if (ch === "$" && src[i + 1] === "(") {
 				i = subst(i + 2);
-				dynamic = true;
+				known ??= text;
 			} else if (ch === "`") {
 				const e = src.indexOf("`", i + 1);
 				nested(src.slice(i + 1, e < 0 ? src.length : e));
 				i = e < 0 ? src.length : e + 1;
-				dynamic = true;
+				known ??= text;
 			} else if (ch === "$") {
 				const m = /^\$(?:\{(\w+)\}|(\w+))/.exec(src.slice(i));
 				const v = m ? expand(m[1] ?? m[2]!) : undefined;
 				if (m && v !== undefined) text += v;
 				else {
+					if (m) known ??= text;
 					text += m ? m[0] : "$";
-					if (m) dynamic = true;
 				}
 				i += m ? m[0].length : 1;
 			} else {
@@ -288,7 +303,7 @@ export function parseBash(
 				i++;
 			}
 		}
-		push({ text, dynamic });
+		push(known === undefined ? { text, dynamic: false } : { text, dynamic: true, known });
 	}
 	flush();
 	return out;
@@ -313,27 +328,62 @@ const CHANGES_LAST = new Set(["cp", "ln", "install", "rsync"]);
 const GIT_PIN = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY)$/;
 
 /**
- * The paths a word may name: itself, the value of an option written `--name=value`, and the socket
- * of a 9P dial string written `unix!<path>` (plan9port's 9p -a).
+ * The paths a word may name: itself; what follows its first `=`, as in `--name=value` and `NAME=value`;
+ * what follows the letter of an option, as in `-I<path>`; each part of a list with colons, such as
+ * PYTHONPATH; and the socket of a 9P dial string written `unix!<path>` (plan9port's 9p -a). Of a path
+ * with a wildcard, or with a part that only bash can tell, the folder that it is in, as far as it is known.
  */
-const named = (w: Word): Word[] => {
-	const eq = w.text.indexOf("=");
-	const words = w.text.startsWith("-") && eq > 0 ? [w, { ...w, text: w.text.slice(eq + 1) }] : [w];
-	for (const x of [...words]) {
-		const dial = /^unix!(.+)$/.exec(x.text);
-		if (dial) words.push({ ...x, text: dial[1]! });
+function* named(w: Word): Generator<string> {
+	/** A path as far as it is known. `more`: what follows it is not. */
+	const sure = (path: string, more: boolean): string => {
+		const wild = path.search(/[*?[{$]/);
+		if (wild < 0 && !more) return path;
+		const start = wild < 0 ? path : path.slice(0, wild);
+		return start.slice(0, start.lastIndexOf("/") + 1);
+	};
+	const text = w.known ?? w.text;
+	const values = [/^[\w.-]+=(.+)$/s, /^-\w((?:~|\.\.?)?\/.+)$/s].flatMap((re) => re.exec(text)?.[1] ?? []);
+	for (const t of [text, ...values]) {
+		const whole = t.replace(/^unix!/, "");
+		const parts = whole.split(":");
+		yield* parts.map((p, i) => sure(p, w.dynamic && i === parts.length - 1));
+		if (parts.length > 1 && !w.dynamic && isOnePath(whole)) yield whole;
 	}
-	return words;
-};
+}
 
-/** Why one of `words` names another agent's private files, by `others`. */
+/**
+ * Whether a text with a colon in it is a path, not a list: there is something with the name that has the
+ * colon. The folder that it is in says so, since this process may be the one that serves the thing itself (mount.ts).
+ */
+function isOnePath(text: string): boolean {
+	const [, dir = "", name = ""] = /^((?:[^/:]*\/)*)([^/]*)/.exec(text) ?? [];
+	try {
+		return readdirSync(dir || ".").includes(name);
+	} catch {
+		return false;
+	}
+}
+
+/** Programs that run a script that a command gives them, in a word of its own or as their input. */
+const RUNS_SCRIPTS = /^(?:python[\d.]*|pypy3?|node|deno|bun|perl|ruby|php|bash|sh|zsh|dash|ksh)$/;
+
+/** Every path that a command names: in its words, in its redirections, and in quotes in a script that it runs from there. */
+function* namesOf({ words, writes, reads, texts }: Simple): Generator<string> {
+	for (const w of [...words, ...writes, ...reads]) yield* named(w);
+	if (!words.some((w) => RUNS_SCRIPTS.test(basename(w.text)))) return;
+	for (const script of [...words.map((w) => w.text), ...texts])
+		for (const [, , text] of script.matchAll(/(["'])((?:~|\.\.?)?\/[^"'\n]*)\1/g))
+			yield* named({ text: text!, dynamic: false });
+}
+
+/** Why a command names another agent's private files, or work of a teammate that is closed, by `others`. */
 function othersIn(
-	words: Word[],
+	s: Simple,
 	pathOf: (w: Word) => string | undefined,
 	others: (abs: string) => string | undefined,
 ): string | undefined {
-	for (const w of words.flatMap(named)) {
-		const abs = pathOf(w);
+	for (const text of namesOf(s)) {
+		const abs = text ? pathOf({ text, dynamic: false }) : undefined;
 		const why = abs === undefined ? undefined : others(abs);
 		if (why) return `Refused: ${why}`;
 	}
@@ -342,13 +392,17 @@ function othersIn(
 
 const said = (words: Word[]): string[] => words.filter((w) => !w.dynamic).map((w) => w.text);
 
+/** Words as far as they are known: one that only bash can tell the rest of ends in `*`. */
+const asFar = (words: Word[]): string[] =>
+	words.flatMap((w) => (w.known === undefined ? w.text : w.known ? `${w.known}*` : []));
+
 /** The subcommand of a git command and what follows it; undefined when no word of the command is git. */
 function gitWords(words: Word[]): string[] | undefined {
 	let k = words.findIndex((w) => /^(.*\/)?git$/.test(w.text)) + 1;
 	if (!k) return undefined;
 	while (words[k]?.text.startsWith("-"))
 		k += /^(-C|-c|--git-dir|--work-tree|--namespace)$/.test(words[k]!.text) ? 2 : 1;
-	return said(words.slice(k));
+	return asFar(words.slice(k));
 }
 
 /** The user's commands about keys (keys/session.ts), as a command that starts a Pi of its own could give them. */
@@ -386,7 +440,7 @@ export function othersRefusal(
 		return resolve(cwd, p);
 	};
 	for (const s of parseBash(command, vars)) {
-		const why = othersIn([...s.words, ...s.writes], pathOf, others);
+		const why = othersIn(s, pathOf, others);
 		if (why) return why;
 		const git = commits && gitWords(s.words);
 		const closed = git && commits(git);
@@ -402,8 +456,8 @@ export function othersRefusal(
 
 /** What a guard says of each thing that a bash command does, as far as its words tell. A reason refuses the command. */
 interface BashRules {
-	/** What it names: its words, and the files that its redirections write. */
-	names?: (words: Word[]) => string | undefined;
+	/** What it names, in its words, its redirections and its here-documents. */
+	names?: (s: Simple) => string | undefined;
 	/** A file or folder that it writes, and what it does to it. */
 	writes: (w: Word, what: string) => string | undefined;
 	/** The folder that it goes to, which `w` names; the home folder when nothing does. */
@@ -500,7 +554,7 @@ function bashReader(cwd: string, env: NodeJS.ProcessEnv) {
 	};
 
 	const readSimple = (s: Simple, rules: BashRules): string | undefined => {
-		const names = rules.names?.([...s.words, ...s.writes]);
+		const names = rules.names?.(s);
 		if (names) return names;
 		for (const w of s.writes) {
 			const why = rules.writes(w, "writing to");
@@ -754,7 +808,7 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 		// In a repository nested in the workspace (a submodule, a test's own repository), git works on
 		// that repository, not the run's: its branches and config are not the ones these rules keep.
 		if (dir !== undefined && nested(dir)) return undefined;
-		const closed = ctx.commits?.(said(words));
+		const closed = ctx.commits?.(asFar(words));
 		if (closed) return `Refused: ${closed}`;
 		const ops = operands(args).map((w) => w.text);
 		const has = (...flags: string[]) =>
@@ -937,7 +991,7 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 	};
 
 	return read(command, {
-		names: (words) => ctx.others && othersIn(words, pathOf, ctx.others),
+		names: (s) => ctx.others && othersIn(s, pathOf, ctx.others),
 		writes: writeRefusal,
 		enters: cdRefusal,
 		pins: pinRefusal,

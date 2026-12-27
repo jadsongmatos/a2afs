@@ -259,26 +259,30 @@ export function closedCommits(words: readonly string[], run: RunBranches): strin
 		return `git ${sub} ${every} shows the work of every agent of the run, and each sees only its own and what others have opened to it. Name the branch you need: ${own ? `yours, \`${own}\`, or ` : ""}\`${team}\`.`;
 	/** Whether commit `a` is in the history of `b`. */
 	const has = (b: string, a: string) => git("merge-base", "--is-ancestor", a, b) !== undefined;
-	for (const word of args) {
-		// The commits that a word names: a..b, a...b, ^a, a~2, a:path, --source=a.
-		for (const part of word.replace(/^--?[\w-]+=/, "").split(/\.{2,3}|:/)) {
-			const rev = part.replace(/^[\^+]?(refs\/heads\/)?/, "");
-			const name = rev.replace(/([~^]|@\{).*$/, "");
-			if (!name.startsWith(refs) && !/^[0-9a-f]{7,64}$/i.test(name)) continue;
-			// `a~2` is the commit that it says, which may be open when a itself is not. `a^!` and the like name several.
-			const [sha] = [rev, name].flatMap((r) => git("rev-parse", "--verify", "-q", `${r}^{commit}`) || []);
-			if (!sha) continue;
-			const holders = (git("for-each-ref", "--contains", sha, "--format=%(refname)", `refs/heads/${refs}`) ?? "")
-				.split("\n")
-				.map((ref) => ref.replace(/^refs\/heads\//, ""));
-			if (holders.includes(team) || (own && holders.includes(own))) continue;
-			const its = closed.find((b) => holders.includes(b));
-			if (!its || has("HEAD", sha)) continue;
-			const sent = ns.copies.flatMap(({ what }) => (what.startsWith("commit ") ? [what.slice(7)] : []));
-			if (sent.some((c) => c === sha || has(c, sha))) continue;
-			const who = memberOf(its);
-			return `${rev === its ? `${its} has commits that are` : `commit ${sha.slice(0, 7)} is`} @${who}'s work alone, which no one else sees until @${who} opens it to them. ${askFor(who, team)}`;
-		}
+	// The revisions that the words name: a..b, a...b, ^a, a~2, a:path, --source=a. One that ends in a variable,
+	// as in a loop, may be any branch that begins so.
+	const revs = args
+		.flatMap((word) => word.replace(/^--?[\w-]+=/, "").split(/\.{2,3}|:/))
+		.map((part) => part.replace(/^[\^+]?(refs\/heads\/)?/, ""))
+		.flatMap((rev) =>
+			rev.startsWith(refs) && rev.endsWith("*") ? run.branches.filter((b) => b.startsWith(rev.slice(0, -1))) : rev,
+		);
+	for (const rev of revs) {
+		const name = rev.replace(/([~^]|@\{).*$/, "");
+		if (!name.startsWith(refs) && !/^[0-9a-f]{7,64}$/i.test(name)) continue;
+		// `a~2` is the commit that it says, which may be open when a itself is not. `a^!` and the like name several.
+		const [sha] = [rev, name].flatMap((r) => git("rev-parse", "--verify", "-q", `${r}^{commit}`) || []);
+		if (!sha) continue;
+		const holders = (git("for-each-ref", "--contains", sha, "--format=%(refname)", `refs/heads/${refs}`) ?? "")
+			.split("\n")
+			.map((ref) => ref.replace(/^refs\/heads\//, ""));
+		if (holders.includes(team) || (own && holders.includes(own))) continue;
+		const its = closed.find((b) => holders.includes(b));
+		if (!its || has("HEAD", sha)) continue;
+		const sent = ns.copies.flatMap(({ what }) => (what.startsWith("commit ") ? [what.slice(7)] : []));
+		if (sent.some((c) => c === sha || has(c, sha))) continue;
+		const who = memberOf(its);
+		return `${rev === its ? `${its} has commits that are` : `commit ${sha.slice(0, 7)} is`} @${who}'s work alone, which no one else sees until @${who} opens it to them. ${askFor(who, team)}`;
 	}
 	return undefined;
 }
