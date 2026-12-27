@@ -654,6 +654,11 @@ describe("extension wiring", () => {
 		// A list of names that is written as one text is a list.
 		await f.tool("post_message", { text: "hi", to: ["[@worker-1, @worker-2]"] });
 		expect(f.seen.drafts?.at(-1)).toEqual({ text: "hi", to: ["worker-1", "worker-2"] });
+		// The board of this test posts each brief as a message, as a run does for one to those who had its work.
+		const went = await f.tool("post_message", { text: "hi", to: ["worker-1"], kind: "brief" });
+		expect(went.content[0]?.text).toBe(
+			"Posted #4 to @worker-1, as a message: they had this work before you, and a brief cannot give it back.",
+		);
 		expect((await f.tool("whois", { skill: "docs" })).content[0]?.text).toBe("who can docs");
 		// Nor are those that say there is nothing.
 		await f.tool("post_message", { text: "hi", introduces: "None", share: "none", review: "N/A" });

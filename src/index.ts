@@ -1372,7 +1372,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					};
 					const entry = swarm.post(swarm.withCard ? await swarm.withCard(draft) : draft);
 					const note = swarm.noteOn?.(entry.seq);
-					said = note ? `${postedText(entry)}\n\n${note}` : postedText(entry);
+					said = postedText(entry, draft.kind);
+					if (note) said += `\n\n${note}`;
 				} catch (err) {
 					failed = (err as Error).message;
 					said = failed;

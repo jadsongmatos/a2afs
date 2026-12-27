@@ -516,6 +516,11 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		);
 		await expect(t.post("coordinator", t.brief("worker-1", "1"))).rejects.toThrow("@worker-1 made some of #1 itself");
 		await expect(t.post("worker-1", t.brief("worker-1", "2"))).rejects.toThrow();
+		// Of two that are asked, one can. A small model reported a review of its own like that, and was told that no one could.
+		const both = t.post("worker-1", { ...t.brief("verifier", "2"), to: ["verifier", "worker-2"] });
+		await expect(both).rejects.toThrow(
+			"Post not sent: @worker-2 made some of #2 itself, and nobody signs off their own work. Name only @verifier in to: the text can name the others. This post asks for a review: to say what you found in one, set review to good or fault.",
+		);
 		// Its own part it does not check, but another's it does.
 		expect((await t.post("worker-1", t.brief("worker-2", "1"))).entry).toMatchObject({ review: "1", to: ["worker-2"] });
 		// Whoever changes the same file is an author of it too, though it has landed nothing of that.

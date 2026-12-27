@@ -595,7 +595,7 @@ export function taskFiles(
 		const mine = own.length === 1 ? own : open;
 		if (mine.length > 1)
 			throw new Error(
-				`Post not sent: you have ${mine.length} open tasks, ${mine.map((t) => `#${t.n}`).join(" and ")}. Set ref to the number of the one that this is about, and post again.`,
+				`Post not sent: a brief asks for work, and you have ${mine.length} open tasks that it may be for, ${mine.map((t) => `#${t.n}`).join(" and ")}. To tell or ask something, such as for a copy, leave kind out. To ask for work, set ref to the number of the task that it is for.`,
 			);
 		const t = ref ? referred({ ref }, id) : mine[0];
 		const p = t && partOf(t, id);

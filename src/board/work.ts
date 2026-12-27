@@ -21,7 +21,20 @@
 // Nobody gets the same work twice: no board takes a brief for someone in its had tags. So a chain of
 // briefs ends by itself, however long it is. To check work is not to do it, so a review begins a chain
 // of its own: whoever asked for the work may be asked to check it.
+import { type MemberId, USER } from "../types.ts";
 import { parseReview } from "./review.ts";
+
+/** The agents that a draft's `to` names. */
+export const agentsIn = (to: readonly MemberId[] = []): MemberId[] =>
+	to.map((id) => id.replace(/^@/, "")).filter((id) => id !== USER);
+
+/**
+ * Whether a brief asks only agents that had its work before, by public key. None of them gets it again, so
+ * its author can only mean to tell or ask them something, as models do with a brief: an agent's tools post
+ * it as a message. With whole, due or review, it does ask for work.
+ */
+export const goesBack = (d: Work, asked: readonly (string | undefined)[], had: readonly string[]): boolean =>
+	!d.whole && !d.review && d.due === undefined && asked.length > 0 && asked.every((key) => key && had.includes(key));
 
 /** What a post says of work, besides its text: a brief of the work it asks for, any post of what it opens. */
 export interface Work {

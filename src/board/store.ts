@@ -18,7 +18,7 @@ import type { BoardRules } from "../policy.ts";
 import { ALL, type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
 import { NO_REVIEW, reviewIn, subjectWords } from "./review.ts";
-import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
+import { agentsIn, DUE_MAX, dueBy, goesBack, ownWords, type Work, withTask, workOf } from "./work.ts";
 
 export interface BoardDraft {
 	to?: MemberId[];
@@ -398,8 +398,9 @@ export class LocalBoard implements BoardBackend {
 		const again = asked.find((id) => had.includes(this.keyOf(id) ?? ""));
 		if (task && again) {
 			const who = had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
+			const ask = ["kind", ...(whole ? ["whole"] : []), ...(draft.due === undefined ? [] : ["due"])].join(" and ");
 			throw new Error(
-				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. A brief asks for work: to tell or ask @${again} something, post a message. To pass the work on, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}.`,
+				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. A brief asks for work: to tell or ask @${again} something, leave ${ask} out. To pass the work on, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}.`,
 			);
 		}
 		const work: Work = {
@@ -410,6 +411,13 @@ export class LocalBoard implements BoardBackend {
 			...opens,
 		};
 		return { work, ...(task ? { task } : {}) };
+	}
+
+	/** Whether a brief of `author`'s asks only agents that had its work before (work.ts). */
+	goesBack(author: BoardEntry["from"], draft: BoardDraft): boolean {
+		const task = draft.kind === "brief" && draft.ref ? this.work?.held(author, draft.ref) : undefined;
+		const asked = agentsIn(draft.to).map((id) => this.keyOf(id));
+		return task !== undefined && goesBack(draft, asked, task.had);
 	}
 
 	/** The public key of an author here, or of an agent outside the run. */

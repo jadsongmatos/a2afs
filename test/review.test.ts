@@ -206,7 +206,7 @@ describe("a review as a task", () => {
 		await two.read();
 		for (const review of [undefined, "1", "all"])
 			await expect(two.post({ ...ask, ...(review ? { review } : {}) }), review).rejects.toThrow(
-				"Post not sent: you have 3 open tasks, #2 and #3 and #7. Set ref to the number of the one that this is about, and post again.",
+				"you have 3 open tasks that it may be for, #2 and #3 and #7. To tell or ask something, such as for a copy, leave kind out.",
 			);
 		expect((await two.post({ ...ask, review: "7" })).entry).toMatchObject({ seq: 8, ref: 7, review: "7" });
 	});
@@ -242,7 +242,7 @@ describe("a review as a task", () => {
 		await run.member("worker-1").post({ kind: "brief", to: ["worker-2"], text: "Its tests", ref: 1 });
 		const two = run.member("worker-2");
 		const back = { kind: "brief" as const, to: ["worker-1"], text: "Look at them", ref: 2 };
-		await expect(two.post(back)).rejects.toThrow("@worker-1 had this work before you");
+		await expect(two.post({ ...back, whole: true })).rejects.toThrow("@worker-1 had this work before you");
 		const { entry } = await two.post({ ...back, review: "2" });
 		expect(entry).toMatchObject({ review: "2", ref: 2 });
 		expect(entry.nostr?.tags.some(([name]) => name === "had")).toBe(false);

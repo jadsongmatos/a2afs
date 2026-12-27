@@ -73,7 +73,7 @@ import { ALL, type BoardEntry, type MemberId, type MemberView, USER } from "../t
 import { subjectOf } from "./review.ts";
 import type { BoardDraft, BoardPage, Held, LocalBoard } from "./store.ts";
 import { type Came, type ReviewTasks, type TaskSource, taskFiles, type Unfinished } from "./tasks.ts";
-import { dueBy, withTask } from "./work.ts";
+import { agentsIn, dueBy, goesBack, withTask } from "./work.ts";
 
 export type BoardRequest =
 	/**
@@ -1041,7 +1041,8 @@ export class BoardFiles {
 	/**
 	 * A brief about a task that the member has, with what it says of that work (work.ts): the board works
 	 * the same out, to check the signature. Without a ref, it is about the task whose review it asks for,
-	 * if that is the member's own, and else about the one that the member has open.
+	 * if that is the member's own, and else about the one that the member has open. One that asks only
+	 * those who had the work before goes as a message (goesBack).
 	 */
 	private async aboutTask(c: Client, d: Draft): Promise<Draft> {
 		const held = async (n?: number) =>
@@ -1050,6 +1051,9 @@ export class BoardFiles {
 		const own = checked && "task" in checked ? await held(checked.task) : undefined;
 		const t = own ?? (await held(d.ref || undefined));
 		if (!t) return d;
+		const asked: (string | undefined)[] = [];
+		for (const id of agentsIn(d.to)) asked.push(await this.keyOf(c, id));
+		if (goesBack(d, asked, t.had)) return { ...d, kind: "message" };
 		const due = dueBy(d.due, t.due);
 		// To ask for a review is not to share the work out: no one had it before (store.ts, workOf).
 		const checks = d.review !== undefined && !d.whole;

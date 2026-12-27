@@ -714,6 +714,15 @@ describe("SwarmController with real Pi children", () => {
 				expect(inbox.stdout).not.toMatch(/^(Sig|Pubkey):/m);
 				expect((await run(["-a", user, "read", "contacts/worker-1"])).stdout).toMatch(/^agent=worker-1 /);
 			}
+
+			// The session's agent is held to the same as a member: what it was asked for does not go back as work.
+			await worker.post({ kind: "result", text: "The reader is done" });
+			const asks = (await worker.post({ kind: "brief", to: ["coordinator"], text: "Which files next?" })).entry;
+			expect(asks).toMatchObject({ kind: "brief", to: ["coordinator"] });
+			const back = { kind: "brief" as const, to: ["worker-1"], ref: asks.seq, text: "The writer's" };
+			expect(c.post(back)).toMatchObject({ kind: "message", to: ["worker-1"], ref: asks.seq });
+			expect(() => c.post({ ...back, whole: true })).toThrow("@worker-1 had this work before you");
+			expect(c.post({ ...back, kind: "result" })).toMatchObject({ kind: "result", to: ["worker-1"] });
 		} finally {
 			fs.close();
 			worker.close();
@@ -1547,15 +1556,20 @@ describe("SwarmController with real Pi children", () => {
 					if (first(c, "verifier", "result") && !first(c, "worker-1", "result"))
 						return post({ kind: "result", text: "@coordinator 1200 rows" });
 				},
-				// It would give the work back to worker-1; told that it cannot, it asks the agent on the other computer.
+				// It would give the work back to worker-1, which gets a message, then all of it; told that it cannot, it
+				// asks the agent on the other computer.
 				verifier: (r) => {
 					const part = first(c, "worker-1", "brief");
 					if (!part) return;
 					const { seq: ref } = part;
+					if (!first(c, "verifier", "message")) return post({ kind: "brief", ref, to: ["worker-1"], text });
 					if (!first(c, "verifier", "brief")) {
-						const error = /Post not sent: @worker-1 had .*?refuse #\d+/.exec(lastTold(r))?.[0];
-						if (error) errors.push(error);
-						return post({ kind: "brief", ref, to: [error ? "tester" : "worker-1"], text });
+						const said = /Posted #\d+ to @worker-1, [^.]*\.|Post not sent: @worker-1 had .*?refuse #\d+/.exec(
+							lastTold(r),
+						)?.[0];
+						if (said) errors.push(said);
+						const whole = !said?.startsWith("Post not sent");
+						return post({ kind: "brief", ref, text, ...(whole ? { to: ["worker-1"], whole } : { to: ["tester"] }) });
 					}
 					if (first(c, "tester", "result") && !first(c, "verifier", "result"))
 						return post({ kind: "result", ref, text: "1200 rows" });
@@ -1567,11 +1581,12 @@ describe("SwarmController with real Pi children", () => {
 				expect(asked).toMatchObject({ to: ["tester"], text });
 				const part = first(c, "worker-1", "brief")!.seq;
 				expect(errors).toEqual([
-					`Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #${part} went from @coordinator to @worker-1 to you. A brief asks for work: to tell or ask @worker-1 something, post a message. To pass the work on, ask an agent that did not have it, or refuse #${part}`,
+					`Posted #${first(c, "verifier", "message")!.seq} to @worker-1, as a message: they had this work before you, and a brief cannot give it back.`,
+					`Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #${part} went from @coordinator to @worker-1 to you. A brief asks for work: to tell or ask @worker-1 something, leave kind and whole out. To pass the work on, ask an agent that did not have it, or refuse #${part}`,
 				]);
 				// On the other computer's board neither the agent that was asked, nor one that it asks in turn, can.
 				const [tester, other] = ["tester", "other"].map((id) => lab.run.member(id));
-				const back = { to: ["worker-1"], kind: "brief" as const, text };
+				const back = { to: ["worker-1"], kind: "brief" as const, whole: true, text };
 				const not = "@worker-1 had this work before you, and nobody gets the same work twice";
 				await expect(tester!.post({ ...back, ref: asked.seq })).rejects.toThrow(not);
 				const half = await tester!.post({ to: ["other"], kind: "brief", ref: asked.seq, text: "The first half" });

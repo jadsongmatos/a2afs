@@ -146,11 +146,16 @@ export const formatEntry = (e: BoardEntry, ns?: string): string => {
 	return `#${e.seq} @${e.from}${to && ` → ${to}`} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
 };
 
-/** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
-export const postedText = (e: BoardEntry): string => {
+/**
+ * post_message's result, for a post that its author gave as a `kind`. SWARM.md's board section tells members
+ * a post counts only with this text.
+ */
+export const postedText = (e: BoardEntry, kind: string = e.kind): string => {
 	const { to, told } = readersOf(e);
+	const back = kind === "brief" && e.kind === "message";
+	const as = back ? ", as a message: they had this work before you, and a brief cannot give it back" : "";
 	const copy = e.copy ? `, with a copy of your ${e.copy.startsWith("files") ? "files" : shortWhat(e.copy)}` : "";
-	return `Posted #${e.seq}${to && ` to ${to}`}${told.length ? ` (${told[0]})` : ""}${copy}.${nextText(e)}`;
+	return `Posted #${e.seq}${to && ` to ${to}`}${told.length ? ` (${told[0]})` : ""}${copy}${as}.${nextText(e)}`;
 };
 
 export const formatPage = (page: BoardPage, ns?: string): string =>
@@ -449,7 +454,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			});
 			said.sent(params, entry.seq);
 			const notes = [sent?.note, note].filter(Boolean).join("\n\n");
-			return { content: text(withNote(postedText(entry), notes)), details: { seq: entry.seq } };
+			return { content: text(withNote(postedText(entry, work.kind), notes)), details: { seq: entry.seq } };
 		},
 	});
 

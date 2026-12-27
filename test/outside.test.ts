@@ -170,7 +170,7 @@ describe("a post to an agent of another run", () => {
 		const got = await b.postBy("worker-1");
 		for (const who of ["worker-1", "coordinator"])
 			await expect(
-				b.member("tester").post({ to: [who], kind: "brief", ref: got.seq, text: "You do it" }),
+				b.member("tester").post({ to: [who], kind: "brief", whole: true, ref: got.seq, text: "You do it" }),
 			).rejects.toThrow(`Post not sent: @${who} had this work before you, and nobody gets the same work twice`);
 
 		// A board that does not check it does not get past the one it writes to.

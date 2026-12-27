@@ -75,6 +75,11 @@ describe("asking for work", () => {
 		// The coordinator's own briefs are answered as before: by a post that names it.
 		expect(nextText(brief({ from: "coordinator" }))).toBe("");
 		expect(postedText(brief({ kind: "result" }))).toBe("Posted #5 to @worker-2.");
+		const { ref: _, ...message } = brief({ kind: "message" });
+		expect(postedText(message, "message")).toBe("Posted #5 to @worker-2.");
+		expect(postedText(message, "brief")).toBe(
+			"Posted #5 to @worker-2, as a message: they had this work before you, and a brief cannot give it back.",
+		);
 	});
 
 	it("is about its author's one open task, and gives no more time than that has left", async () => {
@@ -88,6 +93,40 @@ describe("asking for work", () => {
 		const part = await here.member("worker-1").post({ ...ask, due: due + 3_600_000 });
 		expect(part.entry).toMatchObject({ ref: 1, due });
 		expect(await here.status(2)).toMatchObject({ parent: "1", agent: "worker-2" });
+	});
+
+	it("goes as a message to those who had its work before, unless it can only ask for work", async () => {
+		const h = newHost();
+		cleanups.push(() => h.remove());
+		const here = await run(h, ["coordinator", "worker-1", "worker-2", "verifier"]);
+		const work = (to: string, text: string) => here.board.postSync("coordinator", { to: [to], kind: "brief", text });
+		work("worker-1", "Write the docs");
+		const one = here.member("worker-1");
+		const ask = { kind: "brief" as const, text: "Which docs do you mean?" };
+		const sha = "ab12".repeat(10);
+		const { entry } = await one.post({ ...ask, to: ["@coordinator", "user"], copy: `commit ${sha}` });
+		expect(entry).toMatchObject({ kind: "message", to: ["coordinator", "user"], copy: `commit ${sha}` });
+		// It is no task of theirs, and says nothing of who had the work.
+		const tasks = await (await here.dial()).readdir("tasks");
+		expect(tasks.map((d) => d.name).filter(Number)).toEqual(["1"]);
+		expect(entry.nostr?.tags.some(([name]) => name === "had")).toBe(false);
+
+		// One that is also for someone who did not have it, or that sets a time, or hands on the whole, asks for work.
+		for (const more of [{ to: ["coordinator", "worker-2"] }, { due: Date.now() + 3_600_000 }, { whole: true }])
+			await expect(one.post({ ...ask, to: ["coordinator"], ...more })).rejects.toThrow(
+				"@coordinator had this work before you, and nobody gets the same work twice: #1 went from @coordinator to you",
+			);
+		expect((await one.post({ ...ask, to: ["worker-2"] })).entry).toMatchObject({ kind: "brief", ref: 1 });
+
+		// With several tasks, a Ref says which it is about.
+		work("worker-1", "Write the examples");
+		await one.read();
+		await expect(one.post({ ...ask, to: ["coordinator"] })).rejects.toThrow("To tell or ask something, such as for");
+		const about = await one.post({ ...ask, to: ["coordinator"], ref: 1 });
+		expect(about.entry).toMatchObject({ kind: "message", ref: 1 });
+		// Whoever asked for a part of it had it too.
+		const two = await here.member("worker-2").post({ ...ask, to: ["worker-1", "coordinator"] });
+		expect(two.entry).toMatchObject({ kind: "message", to: ["worker-1", "coordinator"] });
 	});
 
 	it("takes the user's, typed on one line, for the agents it names first", () => {

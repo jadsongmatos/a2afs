@@ -1910,7 +1910,8 @@ export class SwarmController implements SwarmSource {
 	/** A post by the agent of the user's session, under the same board rules as members. */
 	post(draft: Parameters<LocalBoard["postSync"]>[1]): BoardEntry {
 		this.board.checkRules(this.self, draft.text ?? "");
-		const entry = this.board.postSync(this.self, draft);
+		const back = this.board.goesBack(this.self, draft);
+		const entry = this.board.postSync(this.self, back ? { ...draft, kind: "message" } : draft);
 		this.sessionPosts++;
 		return entry;
 	}

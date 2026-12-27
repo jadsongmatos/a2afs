@@ -133,12 +133,16 @@ export class Reviews {
 		const scope = await this.scope(review, now);
 		const { authors } = scope;
 		const members = this.host.members();
-		const others = members
-			.filter((m) => m.runs && m.id !== author && !asked.includes(m.id) && mayCheck(m, now, authors))
-			.map((m) => m.id);
-		const instead = others.length
-			? `Ask ${others.length > 1 ? "one of " : ""}${names(others)}.`
-			: "No other member of this run can: suggest a new agent for it.";
+		const can = members.filter((m) => m.runs && m.id !== author && mayCheck(m, now, authors)).map((m) => m.id);
+		const fit = asked.filter((id) => can.includes(id));
+		const others = can.filter((id) => !asked.includes(id));
+		const whom = fit.length
+			? `Name only ${names(fit)} in to: the text can name the others.`
+			: others.length
+				? `Ask ${others.length > 1 ? "one of " : ""}${names(others)}.`
+				: "No other member of this run can: suggest a new agent for it.";
+		// A model that has checked some work may put that in review, and not what it found.
+		const instead = `${whom} This post asks for a review: to say what you found in one, set review to good or fault.`;
 		for (const id of asked) {
 			const m = members.find((x) => x.id === id);
 			if (!m)
