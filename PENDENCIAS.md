@@ -135,7 +135,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1066 testes. Na última suíte completa, em 27 de dezembro, 1064 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1094 testes. Na última suíte completa, em 31 de dezembro, 1092 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -413,9 +413,9 @@ Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o
   - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
   - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
 
-De 25 a 27 de dezembro de 2026, duas rodadas com modelos pequenos da API da NVIDIA testaram a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho).
+De 25 a 31 de dezembro de 2026, três rodadas com modelos pequenos da API da NVIDIA testaram a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho).
 
-Na primeira, três execuções fizeram os arquivos certos, mas nenhuma chegou ao `swarm_finish`: a API passou a recusar tudo, e eu parei as três. A segunda usou outros dois modelos da mesma API, porque o primeiro não voltou. Cada execução usou a versão com os consertos feitos até ela começar:
+Na primeira, três execuções fizeram os arquivos certos, mas nenhuma chegou ao `swarm_finish`: a API passou a recusar tudo, e eu parei as três. A segunda e a terceira usaram outros dois modelos da mesma API, porque o primeiro não voltou. Cada execução usou a versão com os consertos feitos até ela começar:
 
 | Trabalho                                                       | Fim                                                                         | Tempo       | Arquivos entregues                                            |
 | -------------------------------------------------------------- | --------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------- |
@@ -435,18 +435,26 @@ Na primeira, três execuções fizeram os arquivos certos, mas nenhuma chegou ao
 | Dois num arquivo comum, com git, já com as palavras do usuário | `swarm_finish` aceito, nas três                                             | 10 a 12 min | Certos, nas três                                              |
 | Relatório de um CSV, sem git, também com elas                  | `swarm_finish` aceito                                                       | 9 min       | Certos                                                        |
 | Dois num arquivo comum, sem git, também com elas               | `swarm_finish` aceito                                                       | 11 min      | Certos                                                        |
+| Relatório de um CSV, sem git, com o furo fechado               | `swarm_finish` aceito                                                       | 6 min       | O programa só achava o CSV na pasta da execução               |
+| O mesmo, já sem depender da pasta da execução                  | `swarm_finish` aceito, nas três                                             | 6 a 21 min  | Certos, nas três                                              |
 
-- **Assinaturas:** os 547 posts das duas rodadas conferem com a chave de quem os escreveu.
+- **Assinaturas:** os 631 posts das rodadas conferem com a chave de quem os escreveu.
 - **Quem precisa do trabalho de outro pede uma cópia.** Cópias foram enviadas em todas as execuções sem git e em 7 das 12 com git. Nas outras, tudo passou pela branch da equipe. Elas serviram para revisar o programa do outro, para usar um arquivo dele e para dar a você uma opinião sobre o que ele escrevia.
 - **As recusas ensinam o caminho.** Um agente deu parecer sobre um programa que só tinha visto na branch da equipe. O parecer foi recusado, ele pediu a cópia, recebeu e postou de novo. Outro esqueceu de anexar a cópia e a mandou na tentativa seguinte.
 - **Um agente usou trabalho fechado, numa das execuções.** A leitura do arquivo do colega tinha sido recusada, e ele o usou por `PYTHONPATH=<pasta do colega>`, que a regra não enxergava. Nada vazou dessa vez: um minuto antes, o colega já lhe tinha mandado a cópia desse mesmo arquivo. O furo está fechado (abaixo), e nas outras execuções ninguém viu trabalho fechado.
 - **Dois agentes combinaram um espaço por conta própria,** na segunda rodada: um ofereceu a pasta depois que o Pi recusou a escrita fora da dele, o outro concordou, e os dois puseram ali as suas linhas do arquivo comum. O verificador não entrou no espaço dos dois: foi recusado e pediu a cópia.
 - **O espaço comum também funcionou como planejado,** já com todos os consertos: o plano dizia o nome dele e quem o oferecia. Os dois workers puseram ali as suas linhas sem esperar um pelo outro, e um deles levou o arquivo pronto para a branch da equipe.
-- **Com as suas palavras no prompt de cada membro, o que se perdia chegou certo.** Antes, o plano perdia pelo caminho o formato de uma linha, o que o programa imprime ou o arquivo que os testes leem, e o verificador dava o aval assim mesmo. Nas execuções seguintes, todas com esse conserto, tudo saiu como pedido.
+- **Com as suas palavras no prompt de cada membro, o que se perdia chegou certo.** Antes, o plano perdia pelo caminho o formato de uma linha, o que o programa imprime ou o arquivo que os testes leem, e o verificador dava o aval assim mesmo. Das nove execuções com esse conserto, oito entregaram os arquivos como pedido. A outra entregou um programa que só rodava na pasta da execução (abaixo).
+- **Um pedido seu sobre o jeito de trabalhar ainda se perde.** Você pediu que quem escreve o `report.py` o rodasse com o `table.py` de verdade. Numa das nove, ele só o rodou com um provisório e disse isso no quadro. O verificador rodou com o de verdade e deu o aval.
 - **Sem git, o aval só saiu com as cópias na mão.** O `swarm_finish` foi recusado enquanto o verificador não tinha recebido o trabalho de todos.
 
 Defeitos que apareceram, já consertados:
 
+- **Sem git, um programa entregue só rodava dentro da pasta da execução.** A pasta de um agente não tem os arquivos do projeto, o `cd` para o projeto é recusado, e a recusa não dizia como rodar com eles. Um worker achou o CSV subindo cinco níveis a partir da pasta dele. A pasta do verificador fica na mesma altura, então ali também funcionava. Outros três programas traziam o caminho completo do projeto, que só vale enquanto ele estiver neste computador e no mesmo lugar.
+  - Agora o prompt e a recusa do `cd` dão a receita: juntar o programa e o que ele lê numa pasta em `$TMPDIR` e rodar ali, como você vai rodar.
+  - Quem manda uma cópia com um caminho desses fica sabendo em que arquivo e linha ele está. O aviso só olha o texto: um caminho montado de outro jeito passa.
+  - Nas três execuções feitas depois, quem rodou o relatório juntou o programa e o CSV numa pasta em `$TMPDIR`. O que foi entregue roda a partir da pasta do projeto, também com o projeto copiado para outro lugar. O aviso não apareceu, porque nenhum programa trazia um caminho desses: ele só rodou nos testes e sobre os arquivos das execuções antigas.
+- A proteção dos comandos procurava no disco cada parte de um texto longo, e um script de 60 KB num comando a segurava por 8 s. Agora leva 0,15 s.
 - Um agente com uma tarefa sua e uma revisão que lhe pediram não conseguia pedir a revisão do que fez: o quadro não sabia de qual das duas ele falava. A revisão que lhe pediram não conta mais ao lado da tarefa dele.
 - Um modelo perdido postava o mesmo texto sem parar. O terceiro post igual seguido, sem nada feito entre eles, é recusado.
 - Um pedido de revisão sem destinatário não ia para ninguém. Agora é recusado.
