@@ -18,7 +18,9 @@ import { bashRefusal, changesRefusal, type GuardContext, othersRefusal, parseBas
 import { othersFiles, usersFiles } from "../src/home.ts";
 import { closedWork, copyPath, emptyNs, nsFile, nsText } from "../src/ns.ts";
 import { asTheUserRuns, landsAt } from "../src/paths.ts";
-import { loadPrompts } from "../src/prompts.ts";
+import { buildPlan } from "../src/plan.ts";
+import { teamPrompt } from "../src/teamwork.ts";
+import { factsOf } from "./helpers/facts.ts";
 
 const root = mkdtempSync(join(tmpdir(), "swarm-guard-"));
 const run = "wordcount-tool-20261213-193309-1b13";
@@ -42,6 +44,28 @@ const worker: GuardContext = {
 };
 const verifier: GuardContext = { ...worker, cwd: verifierWs, own: undefined };
 const refused = (cmd: string, ctx = worker) => bashRefusal(cmd, ctx);
+
+/** What a member of a run without git is told about how the team works. */
+const noGitPrompt = (id: string) =>
+	teamPrompt(
+		factsOf(
+			buildPlan(
+				{
+					id: "count",
+					goal: "Count words",
+					members: [
+						{ id: "worker-1", role: "worker", brief: "Write it" },
+						{ id: "verifier", role: "verifier", brief: "Check it" },
+					],
+				},
+				{ provider: "p", model: "m", route: "p", contextWindow: 0, maxOutputTokens: 0, price: { input: 0, output: 0 } },
+				{ git: false },
+			),
+			{ noGit: true },
+		),
+		id,
+		"/its/own/folder",
+	);
 
 describe("parseBash", () => {
 	it("splits commands, removes quotes and finds what redirections write", () => {
@@ -662,7 +686,7 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 			env: worker.env,
 			others: closedWork(nsFile(itsRun, "verifier")),
 		};
-		const role = loadPrompts(project, {}).sections["team (no git)"]!;
+		const role = noGitPrompt("verifier");
 		expect(role).toContain(
 			"takes the latest copy that each worker sent it into that folder, unchanged, so each file keeps its path (`cp -r <the copy>/. .` once for each worker)",
 		);
@@ -698,7 +722,7 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		mkdirSync(own);
 		writeFileSync(join(theirs, "src", "wordcount", "__init__.py"), "x\n");
 		writeFileSync(join(theirs, "test", "test_wordcount.py"), "t\n");
-		const role = loadPrompts(project, {}).sections["team (no git)"]!;
+		const role = noGitPrompt("verifier");
 		// The recipe in the prompt, with <the copy> filled in, run twice.
 		const recipes = [...role.matchAll(/`(cp -r <the copy>[^`]*)`/g)].map((m) => m[1]!);
 		expect(recipes).toEqual(["cp -r <the copy>/. ."]);
@@ -724,7 +748,7 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		const bash = (command: string) =>
 			execFileSync("bash", ["-c", command], { cwd: own, env, encoding: "utf8", stdio: "pipe" });
 
-		const recipe = /`(mkdir -p \$TMPDIR\/try [^`]*)`/.exec(loadPrompts(project, {}).sections["team (no git)"]!)![1]!;
+		const recipe = /`(mkdir -p \$TMPDIR\/try [^`]*)`/.exec(noGitPrompt("worker-1"))![1]!;
 		expect(asTheUserRuns("<the project folder>")).toContain(`: ${recipe}.`);
 		const as = (command: string) =>
 			recipe.replace("<the project folder>/<file>", join(project, "data.csv")).replace("<the command>", command);

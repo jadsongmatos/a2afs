@@ -38,6 +38,7 @@ import { shorten } from "../src/request.ts";
 import { FixtureSource } from "../src/source.ts";
 import { type BoardEntry, ZERO_USAGE } from "../src/types.ts";
 import { plainTheme } from "../src/ui/plain.ts";
+import { factsOf } from "./helpers/facts.ts";
 import { newHost, startRun, until } from "./helpers/run.ts";
 
 // Pi's agent folder is one of the tests' own: a session here follows the hosts file in it (remote/).
@@ -95,8 +96,6 @@ function fakeFactory(
 		refusal?: { refused: string; endTurn?: boolean };
 		/** What else the results of a finished run say. */
 		ended?: { output: { dir: string; whole?: string; error?: string } };
-		/** SWARM.md's wake: coordinator, as the controller renders it; unset, the fake has none. */
-		wake?: string;
 		/** Why the swarm's files cannot be mounted; unset, they can. */
 		noMount?: string;
 		/** The running swarm's new agents: the rules are the controller's, and joining is only logged. */
@@ -161,10 +160,14 @@ function fakeFactory(
 				return { totals: { ...ZERO_USAGE, costUsd: 0.01 }, outcome: "done", ...seen.ended };
 			},
 			timeLeftMs: () => seen.leftMs,
-			finishRule: () =>
-				seen.leftMs === undefined
-					? "Call swarm_finish when @verifier has signed off."
-					: `This run has a time budget: about ${seen.leftMs / 60_000} minutes remain.`,
+			facts: () => ({
+				...factsOf(opts.plan),
+				finish:
+					seen.leftMs === undefined
+						? "Call swarm_finish when @verifier has signed off."
+						: `This run has a time budget: about ${seen.leftMs / 60_000} minutes remain.`,
+				finishNow: "call swarm_finish now",
+			}),
 			stopMember: async (id) => `Stopped @${id}`,
 			whoCan: (skill) => `who can ${skill}`,
 			post: (d) => {
@@ -207,7 +210,6 @@ function fakeFactory(
 			recordSessionUsage: (u) => {
 				log.push(`usage ${u.costUsd}`);
 			},
-			...(seen.wake !== undefined ? { sessionWake: () => seen.wake! } : {}),
 			userSocket: join(mkdtempSync(join(tmpdir(), "swarm-run-")), "user"),
 			mounted: undefined,
 			// Lists the folder beside the socket, as mountRun does for the guards.
@@ -701,14 +703,13 @@ describe("extension wiring", () => {
 			{ triggerTurn: false },
 		);
 		expect(f.messages.at(-1)?.content).toMatch(/^Board posts for you \(@coordinator\):/);
-		// Without a wake: coordinator section from the swarm, the posts still carry the finish rule.
-		expect(f.messages.at(-1)?.content).toMatch(/signed off\n\nCall swarm_finish when @verifier has signed off\.$/);
+		expect(f.messages.at(-1)?.content).toMatch(
+			/signed off\n\nCall swarm_finish when @verifier has signed off\. If a post above refuses a request of yours/,
+		);
 	});
 
-	it("board posts that wake the coordinator end with SWARM.md's wake: coordinator", async () => {
+	it("board posts that wake the coordinator end with what it does about them, by the time left then", async () => {
 		const f = fakePi();
-		f.seen.wake =
-			"Call swarm_finish when @verifier has signed off. If a post above is @verifier's sign-off, call swarm_finish now.";
 		await f.swarmPlan();
 		f.seen.opts!.onSessionPosts!(
 			[
@@ -726,14 +727,28 @@ describe("extension wiring", () => {
 		const content = f.messages.at(-1)?.content ?? "";
 		expect(content).toMatch(/^Board posts for you \(@coordinator\):\n\n/);
 		expect(content).toContain("signed off on abc1234");
-		expect(content.endsWith(`\n\n${f.seen.wake}`)).toBe(true);
-		// A project that switches the section off gets the posts alone.
-		f.seen.wake = "";
+		expect(content).toMatch(
+			/\n\nCall swarm_finish when @verifier has signed off\. .* If a post above is @verifier's sign-off on the latest commit of `swarm\/run\/main`, call swarm_finish now\. .* then end your turn\.$/,
+		);
+		f.seen.leftMs = 12 * 60_000;
 		f.seen.opts!.onSessionPosts!(
 			[{ seq: 10, ts: 0, from: "worker-1", to: ["coordinator"], kind: "message", text: "@coordinator question" }],
 			{ triggerTurn: true },
 		);
-		expect(f.messages.at(-1)?.content).toMatch(/question$/);
+		expect(f.messages.at(-1)?.content).toMatch(/question\n\nThis run has a time budget: about 12 minutes remain\. /);
+	});
+
+	it("the user is told of a SWARM.md in the project, which nobody reads any more, when a run starts", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		const told = () => f.notes.filter((n) => n.includes("SWARM.md"));
+		expect(told()).toEqual([]);
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
+		writeFileSync(join(f.ctx.cwd, "SWARM.md"), "## wake\n\nHurry.\n");
+		await f.swarmPlan();
+		expect(told()).toEqual([
+			expect.stringMatching(/SWARM\.md is not read any more: each agent makes its own prompt\./),
+		]);
 	});
 
 	it("coordinator turns are reported to the running swarm", async () => {
@@ -1533,7 +1548,7 @@ describe("a run without a coordinator", () => {
 		expect(f.selects.at(-1)![0]).toContain("spawns 3 Pi members");
 		expect(f.selects.at(-1)![0]).not.toContain("@default");
 		expect(r.content[0]!.text).toMatch(
-			/^Started swarm gguf-peek \(gguf-peek-run\) without a coordinator\. Its briefs are the user's/,
+			/^Beside this session, a swarm is working on this goal: .*\n\n Started swarm gguf-peek \(gguf-peek-run\) without a coordinator\. Its briefs are the user's/s,
 		);
 		expect(r.content[0]!.text).toContain("You are @default on their board");
 		expect(r.content[0]!.text).toContain("The user writes to an agent by its name, such as @worker-1.");
@@ -1601,7 +1616,6 @@ describe("a run without a coordinator", () => {
 
 	it("brings this session's agent what is written to it, and posts and suggests in its name", async () => {
 		const f = fakePi();
-		f.seen.wake = "Do your part, then end your turn.";
 		choose(f, "Run it without a coordinator", "Start");
 		await f.swarmPlan();
 		const post = {
@@ -1615,7 +1629,9 @@ describe("a run without a coordinator", () => {
 		f.seen.opts!.onSessionPosts!([post], { triggerTurn: true });
 		const sent = f.messages.at(-1)!.content;
 		expect(sent).toMatch(/^Board posts for you \(@default\):\n\n.*@worker-1.*tabs\?/s);
-		expect(sent).toMatch(/\n\nDo your part, then end your turn\.$/);
+		expect(sent).toMatch(
+			/\n\nThese posts come from the swarm's board, not from the user\. .* tell the user in a line what it was about\.$/,
+		);
 		await f.tool("post_message", { text: "@worker-1 tabs" });
 		expect(f.log.at(-1)).toBe("post @worker-1 tabs");
 		f.answer((choices) => choices[0]);
@@ -1649,7 +1665,7 @@ describe("a run without a coordinator", () => {
 		await f.commands.get("swarm")!.handler("plan plan.json", f.ctx);
 		expect(f.seen.opts!.plan.noCoordinator).toBe(true);
 		expect(f.userMessages).toEqual([]);
-		expect(f.messages.at(-1)!.content).toMatch(/^Started swarm gguf-peek .* without a coordinator/);
+		expect(f.messages.at(-1)!.content).toMatch(/\n\n Started swarm gguf-peek .* without a coordinator/);
 	});
 });
 
@@ -2183,7 +2199,7 @@ describe("work that the user asks for without /swarm", () => {
 			expect(call(f, tool, join(f.ctx.cwd, "a.py"))).toBeDefined();
 			// Pi may be open in a folder of the project.
 			expect(call(f, tool, "../../a.py", sub)).toBeDefined();
-			for (const own of ["AGENTS.md", "docs/AGENTS.md", "SWARM.md", ".pi/swarm.json"])
+			for (const own of ["AGENTS.md", "docs/AGENTS.md", ".pi/swarm.json"])
 				expect(call(f, tool, own), own).toBeUndefined();
 			expect(call(f, tool, ".pi/swarm.json", sub)).toBeUndefined();
 			expect(call(f, tool, join(tmpdir(), "notes.txt"))).toBeUndefined();

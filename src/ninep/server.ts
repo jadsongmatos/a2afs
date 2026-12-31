@@ -163,9 +163,9 @@ class Conn {
 		}
 	}
 
-	/** A request here is not answered yet. */
+	/** A request here is not answered yet, or a file is open: whoever reads it has not come to its end, or not closed it. */
 	get busy(): boolean {
-		return this.pending.size > 0;
+		return this.pending.size > 0 || [...this.fids.values()].some((f) => f.opened);
 	}
 
 	/** Whether anything on it is open as `uname`, or its sign-in under that name has begun. */
@@ -486,9 +486,9 @@ export class Server {
 	}
 
 	/**
-	 * Stop serving and hang up. With `graceMs`, the requests in progress are answered first, for at most
-	 * that long: a read that waited is given what it waited for before it loses its connection, though
-	 * the answer comes through another server (mirror.ts).
+	 * Stop serving and hang up. With `graceMs`, the clients first get to the end of what they have open, for
+	 * at most that long: a read that waited is given what it waited for, though the answer comes through
+	 * another server (mirror.ts), and so is the read after it, which finds the end of the file.
 	 */
 	async close(graceMs = 0): Promise<void> {
 		const end = Date.now() + graceMs;

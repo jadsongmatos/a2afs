@@ -3,12 +3,11 @@
 // dialog is still the user's: they start the swarm there, or have the work done in this session.
 import { basename, sep } from "node:path";
 import { changesRefusal } from "./guard.ts";
-import { inProject, toolPath } from "./paths.ts";
+import { inProject, projectRoot, toolPath } from "./paths.ts";
 import { howToPlan, type PlanningOptions } from "./plan.ts";
-import { projectRoot } from "./prompts.ts";
 
 /** Files of the project that only say how agents work in it: this session's to write, as those in .pi/ are. */
-const FOR_AGENTS = new Set(["AGENTS.md", "AGENTS.override.md", "SWARM.md"]);
+const FOR_AGENTS = new Set(["AGENTS.md", "AGENTS.override.md"]);
 
 /** Whether a swarm's members would write this file, which a tool of this session names: it is one of the project's. */
 export function isTeamWork(path: string, cwd: string): boolean {
@@ -68,7 +67,7 @@ export const alwaysPrompt = (opts: PlanningOptions & { here?: boolean } = {}): s
 		"swarm for it. They see the plan, and start it or have you do the work yourself. If you cannot tell what they",
 		"want, ask them before you plan.",
 		"What changes no file of the project is yours to do, with no swarm: answer questions, read, explain and review,",
-		"run a command, use git. So are the files that only say how agents work here: AGENTS.md, SWARM.md and those in .pi/.",
+		"run a command, use git. So are the files that only say how agents work here: AGENTS.md and those in .pi/.",
 		...(opts.here
 			? [
 					"",

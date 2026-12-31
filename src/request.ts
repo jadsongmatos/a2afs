@@ -1,6 +1,6 @@
 // What the user asks for, in their own words. A plan's goal and briefs are what this session's agent made of it, and
 // a model leaves out what counts: the format of a line, a command that has to work. So each member also gets what the
-// user typed for the plan ({{request}} in SWARM.md), and does its part of the work, or checks it, by that.
+// user typed for the plan (teamwork.ts), and does its part of the work, or checks it, by that.
 import type { MemberRole } from "./types.ts";
 
 /** The most of it that a member gets, in characters: room for a specification that the user pasted. */
@@ -88,8 +88,8 @@ export const withBrief = (words: string, id: string, brief: string): string =>
 	`${words}\n\n(In the plan, the user then changed the brief of @${id} to: ${brief})`;
 
 /**
- * {{request}}: the words, and what a member of this role does with them. Nothing without them, and nothing for the
- * session's own agent, which the user typed them to.
+ * The words, and what a member of this role does with them. Nothing without them, and nothing for the session's own
+ * agent, which the user typed them to.
  */
 export function requestText(words: string | undefined, role: MemberRole): string {
 	if (!words || (role !== "worker" && role !== "verifier")) return "";

@@ -1,10 +1,12 @@
 // The run's files as a folder (src/mount.ts), on real FUSE mounts where plan9port's 9pfuse and FUSE
 // are installed. This process serves the files and mounts them, as Pi does.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { chmod, readFile, symlink } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { find9pfuse, foldersOf, type Mount, mountRun } from "../src/mount.ts";
@@ -13,6 +15,7 @@ import { Condition, dir, type Node, textFile } from "../src/ninep/tree.ts";
 import { FUSE } from "./helpers/fuse.ts";
 
 const run = promisify(execFile);
+const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 const cleanups: (() => Promise<unknown> | unknown)[] = [];
 afterEach(async () => {
 	for (const c of cleanups.splice(0).reverse()) await c();
@@ -197,11 +200,15 @@ describe.skipIf(!FUSE)("mountRun, with FUSE", { timeout: 40_000 }, () => {
 	it("takes the folder away when the process that serves it is killed", async () => {
 		const { socket, project, home } = place();
 		const folder = join(home, "swarm");
+		// A process of its own, which loads the extension's TypeScript the way Pi does: with Pi's own jiti.
 		const src = new URL("../src/", import.meta.url).pathname;
+		const jiti = pathToFileURL(createRequire(realpathSync(CLI)).resolve("jiti")).href;
 		const script = `
-			import { mountRun } from "${src}mount.ts";
-			import { Server } from "${src}ninep/server.ts";
-			import { dir, textFile } from "${src}ninep/tree.ts";
+			import { createJiti } from "${jiti}";
+			const load = (file) => createJiti("${src}", { fsCache: false }).import("${src}" + file);
+			const { mountRun } = await load("mount.ts");
+			const { Server } = await load("ninep/server.ts");
+			const { dir, textFile } = await load("ninep/tree.ts");
 			const [socket, project, folder] = process.argv.slice(-3);
 			const root = dir("/", () => [textFile("/goal", () => "try a mount\\n")]);
 			const server = new Server({ owner: "user", attach: () => root });
@@ -209,12 +216,14 @@ describe.skipIf(!FUSE)("mountRun, with FUSE", { timeout: 40_000 }, () => {
 			await mountRun({ socket, project, folder });
 			console.log("mounted");
 		`;
-		const flags = ["--experimental-transform-types", "--no-warnings", "--input-type=module-typescript"];
-		const child = spawn(process.execPath, [...flags, "-e", script, socket, project, folder], {
+		const child = spawn(process.execPath, ["--input-type=module", "-e", script, socket, project, folder], {
 			stdio: ["ignore", "pipe", "inherit"],
 		});
 		cleanups.push(() => child.kill("SIGKILL"));
-		await new Promise((r) => child.stdout.once("data", r));
+		await new Promise((mounted, failed) => {
+			child.stdout.once("data", mounted);
+			child.once("exit", (code) => failed(new Error(`it ended before it mounted anything (${code})`)));
+		});
 		expect((await run("cat", [join(folder, "goal")])).stdout).toBe("try a mount\n");
 		child.kill("SIGKILL");
 		await until(() => !mounts().includes(home));

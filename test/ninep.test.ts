@@ -389,7 +389,7 @@ describe("A mirror", () => {
 			const fid = await c.walk("log");
 			await c.open(fid, OREAD);
 			const read = c.read(fid, 0).then(
-				(b) => Buffer.from(b).toString(),
+				(b) => c.clunk(fid).then(() => Buffer.from(b).toString()),
 				(err: Error) => err.message,
 			);
 			await until(() => t.pending() === 1);
@@ -407,6 +407,39 @@ describe("A mirror", () => {
 		t.append("the last line\n");
 		await last.server.close(5000);
 		expect(await last.read).toBe("the last line\n");
+	});
+
+	it("closes once the files that are open have been read to their end", async () => {
+		const t = fixture();
+		const up = await client(await serve(t));
+		const d = mkdtempSync(join(tmpdir(), "ninep-"));
+		cleanups.push(() => rmSync(d, { recursive: true, force: true }));
+		const server = new Server({ attach: () => mirror(up) });
+		await server.announce(`unix!${join(d, "slow")}`);
+		const c = await client(`unix!${join(d, "slow")}`);
+		// A reader that takes a while to ask for the rest, as a busy process does.
+		const slow = async () => {
+			const fid = await c.walk("log");
+			await c.open(fid, OREAD);
+			let text = "";
+			for (;;) {
+				const b = await c.read(fid, text.length);
+				if (!b.length) break;
+				text += Buffer.from(b).toString();
+				await new Promise((r) => setTimeout(r, 40));
+			}
+			await c.clunk(fid);
+			return text;
+		};
+		const text = slow().catch((err: Error) => err.message);
+		await until(() => t.pending() === 1);
+		t.append("the last line\n");
+		t.end();
+		const from = performance.now();
+		await server.close(5000);
+		expect(await text).toBe("the last line\n");
+		// And no longer than that: it does not wait for the connection, which this client keeps.
+		expect(performance.now() - from).toBeLessThan(2500);
 	});
 });
 

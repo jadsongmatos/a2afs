@@ -1,6 +1,6 @@
 // Where a member's file operations land on disk, shared by the write/edit and bash guardrails; and
 // how a path is shown to the user.
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,14 @@ export function toolPath(path: string, cwd: string): string {
 	else if (p.startsWith("~/")) p = join(homedir(), p.slice(2));
 	else if (/^file:\/\//.test(p)) p = fileURLToPath(p);
 	return resolve(cwd, p);
+}
+
+/** The repository root above `cwd` (the nearest directory with `.git`), or `cwd` outside git. */
+export function projectRoot(cwd: string): string {
+	for (let d = resolve(cwd); ; d = dirname(d)) {
+		if (existsSync(join(d, ".git"))) return d;
+		if (dirname(d) === d) return resolve(cwd);
+	}
 }
 
 /**

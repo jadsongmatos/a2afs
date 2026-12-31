@@ -239,6 +239,30 @@ export interface SwarmPlan {
 	request?: string;
 }
 
+/**
+ * What a run tells an agent about itself, for the agent's own program to make its prompt of (teamwork.ts). A member's
+ * reads it as it starts, from a file of the member's own in the run's folder, `facts/<id>`.
+ */
+export interface RunFacts extends SwarmPlan {
+	runId: string;
+	/** The top of the user's checkout, or their project folder. */
+	root: string;
+	/** The branch that the members land their commits on, in a git repository. */
+	branch: string;
+	/** Who checks the work now: the first verifier that runs, or whoever leads the run when it has none. */
+	checker: MemberId;
+	/** Who adjusts a request that was refused: those whose card lists the skill of writing specs (card.ts). */
+	specWriters: MemberId[];
+}
+
+/** What it tells the agent of the user's session, in whose process it runs: also when that agent may end it, as things are now. */
+export interface SessionFacts extends RunFacts {
+	/** The rule for swarm_finish. */
+	finish: string;
+	/** What to do on the sign-off of the work. */
+	finishNow: string;
+}
+
 export interface SwarmSnapshot {
 	plan: SwarmPlan;
 	phase: "planned" | "running" | "stalled" | "done" | "stopped";

@@ -20,6 +20,7 @@ import { Client } from "../src/ninep/client.ts";
 import { NONE } from "../src/ninep/server.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { type AgentAsk, type Decision, suggestionText } from "../src/suggestion.ts";
+import { sessionPrompt } from "../src/teamwork.ts";
 import type { BoardEntry, SwarmPlan } from "../src/types.ts";
 import { FUSE } from "./helpers/fuse.ts";
 import { copiesSent, type Step, StubModel, type StubRequest, stubAgentEnv } from "./helpers/stub-model.ts";
@@ -467,10 +468,15 @@ describe("an agent that joins a run", () => {
 		await until(() => t.parked("docs") && t.parked("tests"), "both newcomers parked");
 		expect(t.turn("docs", 0)[0]!.system).toContain("@tests (worker)");
 		expect(t.turn("docs", 0)[0]!.system).toContain("Write DOCS.md in Portuguese");
-		expect(t.c.sessionPrompt()).toContain("@docs (worker)");
+		expect(sessionPrompt(t.c.facts())).toContain("@docs (worker)");
 
 		await t.c.replace("docs");
 		await until(() => t.view("docs")!.wakes === 2 && t.parked("docs"), "docs's fresh session");
+		// The first did not know the second, which came later: a new session of its own knows the team as it is now.
+		expect(t.turn("tests", 0)[0]!.system).not.toContain("@docs");
+		await t.c.replace("tests");
+		await until(() => t.view("tests")!.wakes === 2 && t.parked("tests"), "tests's fresh session");
+		expect(t.turn("tests", 0).at(-1)!.system).toContain("@docs (worker)");
 		expect(await t.c.stopMember("tests")).toBe("Stopped @tests");
 		expect(t.view("tests")).toMatchObject({ state: "stopped" });
 		const r = await t.c.stop();

@@ -79,6 +79,7 @@ import { allRuns } from "./runs/session.ts";
 import { sessionAgent } from "./session-agent.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
 import { type AgentAsk, type Decision, SUGGEST, SUGGEST_PARAMETERS, suggestedText } from "./suggestion.ts";
+import { oldScript, sessionPrompt, sessionWake } from "./teamwork.ts";
 import {
 	ALL,
 	addUsage,
@@ -86,6 +87,7 @@ import {
 	fromPiUsage,
 	type MemberId,
 	type PiUsage,
+	type SessionFacts,
 	type StallReport,
 	type SwarmPlan,
 	type SwarmSnapshot,
@@ -220,8 +222,6 @@ export interface LiveSwarm extends SwarmSource {
 	finish(summary: string, blocker?: string): Promise<Ended | { refused: string; endTurn?: boolean }>;
 	/** Milliseconds left in a timed run; undefined without a time limit. */
 	timeLeftMs?(): number | undefined;
-	/** The coordinator's swarm_finish rule, with the time left in a timed run. */
-	finishRule?(): string;
 	stopMember(id: MemberId): Promise<string>;
 	post(draft: {
 		to?: string[];
@@ -266,13 +266,8 @@ export interface LiveSwarm extends SwarmSource {
 	/** The whois of this session's agent: who a name on the board is, from the run and its contacts, and who has a skill. */
 	whois?(name: string): string;
 	whoCan?(skill: string): string;
-	/**
-	 * What SWARM.md has for this session: the coordinator's team and board or, in a run without one, the
-	 * section `session`. Its agent's soul comes in a section of its own.
-	 */
-	sessionPrompt?(): string;
-	/** SWARM.md's `wake: coordinator` (the finish rule and the next action) or `wake: session`, sent with its board posts. */
-	sessionWake?(): string;
+	/** What the run tells this session's agent about itself, as things are now. What it makes of that is its own (teamwork.ts). */
+	facts(): SessionFacts;
 }
 
 export type SwarmFactory = (
@@ -1013,12 +1008,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (entries.some((e) => e.from === USER)) userAsked = true;
 			const left = live?.timeLeftMs?.();
 			const clock = left === undefined ? "" : ` · about ${Math.round(left / 60_000)} minutes remain`;
-			const wake = live?.sessionWake ? live.sessionWake() : (live?.finishRule?.() ?? "");
 			const posts = entries.length
 				? [
 						`Board posts for you (@${live ? sessionOf(live.snapshot().plan) : "coordinator"})${resumed ? ", that turn's again and any since" : ""}${clock}:`,
 						entries.map((e) => formatEntry(e, live?.ns)).join("\n\n"),
-						...(wake ? [wake] : []),
+						...(live ? [sessionWake(live.facts())] : []),
 					]
 				: [];
 			pi.sendMessage(
@@ -1203,10 +1197,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const lacking = lack
 				? [`The members started from the last commit, so they do not have what is not committed here: ${lack}.`]
 				: [];
-			const prompt = swarm.sessionPrompt?.() ?? "";
+			const script = oldScript(ctx.cwd);
+			if (script) ctx.ui.notify(script, "warning");
+			const prompt = sessionPrompt(swarm.facts());
 			if (!coordinated)
 				return [
-					...(prompt ? [prompt, "\n\n"] : []),
+					prompt,
+					"\n\n",
 					`Started swarm ${plan.id} (${swarm.runId}) without a coordinator. Its briefs are the user's, #${briefs[0]}–#${briefs.at(-1)} on the board, ${snap.plan.boardPath}.`,
 					"The members share out the work among themselves, and the run ends by itself once it is done and checked.",
 					`You are @${sessionOf(plan)} on their board: read_board shows it, post_message writes there, and what they write to you starts a turn here. What they write to the user and how the run ends show here too.`,
@@ -1214,16 +1211,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					...(policy.always ? [MORE_WORK] : []),
 					...lacking,
 				].join(" ");
-			// One finish rule, from the controller: the coordinator's prompt ends with it, or it is stated
-			// here when a controller's prompt leaves it out.
-			const rule = swarm.finishRule?.() ?? "Call swarm_finish once @verifier has signed off.";
 			return [
-				...(prompt ? [prompt, "\n\n"] : []),
+				prompt,
+				"\n\n",
 				`Started swarm ${plan.id} (${swarm.runId}). Briefs are posted as #${briefs[0]}–#${briefs.at(-1)}; the board is ${snap.plan.boardPath}.`,
 				"Members are starting now. Nothing has landed or been verified yet, so the run is not done. Reply in one line and end your turn; members' posts will wake you.",
 				...lacking,
 				"Members will @mention you on the board, and their posts arrive here as messages. Use post_message to relay the user's instructions (mention the member) and read_board to catch up.",
-				...(prompt.includes(rule) ? [] : [rule]),
 				`Propose the merge${policy.merge === "user" ? " for the user to run" : ""} in swarm_finish's summary. Do not edit the members' files yourself.`,
 			].join(" ");
 		};
@@ -1823,7 +1817,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			);
 			if (!swarm.takesUserPosts)
 				lines.push(
-					"To post from there too, set userPosts to direct (docs/swarm-md.md), or unmount them, mount them again and accept.",
+					"To post from there too, set userPosts to direct (docs/agents.md), or unmount them, mount them again and accept.",
 				);
 			ctx.ui.notify(lines.join("\n"), "info");
 		};
