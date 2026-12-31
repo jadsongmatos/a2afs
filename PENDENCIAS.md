@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 26 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 31 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Para continuar
 
@@ -40,10 +40,11 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)).
 4. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
 5. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
+6. Passar os testes para o Pi mais novo e tirar os quatro avisos novos do `npm audit`, que não chegam a quem instala o swarmfs ([manutenção](#manutenção)).
 
 ### Nunca testado
 
-- Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
+- Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 a 31 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria. Os pedidos entre eles eram de uma cópia ou de uma revisão, ou só um aviso.
 - Entre duas máquinas de verdade, e no macOS.
 
 ### Decisões suas
@@ -51,6 +52,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - **Entrega a uma máquina fora do ar** (item 9). Recomendação: só quando houver duas máquinas em uso.
 - **A2A por HTTP com agentes que não são o Pi** (item 10). Recomendação: esperar haver um.
 - **Renomear o repositório** `a2afs` para `swarmfs`, e depois trocar a linha de instalação.
+- **A memória dos agentes.** A comparação com o MEMORY.md do OpenClaw deu três ideias, ainda sem resposta sua: trocar uma nota errada em vez de só acrescentar outra, lembrar o agente de guardar o que importa antes de o Pi resumir a conversa, e o nome `MEMORY.md` em vez de `memory.md`.
 - **Deixar um agente de plantão** para o outro computador. Hoje ele só fica no ar enquanto a execução dele roda, e o jeito é dar um prazo a ela (`timeLimitMinutes`; ver [docs/computers.md](docs/computers.md#use-its-agents)). Recomendação: um comando para isso só se o prazo incomodar no uso.
 
 ### Como trabalhar
@@ -62,7 +64,7 @@ npm ci
 npm run check
 ```
 
-O `npm run check` roda o lint, os tipos e os testes com um modelo falso, sem chave. Os testes com plan9port e FUSE só rodam onde os dois estão instalados. Para experimentar a extensão, `pi -e .`.
+O `npm run check` roda o lint, os tipos e os testes com um modelo falso, sem chave. A CI faz o mesmo, só no Node mais novo, hoje o 26. Os testes com plan9port e FUSE só rodam onde os dois estão instalados. Para experimentar a extensão, `pi -e .`.
 
 ## Fase 0
 
@@ -93,19 +95,20 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
 
 ### Manutenção
 
-- **Node 24:** `npm ci` e `npm run check` passaram no Node 24.24.0. Foi antes de restringir as trocas ao pi-coding-agent, o que não muda as versões instaladas: o lockfile é o mesmo.
-- **`npm audit`:** sem vulnerabilidades. As 3 que havia, todas em dependências de desenvolvimento, vinham do minimatch 11.0.9 e do semver 7.8.5, que o `@earendil-works/pi-coding-agent` 1.9.1 fixa. O `overrides` do `package.json` troca os dois só dentro dele, pelo minimatch 11.0.13 e pelo semver 7.8.6. Nenhum outro pacote usa os dois.
+- **Node:** a CI testa só no mais novo, o 26, desde 31 de dezembro de 2026, por escolha do usuário. Antes, testava no 22 e no 24. Quando sair outro, é trocar o `node-version` nos dois lugares do `.github/workflows/ci.yml`. O `package.json` continua aceitando do 22.19 em diante, como o Pi, mas nada mais confere as versões antigas.
+- **`npm audit`:** em 31 de dezembro, quatro avisos novos, um deles grave, todos em dependências de desenvolvimento, que vêm com o Pi: o `ws` (consertado no 8.23.4), o `minimatch` (no 11.0.25), o `@isaacs/nonrecursive-glob-match` e o próprio Pi, por usar o `minimatch`. Quem instala o swarmfs não recebe nenhum: o `npm audit --omit=dev` não acha nada.
+- **As trocas do `overrides`:** as 3 vulnerabilidades que havia antes, também de desenvolvimento, vinham do minimatch 11.0.9 e do semver 7.8.5, que o `@earendil-works/pi-coding-agent` 1.9.1 fixa. O `overrides` do `package.json` troca os dois só dentro dele, pelo minimatch 11.0.13 e pelo semver 7.8.6. Nenhum outro pacote usa os dois.
 - **Quando tirar as trocas:**
-  - minimatch: a `main` do pi já fixa o 11.0.13. A troca sai quando uma versão do pi trouxer isso e o swarmfs passar a usá-la.
-  - semver: a `main` do pi ainda fixa o 7.8.5, em `packages/coding-agent` e em `apps/p4`. A troca fica até o pi atualizar.
+  - semver: o pi 1.12.0, de 25 de dezembro, já traz o 7.8.6. A troca sai quando o swarmfs passar a usá-lo.
+  - minimatch: o pi 1.12.0 traz o 11.0.13, que também tem avisos agora. A troca fica, com o 11.0.25 ou mais novo, até o pi atualizar.
 - **Por que não um fork do pi-coding-agent:** ele fica dentro do monorepo `earendil-works/pi`, e o npm não instala um pacote de dentro de um monorepo direto do git. O fork teria de ser publicado no npm com outro nome e atualizado a cada versão do pi. Além disso, o swarmfs declara o pi-coding-agent como `peerDependency`: quem usa o swarmfs roda o pi que tem instalado, então o fork só mudaria o ambiente de desenvolvimento.
-- **Verificar depois se o pi já resolveu:** não foi aberta issue nem PR no pi. Para ver se a versão mais nova do pi-coding-agent já traz o minimatch 11.0.13 ou mais novo e o semver 7.8.6 ou mais novo:
+- **Verificar depois se o pi já resolveu:** não foi aberta issue nem PR no pi. Para ver o que a versão mais nova do pi-coding-agent traz:
 
   ```sh
   npm view @earendil-works/pi-coding-agent@latest version dependencies.minimatch dependencies.semver
   ```
 
-  Em 18 de dezembro de 2026, a mais nova era a 1.10.0, ainda com minimatch 11.0.9 e semver 7.8.5. Quando uma versão trouxer as duas correções e tiver pelo menos 3 dias de publicada, por causa do `check:lockfile`, atualizar o pi-coding-agent do swarmfs para ela e tirar o `overrides`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
+  Em 31 de dezembro de 2026, a mais nova é a 1.12.0, e os testes usam a 1.9.1. Uma versão nova só entra com pelo menos 3 dias de publicada, por causa do `check:lockfile`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
 
 ## Fase 1
 
@@ -811,7 +814,7 @@ Limites:
 - Um resultado não segue para um terceiro computador.
 - Os commits feitos depois de receber uma parte contam para ela pelo horário.
 - O resultado de um verificador numa tarefa encaminhada também chega ao coordenador e pode contar como aval.
-- Falta testar entre duas máquinas e com um modelo de verdade: nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum agente dividiu nem encaminhou uma tarefa.
+- Falta testar entre duas máquinas e com um modelo de verdade: nas [execuções de 24 a 31 de dezembro](#execução-com-modelo-de-verdade), nenhum agente dividiu nem encaminhou uma tarefa.
 
 ## Um agente apresenta outro
 
