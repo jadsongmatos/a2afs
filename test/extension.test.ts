@@ -34,6 +34,7 @@ import { planMember } from "../src/plan.ts";
 import type { SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
 import { Remote } from "../src/remote/service.ts";
+import { shorten } from "../src/request.ts";
 import { FixtureSource } from "../src/source.ts";
 import { type BoardEntry, ZERO_USAGE } from "../src/types.ts";
 import { plainTheme } from "../src/ui/plain.ts";
@@ -92,6 +93,8 @@ function fakeFactory(
 		endOnItsOwn?: () => void;
 		leftMs?: number;
 		refusal?: { refused: string; endTurn?: boolean };
+		/** What else the results of a finished run say. */
+		ended?: { output: { dir: string; whole?: string; error?: string } };
 		/** SWARM.md's wake: coordinator, as the controller renders it; unset, the fake has none. */
 		wake?: string;
 		/** Why the swarm's files cannot be mounted; unset, they can. */
@@ -102,6 +105,7 @@ function fakeFactory(
 		drafts?: Parameters<LiveSwarm["post"]>[0][];
 		/** The work that the coordinator's teammates have not opened to it. */
 		closed?: ReturnType<NonNullable<LiveSwarm["closed"]>>;
+		teamBranch?: string;
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -154,7 +158,7 @@ function fakeFactory(
 				if (seen.leftMs !== undefined && !blocker) return { refused: "swarm_finish refused: keep going" };
 				log.push(`finish ${summary}${blocker ? ` (blocker: ${blocker})` : ""}`);
 				f.stop();
-				return { totals: { ...ZERO_USAGE, costUsd: 0.01 }, outcome: "done" };
+				return { totals: { ...ZERO_USAGE, costUsd: 0.01 }, outcome: "done", ...seen.ended };
 			},
 			timeLeftMs: () => seen.leftMs,
 			finishRule: () =>
@@ -176,6 +180,9 @@ function fakeFactory(
 				posts.push(e);
 				log.push(`post ${d.text}${"card" in d ? ` with ${d.card}` : ""}`);
 				return e;
+			},
+			get teamBranch() {
+				return seen.teamBranch;
 			},
 			closed: () => seen.closed ?? { work: () => undefined, commits: () => undefined },
 			withCard: async (d) => (d.introduces ? { ...d, card: `the card of ${d.introduces}` } : d),
@@ -612,7 +619,24 @@ describe("extension wiring", () => {
 		expect(posted.content[0]?.text).not.toContain("card");
 		await expect(f.swarmPlan()).rejects.toThrow(/already running/);
 		const done = await f.tool("swarm_finish", { summary: "merged" });
-		expect(done.content[0]?.text).toContain("finished (done)");
+		expect(done.content[0]?.text).toBe("Swarm finished (done). Cost $0.010. Branches are kept for the merge.");
+	});
+
+	it("says at the end of a run without git where the files are, for the user to be told", async () => {
+		const dir = "/p/swarm-output/run";
+		for (const [output, says] of [
+			[{ dir }, `The members' files are in ${dir}, a folder for each. Tell the user where.`],
+			[
+				{ dir, whole: "verifier", error: "could not copy worker-1/a.py (EACCES)" },
+				`The members' files are in ${dir}, a folder for each; verifier/ there has all of the work together. Tell the user where. Not all of them: could not copy worker-1/a.py (EACCES).`,
+			],
+		] as const) {
+			const f = fakePi();
+			await f.swarmPlan();
+			f.seen.ended = { output };
+			const done = await f.tool("swarm_finish", { summary: "done" });
+			expect(done.content[0]?.text).toBe(`Swarm finished (done). Cost $0.010. ${says}`);
+		}
 	});
 
 	it("the coordinator's tools ask for work, hand it on and find who can do it, as a member's do", async () => {
@@ -631,7 +655,16 @@ describe("extension wiring", () => {
 		// A list of names that is written as one text is a list.
 		await f.tool("post_message", { text: "hi", to: ["[@worker-1, @worker-2]"] });
 		expect(f.seen.drafts?.at(-1)).toEqual({ text: "hi", to: ["worker-1", "worker-2"] });
+		// The board of this test posts each brief as a message, as a run does for one that is sent again as it starts.
+		const went = await f.tool("post_message", { text: "hi", to: ["worker-1"], kind: "brief" });
+		expect(went.content[0]?.text).toBe(
+			"Posted #4 to @worker-1, as a message: they have their brief from the plan, and a second one would ask for the same work twice.",
+		);
 		expect((await f.tool("whois", { skill: "docs" })).content[0]?.text).toBe("who can docs");
+		// Nor are those that say there is nothing.
+		await f.tool("post_message", { text: "hi", introduces: "None", share: "none", review: "N/A" });
+		expect(f.seen.drafts?.at(-1)).toEqual({ text: "hi" });
+		await expect(f.tool("whois", { name: "none", skill: "None" })).rejects.toThrow("skill");
 		await expect(f.tool("whois", {})).rejects.toThrow("Give a name to look up, or a skill.");
 	});
 
@@ -1064,6 +1097,19 @@ describe("a coordinator waiting for members", () => {
 		expect(call("sleep 5")?.terminate).toBeUndefined();
 		expect(call("while true; do sleep 2; done")?.terminate).toBeUndefined();
 		expect(call("sleep 0.5")).toMatchObject({ block: true, terminate: true });
+		// And so does its third try at the members' work, which no post can stop while its turn goes on.
+		f.handlers.get("agent_settled")?.({}, f.ctx);
+		f.handlers.get("agent_start")?.({}, f.ctx);
+		const write = () =>
+			f.handlers.get("tool_call")?.({ toolName: "write", input: { path: "a.py" } }, f.ctx) as unknown as Blocked;
+		for (let i = 0; i < 2; i++) {
+			const tried = write();
+			expect(tried?.reason).toMatch(/^Refused: the swarm that is running .* only when the user asks you to\.$/);
+			expect(tried?.terminate).toBeUndefined();
+		}
+		const last = write();
+		expect(last).toMatchObject({ block: true, terminate: true });
+		expect(last?.reason).toContain("That is 3 calls in this turn that brought nothing: members' posts reach you only");
 	});
 
 	it("tells sleeps from other commands by the commands bash runs, not the text", () => {
@@ -1231,6 +1277,9 @@ describe("the turn-end abort and the user's queued input", () => {
 		expect(f.userMessages).toHaveLength(before);
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(f.userMessages.slice(before)).toEqual(["@worker-1 also add a README\n\nand a LICENSE"]);
+		// They are the user's words, whoever sends them: that turn may write what they ask for.
+		const write = { toolName: "write", input: { path: "LICENSE" } };
+		expect(f.handlers.get("tool_call")!(write, f.ctx)).toBeUndefined();
 		expect(f.notes.at(-1)).toBe("swarmfs ended that turn; your queued message is sent now.");
 		// Only once.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
@@ -1402,22 +1451,33 @@ describe("finishing and planning", () => {
 
 	it("the turn that plans a swarm writes no file: the members start from the last commit, without it", async () => {
 		const f = fakePi({ always: false });
-		const call = (toolName: string) =>
-			f.handlers.get("tool_call")!({ toolName, input: { path: "answer.txt" } }, f.ctx) as unknown as
+		const call = (toolName: string, input: Record<string, string> = { path: "answer.txt" }) =>
+			f.handlers.get("tool_call")!({ toolName, input }, f.ctx) as unknown as
 				| { block: boolean; reason: string }
 				| undefined;
+		const run = (command: string) => call("bash", { command });
 		// Without a swarm to plan, this session's agent writes as it likes.
 		expect(call("write")).toBeUndefined();
+		expect(run("echo 5 > answer.txt")).toBeUndefined();
 		await f.commands.get("swarm")?.handler("Build gguf-peek", f.ctx);
-		for (const tool of ["write", "edit"]) {
-			expect(call(tool)).toMatchObject({ block: true });
-			expect(call(tool)?.reason).toMatch(/^Refused: this turn only plans the swarm, .* Call swarm_plan now\.$/);
+		for (const held of [
+			call("write"),
+			call("edit"),
+			// Nor one that is for agents: the members would start without it.
+			call("write", { path: "AGENTS.md" }),
+			run("echo 5 > answer.txt"),
+		]) {
+			expect(held).toMatchObject({ block: true });
+			expect(held?.reason).toMatch(/^Refused: this turn only plans the swarm, .* Call swarm_plan now\.$/);
 		}
 		expect(call("read")).toBeUndefined();
-		// The reminder is still for the plan. Once there is one, or no more try, it writes again.
+		expect(run("git status && python3 answer.py > /dev/null")).toBeUndefined();
+		// The reminder is still for the plan. Once there is one, the work is the run's until it is over.
 		f.handlers.get("agent_settled")?.({}, f.ctx);
 		expect(call("write")).toMatchObject({ block: true });
 		await f.swarmPlan();
+		expect(call("write")?.reason).toMatch(/^Refused: the swarm that is running does the work/);
+		await f.commands.get("swarm")!.handler("stop", f.ctx);
 		expect(call("write")).toBeUndefined();
 	});
 
@@ -1941,6 +2001,13 @@ describe("work that the user asks for without /swarm", () => {
 		return systemPromptOptions.sections.swarm;
 	};
 	const settle = (f: ReturnType<typeof fakePi>) => f.handlers.get("agent_settled")!({}, f.ctx);
+	const run = (f: ReturnType<typeof fakePi>, command: string) => {
+		const held = f.handlers.get("tool_call")!({ toolName: "bash", input: { command } }, f.ctx);
+		return (held as unknown as { reason: string } | undefined)?.reason;
+	};
+	/** A turn that the user starts. */
+	const asks = (f: ReturnType<typeof fakePi>, text = "Build it") =>
+		f.handlers.get("input")!({ text, source: "interactive" }, f.ctx);
 
 	it("is planned as a swarm's: the session's agent has the tool, and is told so while none runs", async () => {
 		const f = fakePi();
@@ -1966,6 +2033,128 @@ describe("work that the user asks for without /swarm", () => {
 		expect(await told(alone, { cwd })).toContain("This folder is not a git repository");
 	});
 
+	it("goes to each member in the user's own words, with what the agent asked back, and without what is over", async () => {
+		const f = fakePi();
+		const request = () => f.seen.opts!.plan.request;
+		/** A turn that the user starts, which ends with this reply. */
+		const turn = async (text: string, reply: string, more: { stopReason?: string } = {}, end: object = {}) => {
+			await asks(f, text);
+			f.handlers.get("agent_start")!({}, f.ctx);
+			f.handlers.get("message_end")!(
+				{ message: { role: "assistant", content: [{ type: "text", text: reply }], ...more } },
+				f.ctx,
+			);
+			f.handlers.get("agent_settled")!(end, f.ctx);
+		};
+		const stop = () => f.commands.get("swarm")!.handler("stop", f.ctx);
+		const start = (prompt: string) =>
+			f.handlers.get("before_agent_start")!(
+				{ messageType: "user", prompt, systemPromptOptions: { sections: {} } },
+				f.ctx,
+			);
+		await turn("What does table.py do?", "It reads a table.");
+		await turn("Write roman.py", "Lower case too?");
+		// What they write to another agent is not asked of this one.
+		const env = { PI_CODING_AGENT_DIR: agentFolder };
+		const other = makeHome("nova", env);
+		onTestFinished(() => rmSync(other, { recursive: true, force: true }));
+		expect(await asks(f, "@nova only the standard library")).toEqual({ action: "handled" });
+		await asks(f, "yes");
+		await f.swarmPlan();
+		expect(request()).toBe("User: Write roman.py\n\nAgent: Lower case too?\n\nUser: yes");
+		await stop();
+
+		// That run had it. What the model says of the user's words is not theirs.
+		await f.tool("swarm_plan", { ...f.planArgs(), request: "Whatever the model says" });
+		expect(request()).toBeUndefined();
+		await stop();
+
+		// A turn that failed, or that the user stopped, answered nothing.
+		await turn("Write a.py", "", { stopReason: "error" });
+		await turn("with tabs", "Shall I", {}, { aborted: true });
+		await asks(f, "and a test");
+		await f.swarmPlan();
+		expect(request()).toBe("User: Write a.py\n\nUser: with tabs\n\nUser: and a test");
+		await stop();
+
+		// Nor did one that was to plan it and only talked of a plan.
+		await turn("Write b.py", "", {}, { aborted: true });
+		call(f, "write", "b.py");
+		await turn("Go on", "I will make a plan with two workers.");
+		await f.swarmPlan();
+		expect(request()).toBe("User: Write b.py\n\nUser: Go on");
+		await stop();
+
+		// A skill or a prompt template, as Pi writes it out, and the goal of /swarm as it was typed.
+		await asks(f, "/feature json");
+		await start("Add a --json flag");
+		await f.swarmPlan();
+		expect(request()).toBe("Add a --json flag");
+		await stop();
+		await f.commands.get("swarm")!.handler("/srv/app needs a README", f.ctx);
+		await start(f.userMessages.at(-1)!);
+		await f.swarmPlan();
+		expect(request()).toBe("/srv/app needs a README");
+	});
+
+	it("goes on in the user's words when they change the plan, and ends when it is done in the session", async () => {
+		const f = fakePi();
+		const request = () => f.seen.opts!.plan.request;
+		const stop = () => f.commands.get("swarm")!.handler("stop", f.ctx);
+		await asks(f, "Write roman.py");
+		f.answer((c) => c.at(-1));
+		await f.swarmPlan();
+		await settle(f);
+		await asks(f, "with three workers");
+		f.answer((c) => c[0]);
+		await f.swarmPlan();
+		expect(request()).toBe(
+			"User: Write roman.py\n\n(The user did not start the plan that was made of this.)\n\nUser: with three workers",
+		);
+		await stop();
+
+		// A brief that they change in the dialog is their word too, and the later one.
+		(f.ctx.ui as unknown as { editor: () => Promise<string> }).editor = async () => " Use spaces \n";
+		await asks(f, "Use tabs");
+		choose(f, "Edit a brief", "@", "Start");
+		await f.swarmPlan();
+		const { members } = f.seen.opts!.plan;
+		const { id } = members.find((m) => m.brief === "Use spaces")!;
+		expect(request()).toBe(`Use tabs\n\n(In the plan, the user then changed the brief of @${id} to: Use spaces)`);
+		await stop();
+
+		await asks(f, "Write a.py");
+		f.answer((c) => c.at(-1));
+		await f.swarmPlan();
+		await settle(f);
+		await asks(f, "No team for that");
+		choose(f, "Do it in this session");
+		await f.swarmPlan();
+		await settle(f);
+		await asks(f, "Now b.py");
+		choose(f, "Start");
+		await f.swarmPlan();
+		expect(request()).toBe("Now b.py");
+		await stop();
+
+		// A saved plan has the words that it was saved with, whatever was typed since.
+		await asks(f, "How do I run it?");
+		const file = join(f.ctx.cwd, "plan.json");
+		for (const words of [undefined, " Write roman.py\n", "x".repeat(20_000)]) {
+			writeFileSync(file, JSON.stringify({ ...f.planArgs(), request: words }));
+			choose(f, "Start");
+			await f.commands.get("swarm")!.handler("plan plan.json", f.ctx);
+			expect(request()).toBe(words && shorten(words.trim()));
+			await stop();
+		}
+		// A session that is opened anew has another talk.
+		await asks(f, "Write c.py");
+		await f.handlers.get("session_start")!({ reason: "new" }, f.ctx);
+		choose(f, "Start");
+		await f.swarmPlan();
+		expect(request()).toBeUndefined();
+	});
+
 	it("is the session's own where the user wants it so, in `pi -p`, where nobody can start a swarm, and with no tool to plan one", async () => {
 		const f = fakePi({ always: false });
 		expect(f.active()).not.toContain("swarm_plan");
@@ -1984,6 +2173,9 @@ describe("work that the user asks for without /swarm", () => {
 		const f = fakePi();
 		const sub = join(f.ctx.cwd, "docs", "deep");
 		mkdirSync(sub, { recursive: true });
+		await asks(f);
+		// What the user asks for in the shell is done: it is no work for a swarm, until the agent is told to plan one.
+		expect(run(f, "rm -rf build && git commit -qam x")).toBeUndefined();
 		for (const tool of WRITES) {
 			expect(call(f, tool, "src/a.py")).toMatch(
 				/^Refused: a swarm does the work on this project's files, .* Call swarm_plan now\./,
@@ -1997,10 +2189,104 @@ describe("work that the user asks for without /swarm", () => {
 			expect(call(f, tool, join(tmpdir(), "notes.txt"))).toBeUndefined();
 		}
 		expect(call(f, "read", "src/a.py")).toBeUndefined();
+		// Then it does not write them in the shell instead. The user's commits are still its to make.
+		expect(run(f, "echo 'x = 1' > src/a.py")).toMatch(/^Refused: a swarm does the work/);
+		expect(run(f, "git commit -qam x")).toBeUndefined();
 		await f.swarmPlan();
-		expect(call(f, "write", "src/a.py")).toBeUndefined();
+		// Nor once the swarm has started, for the rest of the turn that planned it.
+		expect(call(f, "write", "src/a.py")).toMatch(/^Refused: the swarm that is running does the work/);
 		await f.commands.get("swarm")!.handler("stop", f.ctx);
-		expect(call(f, "write", "src/a.py")).toBeDefined();
+		expect(call(f, "write", "src/a.py")).toMatch(/^Refused: a swarm does the work/);
+	});
+
+	it("is not planned again in the turn that its run ended in, unless the user asked for something since", async () => {
+		for (const always of [true, false]) {
+			const f = fakePi({ always });
+			const turn = () => f.handlers.get("agent_start")!({}, f.ctx);
+			const ended = async (typed?: string) => {
+				turn();
+				await f.swarmPlan();
+				settle(f);
+				turn();
+				if (typed) await asks(f, typed);
+				await f.tool("swarm_finish", { summary: "Done" });
+			};
+			// The members' last post woke it: it ends the run, and then writes a file that they made, or merges it.
+			await ended();
+			expect(call(f, "write", "a.py")).toBe(
+				"Refused: the swarm has ended, and the user has asked you for nothing since it started, so change nothing in the project and plan no other swarm. What the members made is where the swarm left it: tell the user where, and end your turn.",
+			);
+			expect(run(f, "git log --oneline && python3 a.py")).toBeUndefined();
+			expect(run(f, "cat > a.py <<'EOF'\nx = 1\nEOF")).toMatch(/^Refused: the swarm has ended/);
+			expect(run(f, "git merge swarm/run/main")).toMatch(
+				/^Refused: the swarm has ended.* That is 3 calls in this turn that brought nothing\. Your turn ends here\.$/,
+			);
+			settle(f);
+			// It is not reminded of a plan.
+			expect(f.userMessages).toEqual([]);
+			// The next turn is as any other.
+			turn();
+			expect(call(f, "write", "a.py")?.startsWith("Refused: a swarm does the work") ?? false).toBe(always);
+			expect(run(f, "git merge swarm/run/main")).toBeUndefined();
+			f.handlers.get("agent_settled")!({ aborted: true }, f.ctx);
+
+			await ended("Finish, and copy the files here");
+			expect(call(f, "write", "a.py")).toBeUndefined();
+			settle(f);
+		}
+	});
+
+	it("is the run's while one goes: this session writes the project's files only when the user asks it to", async () => {
+		for (const policy of [{}, { always: false }, { coordinator: false }]) {
+			const f = fakePi(policy);
+			const input = (text: string, source = "interactive") => f.handlers.get("input")!({ text, source }, f.ctx);
+			const posts = (from: string) =>
+				f.seen.opts!.onSessionPosts!([{ seq: 9, ts: 0, from, to: [], kind: "message", text: "Fix it" }], {
+					triggerTurn: true,
+				});
+			const next = () => {
+				settle(f);
+				f.handlers.get("agent_start")!({}, f.ctx);
+			};
+			const refused =
+				/^Refused: the swarm that is running does the work on this project's files, .* end your turn now: their posts wake you\./;
+			await input("Build it");
+			await f.swarmPlan();
+			// What they asked for in this turn is the run's work now.
+			for (const tool of WRITES) {
+				expect(call(f, tool, "src/a.py")).toMatch(refused);
+				for (const own of ["AGENTS.md", ".pi/swarm.json"]) expect(call(f, tool, own), own).toBeUndefined();
+			}
+			next();
+			posts("worker-1");
+			expect(call(f, "edit", "README.md")).toMatch(refused);
+			// Nor does it in the shell, where it changes no more of the user's checkout either.
+			next();
+			f.seen.teamBranch = "swarm/run/main";
+			expect(run(f, "git show swarm/run/main:a.py && python3 a.py > /dev/null")).toBeUndefined();
+			expect(run(f, "echo 5 > answer.txt")).toMatch(refused);
+			expect(run(f, "git merge --no-ff swarm/run/worker-1")).toBe(
+				"Refused: git merge changes the user's own checkout, and that is not yours to change while the swarm runs. What its members land is on `swarm/run/main`: look at it with git log or git show. The user takes it from there once the run has ended. Run git merge here only when the user asks you to.",
+			);
+			// The third such try ends its turn, whichever way it tried.
+			expect(run(f, "sed -i s/a/b/ README.md")).toMatch(
+				/That is 3 calls in this turn that brought nothing.* Your turn ends here\.$/,
+			);
+			next();
+			await input("Fix the typo in the README, and commit it");
+			for (const tool of WRITES) expect(call(f, tool, "README.md")).toBeUndefined();
+			expect(run(f, "sed -i s/a/b/ README.md && git commit -qam typo")).toBeUndefined();
+			// That turn's, and no longer.
+			next();
+			expect(call(f, "edit", "README.md")).toMatch(refused);
+			// What they say to another agent is not asked of this one, and nor is what swarmfs itself sends it.
+			await input("@worker-1 fix the typo");
+			await input("Go on", "extension");
+			expect(call(f, "edit", "README.md")).toMatch(refused);
+			// They may ask it on the board.
+			posts("user");
+			expect(call(f, "edit", "README.md")).toBeUndefined();
+		}
 	});
 
 	it("gets one reminder when the session's agent tried to do it and planned nothing, and then the user is told", () => {
@@ -2199,7 +2485,7 @@ describe("/swarm hosts", () => {
 			] as const)
 				expect(call(tool, input)?.reason, tool).toMatch(/^Refused: .* says which other computers the user accepts/);
 			expect(call("bash", { command: "git status && ls ." })).toBeUndefined();
-			expect(call("write", { path: "hosts", content: "x" })).toBeUndefined();
+			expect(call("write", { path: ".pi/hosts", content: "x" })).toBeUndefined();
 		};
 		refused();
 		await f.swarmPlan();

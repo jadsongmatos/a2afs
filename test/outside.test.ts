@@ -60,6 +60,7 @@ describe("a post to an agent of another run", () => {
 		const asked = brief("Test the parser, as @helper would");
 		const got = await b.postBy("coordinator");
 		expect(got).toMatchObject({ kind: "brief", to: ["tester"] });
+		expect(got).not.toHaveProperty("told");
 		expect(b.board.unreadFor("helper")).toEqual([]);
 
 		// Its author cannot read this board, so what answers the brief is sent to them.
@@ -87,6 +88,7 @@ describe("a post to an agent of another run", () => {
 		const task = a.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Test the parser" });
 		const on = await a.member("worker-1").post({ to: ["tester"], kind: "brief", whole: true, text: "You know tests" });
 		expect(on.entry).toMatchObject({ ref: task.seq, whole: true, to: ["tester", "coordinator"], wake: [] });
+		expect(on.entry.told).toEqual(["coordinator"]);
 		const got = await b.postBy("worker-1");
 		expect(got).toMatchObject({ whole: true, to: ["tester"], text: withTask("You know tests", "Test the parser") });
 		expect(await b.status(got.seq)).toMatchObject({ agent: "tester", from: "worker-1", whole: "yes" });
@@ -108,7 +110,7 @@ describe("a post to an agent of another run", () => {
 		const there = await b.postBy("coordinator");
 		await b.member("tester").post({ to: ["helper"], kind: "brief", whole: true, ref: there.seq, text: "You do it" });
 		const on = await a.postBy("tester");
-		expect(on).toMatchObject({ to: ["coordinator"], wake: [], ref: task.seq, whole: true });
+		expect(on).toMatchObject({ to: ["coordinator"], told: ["coordinator"], wake: [], ref: task.seq, whole: true });
 		expect(await a.status(task.seq)).toMatchObject({
 			state: "working",
 			why: `@tester handed it on to @helper (task ${on.seq})`,
@@ -168,7 +170,7 @@ describe("a post to an agent of another run", () => {
 		const got = await b.postBy("worker-1");
 		for (const who of ["worker-1", "coordinator"])
 			await expect(
-				b.member("tester").post({ to: [who], kind: "brief", ref: got.seq, text: "You do it" }),
+				b.member("tester").post({ to: [who], kind: "brief", whole: true, ref: got.seq, text: "You do it" }),
 			).rejects.toThrow(`Post not sent: @${who} had this work before you, and nobody gets the same work twice`);
 
 		// A board that does not check it does not get past the one it writes to.

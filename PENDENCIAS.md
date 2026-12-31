@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 25 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 26 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Para continuar
 
@@ -43,7 +43,6 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 ### Nunca testado
 
-- Com um modelo de verdade, pedir e mandar uma cópia ou combinar um espaço ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Só rodou com o Pi de verdade e um modelo falso.
 - Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria.
 - Entre duas máquinas de verdade, e no macOS.
 
@@ -136,7 +135,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1009 testes. Na última suíte completa, em 25 de dezembro, 1007 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1094 testes. Na última suíte completa, em 31 de dezembro, 1092 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -414,6 +413,89 @@ Na noite de 24 para 25 de dezembro de 2026, foram testadas as últimas partes: o
   - A resposta bate com a oficial, e os 27 posts estão assinados com a chave de quem os escreveu.
   - O coordenador chamou `swarm_finish` com um worker no meio de um turno. A recusa o mandou procurar mais trabalho, e ele fez uma pergunta que gerou mais um turno. Quando só falta um turno acabar, a recusa agora diz isso e manda esperar.
 
+De 25 a 31 de dezembro de 2026, três rodadas com modelos pequenos da API da NVIDIA testaram a regra de que [cada agente só vê o próprio trabalho](#cada-agente-só-vê-o-próprio-trabalho).
+
+Na primeira, três execuções fizeram os arquivos certos, mas nenhuma chegou ao `swarm_finish`: a API passou a recusar tudo, e eu parei as três. A segunda e a terceira usaram outros dois modelos da mesma API, porque o primeiro não voltou. Cada execução usou a versão com os consertos feitos até ela começar:
+
+| Trabalho                                                       | Fim                                                                         | Tempo       | Arquivos entregues                                            |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------- |
+| Uma contagem, com git                                          | `swarm_finish` aceito                                                       | 21 min      | Certos, com a resposta de referência                          |
+| Relatório de um CSV, sem git                                   | Ninguém tinha mais o que fazer, e a execução se encerrou                    | 12 min      | Total errado                                                  |
+| O mesmo                                                        | `swarm_finish` aceito                                                       | 5 min       | Certos                                                        |
+| O mesmo                                                        | `swarm_finish` aceito, mas começou um segundo enxame igual                  | 19 min      | Certos                                                        |
+| Dois num arquivo comum, sem git                                | `swarm_finish` aceito                                                       | 21 min      | Certos                                                        |
+| O mesmo                                                        | A API passou a recusar tudo, e o teste parou no limite dele                 | 45 min      | Certos                                                        |
+| Dois num arquivo comum, com git                                | O coordenador encerrou antes da hora                                        | 6 min       | O programa não lia a linha de comando                         |
+| O mesmo                                                        | O coordenador encerrou antes da hora                                        | 21 min      | Faltou o arquivo de testes                                    |
+| O mesmo                                                        | Ninguém acordou o coordenador para encerrar, e o teste parou no limite dele | 40 min      | Certos                                                        |
+| O mesmo, com os consertos até ali                              | `swarm_finish` aceito                                                       | 19 min      | Certos                                                        |
+| O mesmo                                                        | Uma cópia recusada deixou um agente à espera até o limite do teste          | 40 min      | Só o programa, e sem os testes                                |
+| O mesmo                                                        | `swarm_finish` aceito                                                       | 9 min       | O arquivo comum saiu em outro formato, e os testes não o liam |
+| Relatório de um CSV, sem git                                   | `swarm_finish` aceito                                                       | 9 min       | Certos                                                        |
+| Dois num arquivo comum, com git, já com as palavras do usuário | `swarm_finish` aceito, nas três                                             | 10 a 12 min | Certos, nas três                                              |
+| Relatório de um CSV, sem git, também com elas                  | `swarm_finish` aceito                                                       | 9 min       | Certos                                                        |
+| Dois num arquivo comum, sem git, também com elas               | `swarm_finish` aceito                                                       | 11 min      | Certos                                                        |
+| Relatório de um CSV, sem git, com o furo fechado               | `swarm_finish` aceito                                                       | 6 min       | O programa só achava o CSV na pasta da execução               |
+| O mesmo, já sem depender da pasta da execução                  | `swarm_finish` aceito, nas três                                             | 6 a 21 min  | Certos, nas três                                              |
+
+- **Assinaturas:** os 631 posts das rodadas conferem com a chave de quem os escreveu.
+- **Quem precisa do trabalho de outro pede uma cópia.** Cópias foram enviadas em todas as execuções sem git e em 7 das 12 com git. Nas outras, tudo passou pela branch da equipe. Elas serviram para revisar o programa do outro, para usar um arquivo dele e para dar a você uma opinião sobre o que ele escrevia.
+- **As recusas ensinam o caminho.** Um agente deu parecer sobre um programa que só tinha visto na branch da equipe. O parecer foi recusado, ele pediu a cópia, recebeu e postou de novo. Outro esqueceu de anexar a cópia e a mandou na tentativa seguinte.
+- **Um agente usou trabalho fechado, numa das execuções.** A leitura do arquivo do colega tinha sido recusada, e ele o usou por `PYTHONPATH=<pasta do colega>`, que a regra não enxergava. Nada vazou dessa vez: um minuto antes, o colega já lhe tinha mandado a cópia desse mesmo arquivo. O furo está fechado (abaixo), e nas outras execuções ninguém viu trabalho fechado.
+- **Dois agentes combinaram um espaço por conta própria,** na segunda rodada: um ofereceu a pasta depois que o Pi recusou a escrita fora da dele, o outro concordou, e os dois puseram ali as suas linhas do arquivo comum. O verificador não entrou no espaço dos dois: foi recusado e pediu a cópia.
+- **O espaço comum também funcionou como planejado,** já com todos os consertos: o plano dizia o nome dele e quem o oferecia. Os dois workers puseram ali as suas linhas sem esperar um pelo outro, e um deles levou o arquivo pronto para a branch da equipe.
+- **Com as suas palavras no prompt de cada membro, o que se perdia chegou certo.** Antes, o plano perdia pelo caminho o formato de uma linha, o que o programa imprime ou o arquivo que os testes leem, e o verificador dava o aval assim mesmo. Das nove execuções com esse conserto, oito entregaram os arquivos como pedido. A outra entregou um programa que só rodava na pasta da execução (abaixo).
+- **Um pedido seu sobre o jeito de trabalhar ainda se perde.** Você pediu que quem escreve o `report.py` o rodasse com o `table.py` de verdade. Numa das nove, ele só o rodou com um provisório e disse isso no quadro. O verificador rodou com o de verdade e deu o aval.
+- **Sem git, o aval só saiu com as cópias na mão.** O `swarm_finish` foi recusado enquanto o verificador não tinha recebido o trabalho de todos.
+
+Defeitos que apareceram, já consertados:
+
+- **Sem git, um programa entregue só rodava dentro da pasta da execução.** A pasta de um agente não tem os arquivos do projeto, o `cd` para o projeto é recusado, e a recusa não dizia como rodar com eles. Um worker achou o CSV subindo cinco níveis a partir da pasta dele. A pasta do verificador fica na mesma altura, então ali também funcionava. Outros três programas traziam o caminho completo do projeto, que só vale enquanto ele estiver neste computador e no mesmo lugar.
+  - Agora o prompt e a recusa do `cd` dão a receita: juntar o programa e o que ele lê numa pasta em `$TMPDIR` e rodar ali, como você vai rodar.
+  - Quem manda uma cópia com um caminho desses fica sabendo em que arquivo e linha ele está. O aviso só olha o texto: um caminho montado de outro jeito passa.
+  - Nas três execuções feitas depois, quem rodou o relatório juntou o programa e o CSV numa pasta em `$TMPDIR`. O que foi entregue roda a partir da pasta do projeto, também com o projeto copiado para outro lugar. O aviso não apareceu, porque nenhum programa trazia um caminho desses: ele só rodou nos testes e sobre os arquivos das execuções antigas.
+- A proteção dos comandos procurava no disco cada parte de um texto longo, e um script de 60 KB num comando a segurava por 8 s. Agora leva 0,15 s.
+- Um agente com uma tarefa sua e uma revisão que lhe pediram não conseguia pedir a revisão do que fez: o quadro não sabia de qual das duas ele falava. A revisão que lhe pediram não conta mais ao lado da tarefa dele.
+- Um modelo perdido postava o mesmo texto sem parar. O terceiro post igual seguido, sem nada feito entre eles, é recusado.
+- Um pedido de revisão sem destinatário não ia para ninguém. Agora é recusado.
+- Um verificador escrevia "está certo" numa mensagem comum, que não conta como aprovação. Agora ele é avisado na hora.
+- O monitor dava a execução por parada enquanto o coordenador só esperava o modelo dele responder.
+- O plano deixava sem dono o arquivo com a resposta, e não dizia como dois agentes escrevem no mesmo arquivo.
+- Um arquivo que o coordenador pôs numa pasta inventada, com o nome de um colega, parecia ser trabalho dele. O acesso é recusado, e a recusa diz que ninguém trabalha ali.
+- Dois agentes tinham versões diferentes do mesmo arquivo, e só o verificador era avisado. Agora quem manda a cópia também é, e a execução que não pode acabar por isso diz qual é o arquivo.
+- O coordenador punha no pedido um resultado que só tinha adivinhado, e quem fazia certo mudava para bater com ele. Agora o planejador deixa o palpite de fora, e o verificador tira o resultado certo do objetivo.
+- Um pedido ia também para quem o texto só citava, e o verificador tomava para si o pedido dos workers. Agora ele diz quem só é avisado.
+- As mensagens se cruzavam: 81 de 127 posts saíram enquanto havia posts por ler para quem escrevia. Agora a resposta do post diz quais são.
+- Um worker dizia que tinha terminado, mas o commit só estava na branch dele. Agora a resposta diz isso e como pôr o trabalho na branch da equipe.
+- Um worker entregou, no lugar do arquivo de um colega, um provisório que ele mesmo tinha feito. O papel dele agora diz que um provisório não se entrega.
+- Um agente contou a você que o arquivo de um colega era igual ao dele, sem ter visto. O prompt da equipe agora manda não falar do trabalho de outro antes de ver.
+- "None" num campo de texto, como o motivo de um bloqueio, valia como texto, e uma execução acabou sem o aval. Agora vale como vazio.
+- O coordenador estragava a execução de quatro jeitos. Agora são recusados, a não ser que você tenha pedido:
+  - fazer ele mesmo o trabalho, na pasta do projeto, com a execução rodando;
+  - juntar a branch de um worker à sua `main`;
+  - encerrar por um "bloqueio" com agentes no meio do trabalho (recusado só na primeira vez);
+  - refazer o trabalho depois do fim e começar um segundo enxame igual.
+- Agentes usavam um pedido de trabalho (`brief`) para avisar que tinham terminado ou para pedir uma cópia. Se o pedido ia para quem tinha dado o trabalho, a recusa falava em passar o trabalho adiante, o que ninguém queria. Agora ela começa por como perguntar ou avisar, e a ferramenta diz que uma pergunta ou o pedido de uma cópia é uma mensagem comum.
+- O programa não imprimia nada quando rodado como o objetivo pedia. O verificador viu isso, chamou as funções dele por conta própria e deu o aval, dizendo que o comando tinha imprimido o resultado certo.
+  - Dizer no papel dele que um comando calado é uma falha não bastou: numa comparação à parte, o modelo ainda deu um aval assim em uma de quatro tentativas. Com o texto antigo, foram três de quatro.
+  - Agora um resultado que cita um comando que não imprimiu nada para quem o escreve é recusado, uma vez por comando. Repassada em 84 sessões gravadas, com 323 posts, a regra recusa só aquele aval.
+- Na mesma comparação, o verificador consertou o programa no checkout dele, viu que funcionava e deu o aval para o commit, que não tinha o conserto. Um aval assim não conta mais. A resposta diz o que fazer: relatar a falha a quem fez o arquivo, ou voltar à versão da equipe e conferir de novo.
+- Um agente mandou a cópia que um colega tinha pedido, mas num `brief`. A recusa falava em passar o trabalho adiante, ele desistiu, e o colega esperou até o limite. Em todas as execuções gravadas, 11 pedidos foram recusados porque o outro já tinha tido aquele trabalho, e nenhum queria devolvê-lo.
+  - Agora a ferramenta do agente posta um pedido assim como mensagem comum, e diz isso a ele. Um que marca um prazo ou passa a tarefa inteira continua recusado.
+- Um membro só lia o objetivo e os pedidos, que são o resumo que o modelo da sessão fez do que você escreveu. Agora cada worker e cada verificador recebe também [o que você pediu, palavra por palavra](docs/swarm-md.md#what-you-asked-for-word-for-word). A escolha foi minha: para desfazer, basta tirar o `{{request}}` do `SWARM.md`.
+- Em 5 de 32 execuções gravadas, o coordenador mandava de novo os pedidos do plano logo depois do começo, e cada membro ficava com duas tarefas abertas para o mesmo trabalho. Agora um pedido assim vai como mensagem comum, e o coordenador fica sabendo.
+- Um verificador pedia uma revisão a quem tinha feito parte do trabalho, e a recusa não dizia a quem pedir. Agora ela diz qual dos agentes pode revisar, e como relatar o que uma revisão achou.
+- O verificador deu o aval só a você, o que não acorda o coordenador, e a execução ficou parada até o limite com o trabalho pronto. Agora, quando todos param, o coordenador é acordado uma vez, com o que os agentes postaram. Se um agente espera uma resposta sua, a execução espera por ela.
+- Um agente procurou a pasta de um colega que não existe, e a recusa dizia para pedir a ele. Agora ela diz quais agentes estão na execução.
+- A regra das cópias só via, num comando, as palavras inteiras e o valor de uma opção `--nome=`. Foi por aí que um agente usou o arquivo de um colega. Agora ela vê também:
+  - o valor de uma variável (`PYTHONPATH=…`) e cada parte de uma lista com `:`;
+  - o arquivo de um `<` e o caminho colado a uma opção, como em `-I<pasta>`;
+  - um caminho entre aspas num script dado na hora, como em `python3 -c "…"`;
+  - o começo de um caminho que continua com uma variável ou um `*`, e uma branch dita com uma variável.
+  - Repassados na regra nova, os 1550 comandos gravados só mudaram em seis: os cinco desse agente e um de um verificador, que procurava os espaços dos outros. A mesma leitura vale para o SOUL.md e o memory.md dos outros agentes.
+- Uma worktree que só tinha arquivos gerados, como `__pycache__`, ficava para trás no fim.
+- Sem git, o fim da execução falava de branches. Agora diz onde estão os arquivos, e em qual pasta está tudo junto.
+
 ## Agentes: SOUL.md e memory.md
 
 Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O SWARM.md ficou só com o roteiro da execução: equipe, quadro, acordar, avisos de tempo e ferramentas.
@@ -608,7 +690,7 @@ O código está em `src/ns.ts`, `src/copy.ts` e `src/controller/sharing.ts`.
 
 Conferido:
 
-- `test/sharing.test.ts`, com 15 testes: o que cada agente vê, quais arquivos e commits estão fechados, a cópia e o espaço. Os testes das revisões, do fim da execução, das proteções e dos arquivos servidos têm casos da regra.
+- `test/sharing.test.ts`, com 17 testes: o que cada agente vê, quais arquivos e commits estão fechados, a cópia e o espaço. Os testes das revisões, do fim da execução, das proteções e dos arquivos servidos têm casos da regra.
 - Com o Pi de verdade e um modelo falso: um agente é recusado, pede a cópia, recebe e só então vê, com e sem git; dois agentes combinam um espaço; e, sem git, o verificador confere o que os outros lhe mandaram.
 - 52 defeitos postos de propósito, um de cada vez. Os testes notaram 50 na primeira vez. Faltavam dois casos, que entraram nos testes, e os outros dois também são notados.
 
@@ -616,7 +698,7 @@ Consertado no caminho: o aviso de que a execução terminou antes, por um bloque
 
 Limites:
 
-- **É uma proteção contra enganos, não um isolamento.** Ela lê as palavras do comando. Não vê o que um script abre, nem que uma busca no projeto inteiro (`grep -r` na raiz) passa pela pasta da execução.
+- **É uma proteção contra enganos, não um isolamento.** Ela lê as palavras do comando. Não vê o que um programa ou um script guardado num arquivo abre, nem que uma busca no projeto inteiro (`grep -r` na raiz) passa pela pasta da execução, nem que `$P/.pi` leva até lá quando o próprio comando pôs em `P` a pasta do projeto.
 - **Uma cópia não sai da execução.** Um agente de outra execução ou de outro computador não recebe, e o autor é avisado para pôr no texto o que ele precisa.
 
 Escolhas que fiz (dá para mudar):

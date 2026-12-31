@@ -69,6 +69,7 @@ const ENTRY_HEADERS = [
 	"review",
 	"copy",
 	"share",
+	"told",
 	"wake",
 	"id",
 	"pubkey",
@@ -207,6 +208,7 @@ export function entryText(e: BoardEntry, opts: { event?: boolean } = {}): string
 		...(e.ref ? [`Ref: ${e.ref}`] : []),
 		...(e.introduces ? [`Introduces: ${e.introduces}`] : []),
 		...workHeaders(e),
+		...(e.told ? [`Told: ${e.told.join(" ")}`] : []),
 		...(e.wake ? [`Wake: ${e.wake.join(" ")}`] : []),
 		...(opts.event === false ? [] : signatureLines(e.nostr)),
 	];
@@ -253,6 +255,7 @@ export function parseEntry(text: string): BoardEntry {
 	if (Number.isNaN(ts)) throw new Error(`Bad date ${date}`);
 	const ref = h.get("ref");
 	const introduces = introduced(h);
+	const told = h.get("told");
 	const wake = h.get("wake");
 	const nostr = signatureIn(h);
 	return {
@@ -265,6 +268,7 @@ export function parseEntry(text: string): BoardEntry {
 		...(ref ? { ref: positive("Ref", ref) } : {}),
 		...(introduces ? { introduces } : {}),
 		...parseWork(h),
+		...(told ? { told: namesIn(told) } : {}),
 		...(wake !== undefined ? { wake: namesIn(wake) } : {}),
 		...(nostr ? { nostr } : {}),
 	};

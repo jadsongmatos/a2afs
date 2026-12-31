@@ -309,7 +309,7 @@ describe("the agents of an accepted computer", () => {
 		expect(part.entry.to).toEqual(["helper"]);
 		// helper never heard of worker-1's task, and is still held to who had the work before.
 		await expect(
-			there.member("helper").post({ to: ["worker-1"], kind: "brief", ref: 2, text: "Test this for me" }),
+			there.member("helper").post({ to: ["worker-1"], kind: "brief", whole: true, ref: 2, text: "Test this for me" }),
 		).rejects.toThrow(
 			"@worker-1 had this work before you, and nobody gets the same work twice: #2 went from an agent elsewhere to @worker-1 to @tester to you.",
 		);

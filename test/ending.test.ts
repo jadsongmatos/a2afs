@@ -146,8 +146,14 @@ describe("what a run still lacks", () => {
 		const missing = "@verifier has not signed off on the last commit of `team` (bbbbbbb): ";
 		for (const [checks, why] of [
 			[[], "a sign-off is a post to @coordinator with kind result that names bbbbbbb"],
-			[[check({ at: A })], "its last sign-off (#9) was posted with its checkout at aaaaaaa, so it covers that"],
-			[[check({ ran: false })], "its last sign-off (#9) was posted at bbbbbbb, but none of its commands ran there"],
+			[
+				[check({ at: A })],
+				"its last sign-off (#9) was posted with its checkout at aaaaaaa, so it covers that commit, not bbbbbbb. @mention it to check bbbbbbb (each wake moves its checkout there) and to sign off with a post to @coordinator with kind result: a message does not count.",
+			],
+			[
+				[check({ ran: false })],
+				"its last sign-off (#9) was posted at bbbbbbb, but none of its commands ran on the files of that commit",
+			],
 			[[check({ named: false })], "its last sign-off (#9) was made at bbbbbbb but must name that commit."],
 			[[check({ found: "good", review: "1", of: [A] })], "its last review (#9) was not of all the work."],
 		] as [Check[], string][]) {
@@ -261,6 +267,27 @@ describe("what a run still lacks", () => {
 				who: ["verifier"],
 			},
 		]);
+		// Two workers with different files at one path: whatever a verifier finds, only they can change that.
+		const split = { text: "@worker-1 and @worker-2 have different versions of a.py", who: ["worker-1", "worker-2"] };
+		const both: TeamWork = { ...work, empty: [], makers: split.who, split };
+		const one = {
+			text: `${split.text}, and nobody can sign off while the run would deliver more than one. Whoever does not own the file deletes it from its folder, or puts its author's version there, then sends a new copy.`,
+			who: split.who,
+		};
+		expect(stillMissing(now({ work: both, checks: [] }))).toEqual([one]);
+		expect(stillMissing(now({ work: both, checks: [check({ at: "h2", of: "all" })] }))).toEqual([one]);
+		const fault = check({ seq: 12, found: "fault", at: "h1", of: ["worker-1"] });
+		expect(stillMissing(now({ work: both, checks: [fault] }))).toEqual([
+			one,
+			{
+				text: "@verifier found a fault in the work: see #12. There is new work since, to be checked once there is one version of each file.",
+				who: [],
+			},
+		]);
+		expect(who(now({ work: both, checks: [] }, ["worker-2"]))).toEqual([["worker-1"]]);
+		expect(who(now({ work: both, checks: [] }, split.who))).toEqual([["coordinator"]]);
+		// Nobody has to check the work of a plan without a verifier.
+		expect(stillMissing(now({ work: both, checks: [], members: now().members.slice(0, 3) }))).toEqual([]);
 		// A verifier checks what the workers send it, and they are the ones to send it.
 		const unsent = (...by: string[]) => {
 			const late = { ...work, empty: [], unsent: by.map((id) => ({ by: id, to: "verifier" })) };
@@ -279,7 +306,9 @@ describe("what a run still lacks", () => {
 		const gap = { text: "app.py is not in its folder.", who: ["coordinator"] };
 		const of = (c: Partial<Check>) => stillMissing(now({ work: all, checks: [check({ at: "h2", ...c })] }));
 		expect(of({})).toEqual([]);
-		expect(of({ at: "h1" })[0]!.text).toBe("Files in the workers' folders changed after @verifier's sign-off (#9).");
+		expect(of({ at: "h1" })[0]!.text).toBe(
+			"Files in the workers' folders changed after @verifier's sign-off (#9). It checks them again, and signs off with a post to @coordinator with kind result: a message does not count.",
+		);
 		expect(of({ gap })).toEqual([
 			{ text: `@verifier's sign-off (#9) does not count: ${gap.text}`, who: ["coordinator"] },
 		]);
@@ -487,6 +516,11 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		);
 		await expect(t.post("coordinator", t.brief("worker-1", "1"))).rejects.toThrow("@worker-1 made some of #1 itself");
 		await expect(t.post("worker-1", t.brief("worker-1", "2"))).rejects.toThrow();
+		// Of two that are asked, one can. A small model reported a review of its own like that, and was told that no one could.
+		const both = t.post("worker-1", { ...t.brief("verifier", "2"), to: ["verifier", "worker-2"] });
+		await expect(both).rejects.toThrow(
+			"Post not sent: @worker-2 made some of #2 itself, and nobody signs off their own work. Name only @verifier in to: the text can name the others. This post asks for a review: to say what you found in one, set review to good or fault.",
+		);
 		// Its own part it does not check, but another's it does.
 		expect((await t.post("worker-1", t.brief("worker-2", "1"))).entry).toMatchObject({ review: "1", to: ["worker-2"] });
 		// Whoever changes the same file is an author of it too, though it has landed nothing of that.
@@ -755,6 +789,16 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		const extra = `Your checkout also has changes that are not in ${a.slice(0, 7)}: answer.txt.`;
 		expect((await signs("All good", a)).note).toContain(extra);
 		expect((await verdict("good", a)).note).toContain(extra);
+		// It mended the file that the team made: what it ran then, which is no commit, is not what the user gets.
+		writeFileSync(join(t.at("verifier"), "a.py"), "a, mended\n");
+		const mended =
+			"your checkout has its own version of a.py, so what you ran is not what the user gets: that is only what is on `swarm/run/main`. If the work needs your change, do not sign off: post a result with review fault to whoever made it, and say what has to change. If it does not, run git checkout --force --detach swarm/run/main and the checks in one command, then post this again right after it.";
+		expect((await signs("All good")).note).toBe(`This sign-off does not count: ${mended}`);
+		await expect(
+			t.post("verifier", { kind: "result", to: ["coordinator"], text: "Checked", review: "good" }),
+		).rejects.toThrow(mended);
+		t.git("verifier", "checkout", "-q", "--force", "--detach", "swarm/run/main");
+		expect((await verdict("good", a)).note).toContain(extra);
 		// It was moved to another commit after its last command, so what it has there now is not what it checked.
 		t.git("verifier", "checkout", "-q", "--detach", t.base);
 		await expect(verdict("good", a)).rejects.toThrow("with your checkout still there, and none ran so.");
@@ -762,6 +806,88 @@ describe("which checks count", { timeout: 60_000 }, () => {
 		// Its words do not take back a fault that it found.
 		await verdict("fault", a);
 		expect((await signs("All good now", a)).note).toContain("If it is gone, post this again with review good.");
+	});
+
+	const ONLY_SAID =
+		"This is a message, so it does not count as a sign-off. If you have checked all of the work and it is good, post that again with kind result and review good.";
+
+	it("tells a verifier that has just tested the latest work that a message is no sign-off", async () => {
+		const t = await inGit();
+		const says = async (text: string, tested: string, to = "coordinator", id = "verifier") =>
+			(await t.post(id, { to: [to], text }, { tested })).note;
+		expect(await says(`I start at ${t.base.slice(0, 7)}`, t.base)).toBeUndefined();
+		const a = t.commit("worker-1", "a.py", "a\n", "Add a");
+		t.land("worker-1");
+		t.git("verifier", "checkout", "-q", "--detach", a);
+		const sha = a.slice(0, 7);
+		expect(await says(`Signed off at ${sha}`, a)).toBe(ONLY_SAID);
+		// These are about something else: they name no commit, or come before its tests, or are not for the lead.
+		expect(await says("Which input do you mean?", a)).toBeUndefined();
+		expect(await says(`I will check ${sha}`, t.base)).toBeUndefined();
+		expect(await says(`Is ${sha} all of it?`, a, "worker-1")).toBeUndefined();
+		expect(await says(`${sha} is in`, a, "coordinator", "worker-1")).toBeUndefined();
+		// Once it has said what it found there, it may write more about it.
+		const found: Draft = { kind: "result", to: ["coordinator"], text: `Checked ${sha}`, review: `good ${a}` };
+		await t.post("verifier", found, { tested: a });
+		expect(await says(`As I said, ${sha} is good`, a)).toBeUndefined();
+		// That was of another state of the work.
+		const b = t.commit("worker-1", "b.py", "b\n", "Add b");
+		t.land("worker-1");
+		t.git("verifier", "checkout", "-q", "--detach", b);
+		expect(await says(`Signed off at ${b.slice(0, 7)}`, b)).toBe(ONLY_SAID);
+	});
+
+	it("tells it so without git too, once it has run something on the workers' files", async () => {
+		const root = mkdtempSync(join(tmpdir(), "swarm-folders-"));
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		for (const id of IDS) mkdirSync(join(root, id));
+		const t = await reviewsOf(
+			() => "folders",
+			(id) => ({ cwd: join(root, id) }),
+		);
+		const files = () => Object.fromEntries(folderFiles(join(root, "verifier")));
+		const says = async (ran = { before: files(), after: files() }) =>
+			(await t.post("verifier", { to: ["coordinator"], text: "All good" }, { ran })).note;
+		expect(await says()).toBeUndefined();
+		writeFileSync(join(root, "worker-1", "a.py"), "a\n");
+		expect(await says()).toBeUndefined();
+		cpSync(join(root, "worker-1"), join(root, "verifier"), { recursive: true });
+		expect(await says({ before: {}, after: files() })).toBeUndefined();
+		expect(await says()).toBe(ONLY_SAID);
+	});
+
+	it("tells a worker that sends its files when another has one of them too, and not the same", async () => {
+		const root = mkdtempSync(join(tmpdir(), "swarm-folders-"));
+		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		for (const id of IDS) mkdirSync(join(root, id));
+		const t = await reviewsOf(
+			() => "folders",
+			(id) => ({ cwd: join(root, id) }),
+		);
+		const save = (id: string, path: string, text: string) => writeFileSync(join(root, id, path), text);
+		const sends = async (id: string) =>
+			(await t.post(id, await t.withCopy(id, { to: ["verifier"], text: "Here are my files" }))).note;
+		save("worker-1", "table.py", "real\n");
+		save("worker-2", "table.py", "stub\n");
+		save("worker-3", "docs.md", "docs\n");
+		// Only the verifier was told, and it can change neither: the run could not end.
+		expect(await sends("worker-2")).toBe(
+			"@worker-1 and @worker-2 have different versions of table.py, and nobody can sign off while the run would deliver more than one. Where the file is not yours, delete it from your folder, or put its author's version there, then send a new copy.",
+		);
+		expect(await sends("worker-3")).toBeUndefined();
+		expect((await t.post("worker-2", { to: ["verifier"], text: "Which one do you need?" })).note).toBeUndefined();
+		expect((await t.reviews.facts()).work).toMatchObject({
+			split: { text: "@worker-1 and @worker-2 have different versions of table.py", who: ["worker-1", "worker-2"] },
+		});
+		// A verifier that is refused is told whom to tell: one that only heard of it went to sleep.
+		await expect(
+			t.post("verifier", { kind: "result", to: ["coordinator"], text: "All good", review: "good" }),
+		).rejects.toThrow(
+			"@worker-1 and @worker-2 have different versions of table.py, so there is no telling which one you checked, and only they can change that. Tell them in a post now:",
+		);
+		save("worker-2", "table.py", "real\n");
+		expect(await sends("worker-2")).toBeUndefined();
+		expect((await t.reviews.facts()).work).not.toHaveProperty("split");
 	});
 
 	it("without git, goes by the files that a reviewer ran something on", async () => {

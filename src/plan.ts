@@ -142,12 +142,13 @@ export const sessionOf = (plan: Pick<SwarmPlan, "noCoordinator" | "session">): M
 /**
  * Bind a swarm_plan call to the session's model (see planMember for where each member works). With
  * `coordinator` false, no agent coordinates the run (withoutCoordinator). `session` is the agent that Pi
- * was opened as, if not the folder's own.
+ * was opened as, if not the folder's own. `request` is what the user asked for, in their own words: never
+ * the call's to say.
  */
 export function buildPlan(
 	input: PlanInput,
 	model: HostedModel,
-	opts: GitState & { coordinator?: boolean; session?: MemberId } = {},
+	opts: GitState & { coordinator?: boolean; session?: MemberId; request?: string | undefined } = {},
 ): SwarmPlan {
 	const git = opts.git ?? true;
 	const id = slug(input.id || input.goal);
@@ -171,6 +172,7 @@ export function buildPlan(
 		...(git && opts.snapshot ? { snapshot: true } : {}),
 		...(git && opts.uncommitted ? { uncommitted: opts.uncommitted } : {}),
 		...(opts.session && opts.session !== DEFAULT_AGENT ? { session: opts.session } : {}),
+		...(opts.request ? { request: opts.request } : {}),
 	};
 	return opts.coordinator === false ? withoutCoordinator(plan) : plan;
 }
@@ -215,7 +217,8 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**
  * Rewrite absolute paths into the repository (root) in the briefs as repo-relative ones: each
  * member works in its own worktree, and an absolute path would send its writes into the user's
- * checkout instead. Returns the plan and the ids of the members whose briefs changed.
+ * checkout instead. Those in the user's own words are rewritten too, for the same reason. Returns the plan
+ * and the ids of the members whose briefs changed.
  */
 export function relativeBriefs(plan: SwarmPlan, root: string): { plan: SwarmPlan; changed: string[] } {
 	const changed: string[] = [];
@@ -225,7 +228,9 @@ export function relativeBriefs(plan: SwarmPlan, root: string): { plan: SwarmPlan
 		changed.push(m.id);
 		return { ...m, brief };
 	});
-	return { plan: changed.length ? { ...plan, members } : plan, changed };
+	const request = plan.request && relativeBrief(plan.request, root);
+	if (!changed.length && request === plan.request) return { plan, changed };
+	return { plan: { ...plan, members, ...(request ? { request } : {}) }, changed };
 }
 
 /** One brief, with its paths under `root` relative, as relativeBriefs makes them. */
@@ -271,11 +276,19 @@ export interface PlanningOptions {
 	session?: MemberId;
 }
 
+/** How two workers write to one file, for their briefs. A planner that only heard of a space took this folder for one. */
+const inOneFile = (last: string): string[] => [
+	"Two workers that must write to one file while they work do it in a space, a folder of the run that only",
+	"they have: one offers it to the other in a post with share set to a name, and the other agrees in a post",
+	`with the same share. Say in both briefs the name, who offers it, and who ${last} once it is done.`,
+];
+
 /** How this session's agent plans a swarm: the same whether the user asked for one, or only for the work (always.ts). */
 export const howToPlan = (opts: PlanningOptions = {}): string[] => [
 	"Use at most 3 read or ls calls first, just enough to split the work. Then your reply must be one swarm_plan",
 	"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
-	"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished. Every file the goal asks for has an owner among the workers.",
+	"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished. Every file the goal asks for, one with the answer too, has an owner among the workers: the verifier delivers none.",
+	"Leave out of the briefs what you think a result will be, unless the goal gives it: a wrong guess makes right work look faulty.",
 	'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
 	`Example arguments: ${planExample(opts.git !== false, opts.coordinator === false ? USER : "coordinator", opts.session)}`,
 	...(opts.session ? [`You are @${opts.session} yourself, in this session, so no member may have that id.`] : []),
@@ -289,14 +302,18 @@ export const howToPlan = (opts: PlanningOptions = {}): string[] => [
 	...(opts.git === false
 		? [
 				"This folder is not a git repository: each member will work in a subfolder of its own, with no",
-				"branches or commits, and may read this folder. No member sees another's files until that one sends",
-				"it a copy, so say in the briefs who needs whose. Give each worker distinct outputs, named by their",
-				"path in its own subfolder. At the end, the subfolders are copied into swarm-output/ here.",
+				"branches or commits, and may read this folder but not write in it. No member sees another's files",
+				"until that one sends it a copy, so say in the briefs who needs whose. Give each worker distinct",
+				"outputs, named by their path in its own subfolder. At the end, the subfolders are copied into",
+				"swarm-output/ here.",
+				...inOneFile("saves the file in its own subfolder"),
 			]
 		: [
 				"Name files by their path relative to the repository root (src/app.py), never by absolute path:",
 				"each member works in its own checkout, so an absolute path would point outside it. What a member has",
-				"landed on the team's branch is there for all, and the rest only for those it sends a copy.",
+				"landed on the team's branch is there for all, and the rest only for those it sends a copy. A worker",
+				"can review another's work only once that one has sent it a copy, landed or not: say so in both briefs.",
+				...inOneFile("lands the file"),
 			]),
 ];
 

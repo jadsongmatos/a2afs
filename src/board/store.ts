@@ -17,8 +17,8 @@ import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { ALL, type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
 import { parseMentions } from "./mentions.ts";
-import { reviewIn, subjectWords } from "./review.ts";
-import { DUE_MAX, dueBy, ownWords, type Work, withTask, workOf } from "./work.ts";
+import { NO_REVIEW, reviewIn, subjectWords } from "./review.ts";
+import { agentsIn, DUE_MAX, dueBy, goesBack, ownWords, type Work, withTask, workOf } from "./work.ts";
 
 export interface BoardDraft {
 	to?: MemberId[];
@@ -378,7 +378,11 @@ export class LocalBoard implements BoardBackend {
 			);
 		const review = whole ? task?.review : own;
 		if (task && !asked.length)
-			throw new Error(`Post not sent: name the agent that you ask for a part of #${task.n} in to.`);
+			throw new Error(
+				own
+					? `Post not sent: it has review, so it asks for a review. Name in to who is to give it. ${NO_REVIEW}`
+					: `Post not sent: name the agent that you ask for a part of #${task.n} in to.`,
+			);
 		const due = dueBy(draft.due, task?.due);
 		if (due !== undefined && !(due <= DUE_MAX))
 			throw new Error("Post not sent: due is too far off. Leave it out for no limit.");
@@ -394,8 +398,9 @@ export class LocalBoard implements BoardBackend {
 		const again = asked.find((id) => had.includes(this.keyOf(id) ?? ""));
 		if (task && again) {
 			const who = had.map((key) => this.nameOf(key)).map((id) => (id ? `@${id}` : "an agent elsewhere"));
+			const ask = ["kind", ...(whole ? ["whole"] : []), ...(draft.due === undefined ? [] : ["due"])].join(" and ");
 			throw new Error(
-				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. Do it yourself, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}. To ask @${again} something, post a message.`,
+				`Post not sent: @${again} had this work before you, and nobody gets the same work twice: #${task.n} went from ${who.join(" to ")} to you. A brief asks for work: to tell or ask @${again} something, leave ${ask} out. To pass the work on, ask an agent that did not have it, or refuse #${task.n} and say why, which gives it back to ${who.at(-1)}.`,
 			);
 		}
 		const work: Work = {
@@ -406,6 +411,13 @@ export class LocalBoard implements BoardBackend {
 			...opens,
 		};
 		return { work, ...(task ? { task } : {}) };
+	}
+
+	/** Whether a brief of `author`'s asks only agents that had its work before (work.ts). */
+	goesBack(author: BoardEntry["from"], draft: BoardDraft): boolean {
+		const task = draft.kind === "brief" && draft.ref ? this.work?.held(author, draft.ref) : undefined;
+		const asked = agentsIn(draft.to).map((id) => this.keyOf(id));
+		return task !== undefined && goesBack(draft, asked, task.had);
 	}
 
 	/** The public key of an author here, or of an agent outside the run. */
@@ -467,6 +479,7 @@ export class LocalBoard implements BoardBackend {
 		const only = draft.toOnly || draft.mentionsOnly;
 		const wake = draft.wake ?? (only ? this.members(entry.to) : this.wakeesFor(entry));
 		this.concern(entry, wake, this.work?.concerns(entry));
+		this.setTold(entry, named, !named.some((id) => id !== USER));
 		this.checkOutside(entry.to, text);
 		if (this.keys) entry.nostr = this.signature(this.keys, author, entry, named, work, draft);
 		return this.record(entry);
@@ -514,7 +527,20 @@ export class LocalBoard implements BoardBackend {
 		const named = new Set(tags.flatMap(([name, key]) => (name === "p" ? key : [])));
 		const wakes = this.members(to).filter((id) => !work?.told.includes(id) || named.has(this.keyOf(id)));
 		this.concern(entry, wakes, work);
+		const asked = [USER, ...entry.to].filter((id) => named.has(this.keyOf(id)));
+		this.setTold(entry, asked, ![...named].some((key) => key !== this.keyOf(USER)));
 		return this.record(entry);
+	}
+
+	/**
+	 * Say in a brief whom of To it does not ask: all but those its author `named` or, when that was no agent,
+	 * the first one (`first`). Its text says to whom the work goes next, and those took it for a brief of theirs.
+	 */
+	private setTold(entry: BoardEntry, named: readonly MemberId[], first: boolean): void {
+		if (entry.kind !== "brief") return;
+		const asked = [...named, ...(first ? entry.to.filter((id) => id !== USER).slice(0, 1) : [])];
+		const told = entry.to.filter((id) => !asked.includes(id));
+		if (told.length) entry.told = told;
 	}
 
 	private members(ids: readonly MemberId[]): MemberId[] {
@@ -611,6 +637,19 @@ export class LocalBoard implements BoardBackend {
 	unreadFor(member: MemberId): number[] {
 		const cursor = this.cursors.get(member) ?? 0;
 		return this.entries.filter((e) => e.seq > cursor && (e.wake ?? e.to).includes(member)).map((e) => e.seq);
+	}
+
+	/**
+	 * What to tell an agent that posts while posts for it wait unread: which they are. Agents at work ask for
+	 * what they were sent already, and answer twice. They are named and not handed over with the answer, which
+	 * can be the last thing of a turn: whoever goes to wait then still gets them.
+	 */
+	unreadText(member: MemberId): string | undefined {
+		const unread = this.unreadFor(member);
+		if (!unread.length) return undefined;
+		const from = unread.slice(0, 5).map((seq) => `#${seq} from @${this.entries[seq - 1]!.from}`);
+		const more = unread.length > from.length ? ` and ${unread.length - from.length} more` : "";
+		return `For you, and not read yet: ${from.join(", ")}${more}. Call read_board now: they may answer or change what you just posted.`;
 	}
 
 	async status(): Promise<BoardStatus> {

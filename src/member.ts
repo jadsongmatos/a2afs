@@ -7,7 +7,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ASK_FIELDS, asked, askedWords, nextText, skillText } from "./asking.ts";
+import { ASK_FIELDS, asked, askedWords, given, nextText, skillText } from "./asking.ts";
 import { BoardFiles, userSocketOf } from "./board/files.ts";
 import type { BoardPage } from "./board/store.ts";
 import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "./contacts.ts";
@@ -30,10 +30,12 @@ import { mailFor } from "./mail/maildir.ts";
 import { namesIn, shownText } from "./message.ts";
 import { closedCommits, closedWork, openedWords, readNs, shortWhat, spacesIn } from "./ns.ts";
 import { inProject, inside, landsAt, ownCopy, toolPath } from "./paths.ts";
+import { commandsPrinted } from "./printed.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { commandsRan } from "./ran.ts";
 import { agentDir, Registry } from "./registry.ts";
+import { repeats } from "./repeats.ts";
 import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
 import type { BoardEntry, MemberRole } from "./types.ts";
 
@@ -69,7 +71,7 @@ export const ENV = {
 	copies: "SWARMFS_COPIES",
 	/** "1" when the run's agents may suggest new ones to the user. */
 	suggest: "SWARMFS_SUGGEST",
-	/** In a git repository, how it says where its last command ran: "1" for a verifier, else "clean" (ran.ts). */
+	/** In a git repository, how it says where its last command ran: see Reports in ran.ts. */
 	reportHead: "SWARMFS_REPORT_HEAD",
 	/** Outside git, the folder whose files it says that of: "1" for a verifier's own, else a path (ran.ts). */
 	reportFolder: "SWARMFS_REPORT_FOLDER",
@@ -126,19 +128,36 @@ export const asInWorkspace = <T extends { path: string }>(files: readonly T[], c
 		return path ? { ...f, path } : f;
 	});
 
-/** A post, as an agent reads it: with its own namespace, the file `ns`, it says where what the post opens to it is. */
-export const formatEntry = (e: BoardEntry, ns?: string): string => {
-	const to = e.to.length ? ` → ${e.to.map((t) => `@${t}`).join(", ")}` : "";
-	const introduces = e.introduces ? [`introduces @${e.introduces}`] : [];
-	const about = [...(e.ref ? [`re #${e.ref}`] : []), ...askedWords(e), ...openedWords(e, ns), ...introduces].join(", ");
-	return `#${e.seq} @${e.from}${to} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
+/** Whom a post is to, and apart from them those that a brief only tells of the work of others. */
+const readersOf = (e: BoardEntry) => {
+	const list = (ids: readonly string[]) => ids.map((id) => `@${id}`).join(", ");
+	return {
+		to: list(e.to.filter((id) => !e.told?.includes(id))),
+		told: e.told?.length ? [`only told: ${list(e.told)}`] : [],
+	};
 };
 
-/** post_message's result. SWARM.md's board section tells members a post counts only with this text. */
-export const postedText = (e: BoardEntry): string => {
-	const to = e.to.length ? ` to ${e.to.map((t) => `@${t}`).join(", ")}` : "";
+/** A post, as an agent reads it: with its own namespace, the file `ns`, it says where what the post opens to it is. */
+export const formatEntry = (e: BoardEntry, ns?: string): string => {
+	const { to, told } = readersOf(e);
+	const introduces = e.introduces ? [`introduces @${e.introduces}`] : [];
+	const re = e.ref ? [`re #${e.ref}`] : [];
+	const about = [...re, ...askedWords(e), ...openedWords(e, ns), ...introduces, ...told].join(", ");
+	return `#${e.seq} @${e.from}${to && ` → ${to}`} [${e.kind}]${about && ` (${about})`}\n${shownText(e.text)}`;
+};
+
+/**
+ * post_message's result, for a post that its author gave as a `kind`. SWARM.md's board section tells members
+ * a post counts only with this text.
+ */
+export const postedText = (e: BoardEntry, kind: string = e.kind): string => {
+	const { to, told } = readersOf(e);
+	const why = e.ref
+		? "they had this work before you, and a brief cannot give it back"
+		: "they have their brief from the plan, and a second one would ask for the same work twice";
+	const as = kind === "brief" && e.kind === "message" ? `, as a message: ${why}` : "";
 	const copy = e.copy ? `, with a copy of your ${e.copy.startsWith("files") ? "files" : shortWhat(e.copy)}` : "";
-	return `Posted #${e.seq}${to}${copy}.${nextText(e)}`;
+	return `Posted #${e.seq}${to && ` to ${to}`}${told.length ? ` (${told[0]})` : ""}${copy}${as}.${nextText(e)}`;
 };
 
 export const formatPage = (page: BoardPage, ns?: string): string =>
@@ -291,6 +310,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	// that starts, and has been read once the turn is going.
 	let mail: ReturnType<typeof mailFor>;
 	pi.on("agent_start", () => {
+		said.did();
 		mail?.taken();
 		mail = undefined;
 	});
@@ -329,10 +349,14 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	});
 	// Where its bash commands ran goes with its posts (ran.ts): the controller credits a sign-off or a
 	// review only to what the last one ran on. In git, a verifier's must be at the commit that its checkout
-	// is at when it posts: one that was moved after the tests ran (a wake, or swarm_wait handing over
-	// posts) was not tested. Without git, the workers' files must have been there, unchanged, all through it.
+	// is at when it posts, with the team's files as that commit has them: one that was moved after the tests
+	// ran (a wake, or swarm_wait handing over posts) was not tested, nor one that it mended. Without git, the
+	// workers' files must have been there, unchanged, all through it.
 	const ran = commandsRan({ head: process.env[ENV.reportHead], folder: process.env[ENV.reportFolder] });
+	const said = repeats();
+	const printed = commandsPrinted(process.env[ENV.role] === "verifier");
 	pi.on("tool_call", (event, ctx) => {
+		if (event.toolName !== "post_message") said.did();
 		if (runsCommands(event.toolName)) programs.watch(ctx.sessionManager.getSessionId());
 		const env = process.env;
 		if (event.toolName === "bash") {
@@ -364,7 +388,10 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		return why ? { block: true, reason: why } : undefined;
 	});
 	pi.on("tool_result", (event) => {
-		if (event.toolName === "bash") ran.ended(event.toolCallId, String(event.input.command ?? ""));
+		if (event.toolName !== "bash") return;
+		const command = String(event.input.command ?? "");
+		ran.ended(event.toolCallId, command);
+		printed.ended(command, event.content.map((c) => (c.type === "text" ? c.text : "")).join(""));
 	});
 	const tools = readTools();
 	const texts = (name: BoardTool, base: ToolText) => {
@@ -392,7 +419,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			kind: Type.Optional(
 				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {
 					description:
-						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix; brief to ask the agents in `to` for work, such as a part of your task",
+						"result for finished work; reject to refuse the badly specified request in `ref`, saying what it lacks and recommending the fix; brief to ask the agents in `to` for work, such as a part of your task. Leave it out for all else: a claim, a question, an answer, a request for a copy",
 				}),
 			),
 			ref: Type.Optional(
@@ -405,7 +432,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			copy: Type.Optional(
 				Type.Boolean({
 					description:
-						"true sends a copy of your work to those this post is to: in git your latest commit, else the files of your folder as they are now. No teammate sees your work before you send it one",
+						"true sends a copy of your own work to those this post is to: in git your latest commit, else the files of your folder as they are now. No teammate sees your work before you send it one. To ask for a copy of theirs, leave this out and say so in the text",
 				}),
 			),
 			...ASK_FIELDS,
@@ -414,19 +441,24 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		// (and `ran` says where) before the post is made.
 		executionMode: "sequential",
 		async execute(_id, params) {
+			said.check(params);
 			const work = asked(params);
-			const sent = params.copy ? await copyNow(process.env[ENV.copies]) : undefined;
+			printed.check({ text: params.text, ...work });
+			const sent = params.copy
+				? await copyNow(process.env[ENV.copies], process.cwd(), process.env[ENV.project])
+				: undefined;
 			const { entry, note } = await board.post({
 				text: params.text,
 				...(params.to ? { to: params.to.flatMap(namesIn) } : {}),
 				...work,
 				...(sent ? { copy: sent.copy } : {}),
 				...(params.ref ? { ref: params.ref } : {}),
-				...(params.introduces ? { introduces: params.introduces } : {}),
+				...(given(params.introduces) ? { introduces: params.introduces } : {}),
 				...ran.said(work.review),
 			});
+			said.sent(params, entry.seq);
 			const notes = [sent?.note, note].filter(Boolean).join("\n\n");
-			return { content: text(withNote(postedText(entry), notes)), details: { seq: entry.seq } };
+			return { content: text(withNote(postedText(entry, work.kind), notes)), details: { seq: entry.seq } };
 		},
 	});
 
@@ -439,13 +471,15 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			skill: Type.Optional(Type.String({ description: WHOIS.skill })),
 		}),
 		async execute(_id, params) {
-			if (params.skill) return { content: text(skillText(params.skill, await board.agents(), member)), details: {} };
-			const name = (params.name ?? "").trim().replace(/^@/, "");
+			const skill = given(params.skill);
+			if (skill) return { content: text(skillText(skill, await board.agents(), member)), details: {} };
+			const name = (given(params.name) ?? "").replace(/^@/, "");
 			if (!name) throw new Error(WHOIS.neither);
 			const contacts = asNow(await meet());
 			const here = await board.contact(name);
 			const cards = here ? [] : hostCards(name);
-			const answer = whoisText(name, here ? { text: here } : undefined, contacts, cards, loadContacts(member));
+			const known = here ? { text: here } : undefined;
+			const answer = whoisText(name, known, contacts, cards, loadContacts(member), member);
 			return { content: text(answer), details: {} };
 		},
 	});

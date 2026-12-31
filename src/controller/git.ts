@@ -119,10 +119,6 @@ export async function addScratchWorktree(
 	return { member, branch: "", path, scratch: true, gitDir: await git(path, "rev-parse", "--absolute-git-dir") };
 }
 
-export async function isDirty(path: string): Promise<boolean> {
-	return (await git(path, "status", "--porcelain")) !== "";
-}
-
 export interface CleanupResult {
 	removed: Worktree[];
 	kept: { worktree: Worktree; reason: string }[];
@@ -131,16 +127,21 @@ export interface CleanupResult {
 /**
  * Remove clean worktrees; keep dirty or broken ones so no edit is lost, including a read-only
  * member's scratch checkout (it may hold a report or reproduction). Branches stay either way.
+ * One with nothing but new caches and dependencies in it, which any Python program leaves, is clean.
  */
 export async function cleanupWorktrees(root: string, trees: Worktree[]): Promise<CleanupResult> {
 	const out: CleanupResult = { removed: [], kept: [] };
 	for (const wt of trees) {
 		if (!existsSync(wt.path)) continue;
 		try {
-			if (await isDirty(wt.path)) {
+			const entries = await changesIn(wt.path);
+			const made = entries.filter((e) => e.xy === "??" && isGenerated(e.path));
+			if (made.length < entries.length) {
 				out.kept.push({ worktree: wt, reason: "uncommitted changes" });
 				continue;
 			}
+			// Not with --force: Git still refuses when there is anything else by now.
+			for (const { path } of made) rmSync(join(wt.path, path), { recursive: true, force: true });
 			await git(root, "worktree", "remove", wt.path);
 			out.removed.push(wt);
 		} catch (err) {
@@ -205,6 +206,18 @@ function statusEntries(out: string): { xy: string; path: string; from?: string }
 	return entries;
 }
 
+/** Whether a path of `git status` is in a cache or an installed dependency, or is one (folders.ts). */
+const isGenerated = (path: string) => path.split("/").some((name, i, all) => generated(name, i < all.length - 1));
+
+/** What a checkout has that its commit does not, generated files too. A new folder is one entry, "dir/". */
+async function changesIn(path: string): Promise<{ xy: string; path: string }[]> {
+	const { stdout } = await run("git", ["--no-optional-locks", "status", "--porcelain", "-z", "-unormal"], {
+		cwd: path,
+		maxBuffer: 64 * 1024 * 1024,
+	});
+	return statusEntries(stdout);
+}
+
 /** Every path `git status --porcelain -z` names, a rename's source included. */
 const statusPaths = (out: string) => statusEntries(out).flatMap((e) => (e.from ? [e.path, e.from] : [e.path]));
 
@@ -261,16 +274,41 @@ export async function checkoutState(root: string, ignore?: string): Promise<Chec
 const short = (sha: string | undefined) => (sha ? sha.slice(0, 7) : "no commit");
 
 /**
+ * The files that the commits since `base` changed and that the checkout in `cwd` has in another version than
+ * the commit it is at, each with when it was last written, if it is still there. Not those that running a
+ * program writes, such as a cache that someone committed.
+ */
+export function ownVersions(cwd: string, base: string): Map<string, number | undefined> {
+	const g = (...args: string[]) =>
+		execFileSync("git", ["--no-optional-locks", ...args], {
+			cwd,
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+	const differ = (...commits: string[]) =>
+		g("diff", "--name-only", "--no-renames", "-z", ...commits)
+			.split("\0")
+			.filter((path) => path && !isGenerated(path));
+	try {
+		const here = differ("HEAD");
+		if (!here.length) return new Map();
+		const made = new Set(differ(base, "HEAD"));
+		const top = g("rev-parse", "--show-toplevel").trim();
+		const written = (path: string) => lstatSync(join(top, path), { throwIfNoEntry: false })?.mtimeMs;
+		return new Map(here.flatMap((path) => (made.has(path) ? [[path, written(path)]] : [])));
+	} catch {
+		return new Map();
+	}
+}
+
+/**
  * What a checkout has that its commit does not: changed files, and new ones that git does not ignore. A new
  * folder is one entry, "dir/". Caches and installed dependencies are left out (folders.ts).
  */
 export async function uncommitted(path: string): Promise<{ path: string; untracked: boolean }[]> {
-	const { stdout } = await run("git", ["--no-optional-locks", "status", "--porcelain", "-z", "-unormal"], {
-		cwd: path,
-		maxBuffer: 64 * 1024 * 1024,
-	});
-	return statusEntries(stdout)
-		.filter((e) => !e.path.split("/").some((name, i, all) => generated(name, i < all.length - 1)))
+	return (await changesIn(path))
+		.filter((e) => !isGenerated(e.path))
 		.map((e) => ({ path: e.path, untracked: e.xy === "??" }));
 }
 
@@ -288,7 +326,9 @@ export function checkoutChanges(before: CheckoutState, after: CheckoutState): st
 	if (before.branch !== after.branch) out.push(`HEAD moved from ${name(before)} to ${name(after)}`);
 	else if (before.head !== after.head)
 		out.push(`${before.branch ?? "HEAD"} moved from ${short(before.head)} to ${short(after.head)}`);
-	const lines = (s: string) => new Set(s.split("\n").filter(Boolean));
+	// A program that the session's agent ran left its caches, which are no change to look into.
+	const lines = (s: string) =>
+		new Set(s.split("\n").filter((l) => l && !(l.startsWith("??") && isGenerated(l.slice(3)))));
 	const was = lines(before.status);
 	const now = lines(after.status);
 	const added = [...now].filter((l) => !was.has(l)).map((l) => l.slice(3));

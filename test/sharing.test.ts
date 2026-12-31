@@ -118,14 +118,16 @@ describe("the files that are closed to an agent", () => {
 		const why = closedWork(nsFile(dir, "worker-2"), "swarm/run/main");
 		for (const part of ["worktrees", "folders", "scratch", "kept"]) {
 			expect(why(join(dir, part, "worker-1", "src", "a.py")), part).toBe(
-				`${join(dir, part, "worker-1", "src", "a.py")} is @worker-1's work, which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board to send you a copy, or to share a space with you. What it has landed is on \`swarm/run/main\`, which everyone sees.`,
+				`${join(dir, part, "worker-1", "src", "a.py")} is @worker-1's work, which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board to land its work on \`swarm/run/main\`, to send you a copy, or to share a space with you. A file that is on \`swarm/run/main\` already may not be @worker-1's.`,
 			);
 			// Its own is open, and is no reason to read the file that says what else is.
 			expect(why(join(dir, part, "worker-2", "a.py")), part).toBeUndefined();
 			expect(why(join(dir, part)), part).toContain("has the work of every agent of the run in it");
 		}
 		for (const all of [dir, dirname(dir), join(dir, "copies"), join(dir, "shared")])
-			expect(why(all), all).toMatch(/opened to it\. Name the file you need\.$/);
+			expect(why(all), all).toMatch(
+				/opened to it\. Nothing of theirs is open to you yet: ask on the board for a copy\.$/,
+			);
 		expect(why(nsFile(dir, "worker-2"))).toContain("only the run uses it.");
 		expect(why(join(dir, "copies", "worker-1", "0123456789ab", "a.py"))).toContain("is @worker-1's work");
 		expect(why(join(dir, "copies", "worker-2", "0123456789ab", "a.py"))).toBeUndefined();
@@ -135,6 +137,42 @@ describe("the files that are closed to an agent", () => {
 			expect(why(open), open).toBeUndefined();
 		// Without git nothing lands.
 		expect(closedWork(nsFile(dir, "worker-2"))(join(dir, "folders", "worker-1"))).toMatch(/share a space with you\.$/);
+	});
+
+	it("are not in a folder with an agent's name beside them, where someone took them to be", () => {
+		// A coordinator that wrote both workers' files itself put them there, and told the verifier that
+		// they were the workers'.
+		const dir = run();
+		const file = nsFile(dir, "worker-2");
+		for (const id of ["worker-1", "worker-2"]) save(nsFile(dir, id), nsText(emptyNs(id)));
+		const [guess, own] = ["worker-1", "worker-2"].map((id) => join(dir, id, "a.py")) as [string, string];
+		const why = closedWork(file);
+		expect(why(guess)).toBe(
+			`${guess} is not where @worker-1 works, and nothing in it is its work. Ask @worker-1 on the board to send you a copy, or to share a space with you.`,
+		);
+		expect(why(own)).toBeUndefined();
+		expect(why(join(dir, "worker-9", "a.py"))).toBeUndefined();
+		const at = join(dir, copyPath("worker-1", HASH));
+		save(
+			file,
+			nsText({ ...emptyNs("worker-2"), copies: [{ by: "worker-1", what: `files ${HASH}`, post: 3 }], gone: [] }),
+		);
+		expect(why(guess)).toBe(
+			`${guess} is not where @worker-1 works. You see the copy that it sent you in #3: its files are in ${at}. For its work as it is now, ask @worker-1 for another.`,
+		);
+	});
+
+	it("are not those of a name that no agent of the run has", () => {
+		const dir = run();
+		for (const id of ["verifier", "worker-1", "worker-2"]) save(nsFile(dir, id), nsText(emptyNs(id)));
+		// One that the run is about to replace.
+		save(`${nsFile(dir, "worker-1")}.new`, nsText(emptyNs("worker-1")));
+		const why = closedWork(nsFile(dir, "worker-2"), "swarm/run/main");
+		for (const part of ["worktrees", "copies"])
+			expect(why(join(dir, part, "worker-verifier", "a.py"))).toBe(
+				`${join(dir, part, "worker-verifier", "a.py")} is no one's work, since there is no @worker-verifier in this run. Its agents are @verifier, @worker-1, @worker-2.`,
+			);
+		expect(why(join(dir, "worktrees", "worker-1"))).toContain("is @worker-1's work");
 	});
 
 	it("are closed by way of a link too", () => {
@@ -158,6 +196,7 @@ describe("the files that are closed to an agent", () => {
 				copies: [
 					{ by: "worker-1", what: `files ${older}`, post: 3 },
 					{ by: "worker-1", what: `files ${newer}`, post: 5 },
+					{ by: "worker-1", what: `files ${newer}`, post: 6 },
 				],
 				spaces: [{ name: "parser", with: ["worker-1"], post: 7 }],
 				gone: ["worker-4"],
@@ -174,10 +213,14 @@ describe("the files that are closed to an agent", () => {
 		expect(spacesIn(file)).toEqual([join(dir, "shared", "parser")]);
 		// Where its author works on stays closed: what it sent is the copy.
 		expect(why(join(dir, "folders", "worker-1", "a.py"))).toBe(
-			`${join(dir, "folders", "worker-1", "a.py")} is where @worker-1 works. You see the copy that it sent you in #5: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
+			`${join(dir, "folders", "worker-1", "a.py")} is where @worker-1 works. You see the copy that it sent you in #6: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
+		);
+		// Nor is the folder of all that it sent, to anyone, where it works.
+		expect(why(join(dir, "copies", "worker-1"))).toBe(
+			`${join(dir, "copies", "worker-1")} has what @worker-1 sent to anyone. You see the copy that it sent you in #6: its files are in ${at(newer)}. For its work as it is now, ask @worker-1 for another.`,
 		);
 		expect(why(join(dir, "copies"))).toContain(
-			`opened to it: ${at(older)}, ${at(newer)}, ${join(dir, "shared", "parser")}.`,
+			`opened to it. Look in what is open to you: ${at(older)}, ${at(newer)}, ${join(dir, "shared", "parser")}.`,
 		);
 		for (const closed of [at("c".repeat(64)), join(dir, "shared", "docs"), join(dir, "folders", "worker-3")])
 			expect(why(closed), closed).toBeDefined();
@@ -254,6 +297,11 @@ describe("the commits that are closed to an agent", { timeout: 60_000 }, () => {
 			"git show",
 		])
 			expect(why(command), command).toBeUndefined();
+		// The guard ends a name in * when only bash can tell the rest of it: any branch that begins so may be meant.
+		for (const command of ["git show swarm/run/*", "git show swarm/run/worker-*", `git log -p ${branch}..swarm/run/w*`])
+			expect(why(command), command).toMatch(/^swarm\/run\/worker-2 has commits that are @worker-2's work alone/);
+		for (const command of ["git show swarm/run/worker-1*", "git show swarm/*", "git show topic*", "git log -- src/*"])
+			expect(why(command), command).toBeUndefined();
 	});
 
 	it("open with a copy, which has all that is below it and nothing that comes after", async () => {
@@ -305,6 +353,17 @@ describe("the copy that a member sends", () => {
 		expect(await copyNow("files", dir)).toEqual({ copy: `files ${filesState(dir)}` });
 		for (const none of ["", undefined])
 			await expect(copyNow(none, dir)).rejects.toThrow("Post not sent: you have no work of your own here");
+	});
+
+	it("says, without git, which of its paths do not hold once the files leave its folder", async () => {
+		const dir = tempDir();
+		save(join(dir, "a.py"), "open('data.csv')\n");
+		save(join(dir, "report.py"), "import os\nopen('../../../../../data.csv')\n");
+		save(join(dir, "test_report.py"), "open('/home/u/sales/data.csv')\n");
+		expect(await copyNow("files", dir, "/home/u/sales")).toEqual({
+			copy: `files ${filesState(dir)}`,
+			note: "The run's end takes your files out of this folder, into the user's project, and there these paths do not hold: report.py:2, test_report.py:1. Where a program or a test reads by one, name that file from the top of the project (data.csv), not by a way up or its full path, and send a new copy. To run a program as the user will, from the top of the project, put it and the project's files that it reads in one folder: mkdir -p $TMPDIR/try && cp -r . /home/u/sales/<file> $TMPDIR/try && cd $TMPDIR/try && <the command>.",
+		});
 	});
 });
 

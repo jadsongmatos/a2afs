@@ -186,6 +186,46 @@ describe("a review as a task", () => {
 		]);
 	});
 
+	it("is about the task that it is asked of, when that is its author's, whatever else the author has to do", async () => {
+		const run = await team("worker-1", "worker-2", "verifier");
+		for (const id of ["worker-1", "worker-2"])
+			run.board.postSync("coordinator", { to: [id], kind: "brief", text: `The part of ${id}` });
+		const [one, two] = [run.member("worker-1"), run.member("worker-2")];
+		await Promise.all([one.read(), two.read()]);
+		// Asked of two agents at once, it is one more thing to do for worker-2, next to its own part.
+		await one.post({ kind: "brief", to: ["worker-2", "verifier"], text: "Check it", review: "1" });
+		await two.read();
+		const ask = { kind: "brief" as const, to: ["verifier"], text: "Check mine" };
+		expect((await two.post({ ...ask, review: "2" })).entry).toMatchObject({ seq: 4, ref: 2, review: "2" });
+		expect(await run.status(4)).toMatchObject({ agent: "verifier", parent: "2" });
+		// What an agent asks of others is for its own work, when it does not say what for.
+		expect((await two.post({ ...ask, text: "And its docs" })).entry).toMatchObject({ seq: 5, ref: 2 });
+		expect((await two.post({ ...ask, text: "And all of it", review: "all" })).entry).toMatchObject({ seq: 6, ref: 2 });
+		// With two parts of its own it has to say, except in a review of one of them.
+		run.board.postSync("coordinator", { to: ["worker-2"], kind: "brief", text: "One more part" });
+		await two.read();
+		for (const review of [undefined, "1", "all"])
+			await expect(two.post({ ...ask, ...(review ? { review } : {}) }), review).rejects.toThrow(
+				"you have 3 open tasks that it may be for, #2 and #3 and #7. To tell or ask something, such as for a copy, leave kind out.",
+			);
+		expect((await two.post({ ...ask, review: "7" })).entry).toMatchObject({ seq: 8, ref: 7, review: "7" });
+	});
+
+	it("says that it is one, to an author that gave a post a review by mistake", async () => {
+		const run = await team("worker-1", "worker-2");
+		run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Write the parser" });
+		const one = run.member("worker-1");
+		// Real models did this in a question and in a post with a copy: they had filled in every field.
+		const post = { text: "@worker-2 can you send me a copy of the tests?", ...asked({ review: "all", share: "" }) };
+		await expect(one.post(post)).rejects.toThrow(
+			"Post not sent: it has review, so it asks for a review. Name in to who is to give it. If this post asks for no review, leave review out.",
+		);
+		await expect(one.post({ kind: "brief", text: "@worker-2 write the tests" })).rejects.toThrow(
+			"Post not sent: name the agent that you ask for a part of #1 in to.",
+		);
+		expect(() => asked({ review: "placeholder" })).toThrow('not "placeholder". Any other post has none.');
+	});
+
 	it("wakes the coordinator with the answer to a review that it asked for", async () => {
 		const run = await team("worker-1");
 		run.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Check it all", review: "all" });
@@ -202,7 +242,7 @@ describe("a review as a task", () => {
 		await run.member("worker-1").post({ kind: "brief", to: ["worker-2"], text: "Its tests", ref: 1 });
 		const two = run.member("worker-2");
 		const back = { kind: "brief" as const, to: ["worker-1"], text: "Look at them", ref: 2 };
-		await expect(two.post(back)).rejects.toThrow("@worker-1 had this work before you");
+		await expect(two.post({ ...back, whole: true })).rejects.toThrow("@worker-1 had this work before you");
 		const { entry } = await two.post({ ...back, review: "2" });
 		expect(entry).toMatchObject({ review: "2", ref: 2 });
 		expect(entry.nostr?.tags.some(([name]) => name === "had")).toBe(false);

@@ -95,6 +95,21 @@ describe("LocalBoard", () => {
 		expect(["worker-1", "verifier", "worker-2"].map((id) => board.unreadFor(id))).toEqual([[1], [], []]);
 	});
 
+	it("says whom a brief asks, and whom it only tells of the work", () => {
+		const board = new LocalBoard(tmp(), ROSTER, () => 1000);
+		const brief = (to: string[], text: string) => board.postSync("coordinator", { to, kind: "brief", text });
+		// A verifier took the briefs of the workers, which end with whom to hand the work to, for its own.
+		const one = brief(["worker-1"], "Write it, then @mention @verifier. @user waits for it.");
+		expect(one).toMatchObject({ to: ["worker-1", "verifier", "user"], told: ["verifier", "user"] });
+		expect(entryText(one)).toContain("\nTold: verifier user\n");
+		expect(parseEntry(entryText(one))).toEqual(one);
+		// When it is to no agent, it asks the first one in its text.
+		expect(brief([], "@user wants docs: @worker-2 writes them, for @verifier").told).toEqual(["user", "verifier"]);
+		expect(brief(["user"], "@worker-2 writes them, for @verifier").told).toEqual(["verifier"]);
+		expect(brief(["worker-1", "worker-2"], "Both of you")).not.toHaveProperty("told");
+		expect(board.postSync("worker-1", { to: ["worker-2"], text: "Ask @verifier" })).not.toHaveProperty("told");
+	});
+
 	it("takes the user's @all, in To or in the text, for everyone but the monitor, and nobody else's", () => {
 		const board = new LocalBoard(tmp(), [...ROSTER, "monitor"]);
 		const to = (draft: BoardDraft) => board.postSync("user", board.withAll(draft)).to;
@@ -175,6 +190,24 @@ describe("LocalBoard", () => {
 		const late = board.postSync("verifier", { text: "@worker-1 also handle u64" });
 		board.postSync("worker-1", { text: "Done, @verifier please check" });
 		expect(board.unreadFor("worker-1")).toEqual([late.seq]);
+	});
+
+	it("names to a poster the posts for it that it has not read", () => {
+		const board = new LocalBoard(tmp(), ROSTER, () => 1000);
+		board.postSync("worker-1", { to: ["verifier"], text: "Here is my copy" });
+		board.postSync("worker-2", { to: ["worker-1"], text: "Not for the verifier" });
+		board.postSync("verifier", { to: ["worker-1"], text: "Where is your copy?" });
+		expect(board.unreadText("verifier")).toBe(
+			"For you, and not read yet: #1 from @worker-1. Call read_board now: they may answer or change what you just posted.",
+		);
+		for (let i = 0; i < 6; i++) board.postSync("coordinator", { to: ["verifier"], text: `Note ${i}` });
+		expect(board.unreadText("verifier")).toMatch(
+			/^For you, and not read yet: #1 .*, #4 .*, #7 from @coordinator and 2 more\. /,
+		);
+		// To name them is not to hand them over: it still gets them when it goes to wait.
+		expect(board.unreadFor("verifier")).toHaveLength(7);
+		board.readSync(0, "verifier");
+		expect(board.unreadText("verifier")).toBeUndefined();
 	});
 
 	it("sends a refusal to whoever made the request it refuses, whatever their role", () => {

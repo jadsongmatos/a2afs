@@ -10,6 +10,19 @@ import { waitText } from "./controller/resume.ts";
 import type { Draft } from "./message.ts";
 import { type BoardEntry, USER } from "./types.ts";
 
+/** Words for nothing, alone in a field. */
+const NOTHING =
+	/^[^\p{L}\p{N}]*(?:none|null|nil|undefined|nothing|empty|no|false|n\/?a|not applicable|no blockers?|nenhum|nada)?[^\p{L}\p{N}]*$/iu;
+
+/**
+ * What a model gave in an optional field; undefined when it left the field out or, as models do, filled
+ * it with a word that says there is nothing, such as "None".
+ */
+export function given(text: string | undefined): string | undefined {
+	const v = text?.trim();
+	return v && !NOTHING.test(v) ? v : undefined;
+}
+
 /** The fields of post_message that only a post about work has, and the one that shares a space. */
 export const ASK_FIELDS = {
 	whole: Type.Optional(
@@ -47,8 +60,10 @@ export function asked(
 	p: { kind?: Draft["kind"]; whole?: boolean; due?: number; review?: string; share?: string },
 	now = Date.now(),
 ): Pick<Draft, "kind" | "whole" | "due" | "review" | "share"> {
-	const found = /^\s*(good|fault)\b/i.exec(p.review ?? "")?.[1]?.toLowerCase();
-	const review = found ?? (p.review?.trim() ? parseReview(p.review) : undefined);
+	const of = given(p.review);
+	const found = /^(good|fault)\b/i.exec(of ?? "")?.[1]?.toLowerCase();
+	const review = found ?? (of ? parseReview(of) : undefined);
+	const share = given(p.share);
 	const kind = p.kind ?? (found ? "result" : p.whole || review ? "brief" : undefined);
 	const due = p.due ? now + p.due * 60_000 : undefined;
 	// A model may give a time where the field asks for minutes.
@@ -59,7 +74,7 @@ export function asked(
 		...(p.whole ? { whole: true } : {}),
 		...(due === undefined ? {} : { due }),
 		...(review ? { review } : {}),
-		...(p.share?.trim() ? { share: parseShare(p.share) } : {}),
+		...(share ? { share: parseShare(share) } : {}),
 	};
 }
 

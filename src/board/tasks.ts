@@ -586,13 +586,16 @@ export function taskFiles(
 
 	/**
 	 * The task of `id`'s that a post leads to, for a brief about it (Held in store.ts). Without a post, it
-	 * is the one task that `id` has to answer; with more than one, whoever asks must say which.
+	 * is the one task that `id` has to answer; with more than one, whoever asks must say which. A review
+	 * that `id` was asked for does not count next to work of its own, which is what it needs others for.
 	 */
 	function held(id: string, ref?: number): Held | undefined {
-		const mine = ref ? [] : left(id);
+		const open = ref ? [] : left(id);
+		const own = open.filter((t) => !t.brief.review);
+		const mine = own.length === 1 ? own : open;
 		if (mine.length > 1)
 			throw new Error(
-				`you have ${mine.length} open tasks, ${mine.map((t) => `#${t.n}`).join(" and ")}: set ref to the number of the one that this is about`,
+				`Post not sent: a brief asks for work, and you have ${mine.length} open tasks that it may be for, ${mine.map((t) => `#${t.n}`).join(" and ")}. To tell or ask something, such as for a copy, leave kind out. To ask for work, set ref to the number of the task that it is for.`,
 			);
 		const t = ref ? referred({ ref }, id) : mine[0];
 		const p = t && partOf(t, id);

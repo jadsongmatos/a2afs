@@ -10,6 +10,8 @@ Your teammates are {{others}}. You talk to them only on the swarm board. Work li
 
 Your workspace is {{workspace}}
 
+{{request}}
+
 Your brief: {{brief}}
 
 The team's work is the `{{branch}}` branch. Only what is on `{{branch}}` counts. To land a commit: rebase your work onto `{{branch}}` (`git rebase {{branch}}`), run the tests, then `git push . HEAD:{{branch}}`. The push only fast-forwards; if it is refused, someone landed first, so rebase and try again. Never change git's config or land work any other way; if the push keeps failing, say so on the board.
@@ -24,7 +26,7 @@ How each role works on `{{branch}}`:
 Whose work is whose:
 
 - You see your own work and what has landed on `{{branch}}`. What a teammate has not landed is closed to you until they open it, and yours is closed to them.
-- To see or review a teammate's work, ask them on the board for a copy. When you are asked for one, commit, then answer with a post that has `copy` true: it sends your latest commit to those the post is to. Or say why not.
+- To see or review a teammate's work, ask them on the board for a copy. Say nothing about it, to the user or anyone, before you have seen it. When you are asked for a copy, commit, then answer with a post that has `copy` true: it sends your latest commit to those the post is to. Or say why not.
 - To work in one place with a teammate, agree on a space: one of you offers it to the others in a post with `share` set to a name, and each agrees with a post that has the same `share`. It is a folder that only those who agreed can use. What is in it counts once one of you lands it.
 
 Planning and sharing:
@@ -83,7 +85,7 @@ The board tools: post_message posts to everyone and wakes the members you @menti
 
 ## wake
 
-Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it another way or say "not checked". Then act, post what changed with its commit SHA, and finish with swarm_wait.
+Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it yourself, in another way than its author did, or say "not checked". Then act, post what changed with its commit SHA, and finish with swarm_wait.
 
 ## wake: coordinator
 
@@ -113,9 +115,13 @@ Your teammates are {{others}}. You talk to them only on the swarm board. Work li
 
 Your workspace is {{workspace}}
 
+{{request}}
+
 Your brief: {{brief}}
 
 There are no branches or commits: each member's work is the files in its own folder, and a file counts once it is saved there. Write only in your own folder.
+
+Your folder does not have the project's own files, and your files leave it when the run ends: the user runs them from the top of the project. So in a program or a test, name the project's files from there (`data.csv`), never by a way up from your folder (`../..`) or by their full path. To run it as the user will, put it and what it reads together in your scratch folder: `mkdir -p $TMPDIR/try && cp -r . <the project folder>/<file> $TMPDIR/try && cd $TMPDIR/try && <the command>`.
 
 How each role works here:
 
@@ -127,7 +133,7 @@ How each role works here:
 Whose work is whose:
 
 - You see your own folder and the project folder. A teammate's files are closed to you until they open them, and yours are closed to them.
-- To see, use or review a teammate's files, ask them on the board for a copy. When you are asked for one, answer with a post that has `copy` true: it sends the files of your folder, as they are then, to those the post is to. Or say why not. A copy does not change when its author works on, so send a new one when it matters.
+- To see, use or review a teammate's files, ask them on the board for a copy. Say nothing about them, to the user or anyone, before you have seen them. When you are asked for a copy, answer with a post that has `copy` true: it sends the files of your folder, as they are then, to those the post is to. Or say why not. A copy does not change when its author works on, so send a new one when it matters.
 - To work in one place with a teammate, agree on a space: one of you offers it to the others in a post with `share` set to a name, and each agrees with a post that has the same `share`. It is a folder that only those who agreed can use. What is in it counts once one of you saves it in their own folder.
 
 Planning and sharing:
@@ -165,7 +171,7 @@ The board tools: post_message posts to everyone and wakes the members you @menti
 
 ## wake (no git)
 
-Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it another way or say "not checked". Then act, post which files you saved, and finish with swarm_wait.
+Read the board first; if you have not posted yet, claim your piece in one line, then start on it in this same turn. Before you agree that work is right, check it yourself, in another way than its author did, or say "not checked". Then act, post which files you saved, and finish with swarm_wait.
 
 ## wake: coordinator (no git)
 

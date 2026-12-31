@@ -79,6 +79,13 @@ describe("checkMonitor", () => {
 		expect(checkMonitor(input([member("worker-1"), member("verifier")], posts, true)).stall).toBeUndefined();
 	});
 
+	it("does not say so while the coordinator is in a turn, which may wake them", () => {
+		// It may wait there for its model for many minutes, with nothing to post.
+		const idle = input([member("worker-1"), member("verifier")], [post(1, "worker-1", [], NOW - 16 * MIN)]);
+		expect(checkMonitor(idle).stall?.rules).toEqual(["no runnable member"]);
+		expect(checkMonitor({ ...idle, leadBusy: true })).toEqual({ rewake: [] });
+	});
+
 	it("keeps the idle key when the only new post is the monitor's own alert", () => {
 		const posts = [post(1, "worker-1", [], NOW - 6 * MIN)];
 		const before = checkMonitor(input([member("worker-1"), member("verifier")], posts));

@@ -51,6 +51,7 @@ import { Client } from "../src/ninep/client.ts";
 import { DMDIR, OREAD } from "../src/ninep/fcall.ts";
 import { dir, type Node, textFile } from "../src/ninep/tree.ts";
 import { copyPath } from "../src/ns.ts";
+import { withoutCoordinator } from "../src/plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { loadPrompts } from "../src/prompts.ts";
 import { Registry } from "../src/registry.ts";
@@ -714,6 +715,15 @@ describe("SwarmController with real Pi children", () => {
 				expect(inbox.stdout).not.toMatch(/^(Sig|Pubkey):/m);
 				expect((await run(["-a", user, "read", "contacts/worker-1"])).stdout).toMatch(/^agent=worker-1 /);
 			}
+
+			// The session's agent is held to the same as a member: what it was asked for does not go back as work.
+			await worker.post({ kind: "result", text: "The reader is done" });
+			const asks = (await worker.post({ kind: "brief", to: ["coordinator"], text: "Which files next?" })).entry;
+			expect(asks).toMatchObject({ kind: "brief", to: ["coordinator"] });
+			const back = { kind: "brief" as const, to: ["worker-1"], ref: asks.seq, text: "The writer's" };
+			expect(c.post(back)).toMatchObject({ kind: "message", to: ["worker-1"], ref: asks.seq });
+			expect(() => c.post({ ...back, whole: true })).toThrow("@worker-1 had this work before you");
+			expect(c.post({ ...back, kind: "result" })).toMatchObject({ kind: "result", to: ["worker-1"] });
 		} finally {
 			fs.close();
 			worker.close();
@@ -775,7 +785,9 @@ describe("SwarmController with real Pi children", () => {
 			expect(notices).toEqual([`You revoked the key of ada${on}: ${what}`]);
 			expect(ada().activity).toBe("stopped: its key is revoked");
 			await until(() => mentions.length > 0, 10_000, "the coordinator's notice");
+			// Nobody is left at work, so it gets what ada had posted too: it had not read that.
 			expect(mentions).toMatchObject([
+				{ from: "ada", text: "The reader is half done" },
 				{ from: "system", to: ["coordinator"], text: `The user revoked the key of ada${on}: ${what}` },
 			]);
 			// Its first post stays, whois says what became of its key, and it is up for no one.
@@ -1176,9 +1188,10 @@ describe("SwarmController with real Pi children", () => {
 		const c = controller(repo(), { userPosts: "direct" }, [], undefined, undefined, {
 			onUserPost: (e) => told.push(e),
 		});
+		// What a model fills in with a word for nothing is not there.
 		const asks: Call[] = [
-			{ tool: "whois", args: { name: "tester" } },
-			{ tool: "post_message", args: { text: "@tester which Python is there?" } },
+			{ tool: "whois", args: { name: "tester", skill: "None" } },
+			{ tool: "post_message", args: { text: "@tester which Python is there?", introduces: "none", share: "N/A" } },
 		];
 		hook = (r) => {
 			if (r.member === "worker-1" && r.turn === 0) return asks[r.step] ?? { tool: "swarm_wait" };
@@ -1544,15 +1557,20 @@ describe("SwarmController with real Pi children", () => {
 					if (first(c, "verifier", "result") && !first(c, "worker-1", "result"))
 						return post({ kind: "result", text: "@coordinator 1200 rows" });
 				},
-				// It would give the work back to worker-1; told that it cannot, it asks the agent on the other computer.
+				// It would give the work back to worker-1, which gets a message, then all of it; told that it cannot, it
+				// asks the agent on the other computer.
 				verifier: (r) => {
 					const part = first(c, "worker-1", "brief");
 					if (!part) return;
 					const { seq: ref } = part;
+					if (!first(c, "verifier", "message")) return post({ kind: "brief", ref, to: ["worker-1"], text });
 					if (!first(c, "verifier", "brief")) {
-						const error = /Post not sent: @worker-1 had .*?refuse #\d+/.exec(lastTold(r))?.[0];
-						if (error) errors.push(error);
-						return post({ kind: "brief", ref, to: [error ? "tester" : "worker-1"], text });
+						const said = /Posted #\d+ to @worker-1, [^.]*\.|Post not sent: @worker-1 had .*?refuse #\d+/.exec(
+							lastTold(r),
+						)?.[0];
+						if (said) errors.push(said);
+						const whole = !said?.startsWith("Post not sent");
+						return post({ kind: "brief", ref, text, ...(whole ? { to: ["worker-1"], whole } : { to: ["tester"] }) });
 					}
 					if (first(c, "tester", "result") && !first(c, "verifier", "result"))
 						return post({ kind: "result", ref, text: "1200 rows" });
@@ -1564,11 +1582,12 @@ describe("SwarmController with real Pi children", () => {
 				expect(asked).toMatchObject({ to: ["tester"], text });
 				const part = first(c, "worker-1", "brief")!.seq;
 				expect(errors).toEqual([
-					`Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #${part} went from @coordinator to @worker-1 to you. Do it yourself, ask an agent that did not have it, or refuse #${part}`,
+					`Posted #${first(c, "verifier", "message")!.seq} to @worker-1, as a message: they had this work before you, and a brief cannot give it back.`,
+					`Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #${part} went from @coordinator to @worker-1 to you. A brief asks for work: to tell or ask @worker-1 something, leave kind and whole out. To pass the work on, ask an agent that did not have it, or refuse #${part}`,
 				]);
 				// On the other computer's board neither the agent that was asked, nor one that it asks in turn, can.
 				const [tester, other] = ["tester", "other"].map((id) => lab.run.member(id));
-				const back = { to: ["worker-1"], kind: "brief" as const, text };
+				const back = { to: ["worker-1"], kind: "brief" as const, whole: true, text };
 				const not = "@worker-1 had this work before you, and nobody gets the same work twice";
 				await expect(tester!.post({ ...back, ref: asked.seq })).rejects.toThrow(not);
 				const half = await tester!.post({ to: ["other"], kind: "brief", ref: asked.seq, text: "The first half" });
@@ -1606,8 +1625,8 @@ describe("SwarmController with real Pi children", () => {
 			const next: Record<string, { when?: (told: string) => boolean; call: Call }[]> = {
 				"worker-1": [
 					run("echo 'print(1)' > reader.py && git add reader.py && git commit -qm reader && echo draft > notes"),
-					{ call: post({ text: "@worker-2 my reader runs, and has not landed" }) },
-					{ when: read("May I see"), call: post({ text: "@worker-2 here it is", copy: true }) },
+					{ call: post({ kind: "result", text: "@worker-2 my reader runs, and has not landed" }) },
+					{ when: read("May I see"), call: post({ kind: "result", text: "@worker-2 here it is", copy: true }) },
 					{ call: post({ text: "@worker-2 shall we write the docs together?", share: "docs" }) },
 					{ when: read("@worker-1 Yes"), ...write("a.md") },
 					run(`echo B >> ${space}/a.md && echo 'print(2)' > reader.py && git commit -qam better`),
@@ -1625,9 +1644,13 @@ describe("SwarmController with real Pi children", () => {
 					run(`git show ${its}:reader.py`),
 					run(`git show ${its}~1:reader.py`),
 				],
+				verifier: [
+					run("echo ok > report.txt"),
+					{ call: post({ kind: "result", text: "@coordinator nothing to check yet" }) },
+				],
 			};
 			/** What each of a member's calls gave it, in order. */
-			const got: Record<string, string[]> = { "worker-1": [], "worker-2": [] };
+			const got: Record<string, string[]> = { "worker-1": [], "worker-2": [], verifier: [] };
 			const called = new Set<string>();
 			hook = (r) => {
 				if (called.delete(r.member)) got[r.member]!.push(lastTold(r));
@@ -1639,7 +1662,8 @@ describe("SwarmController with real Pi children", () => {
 			};
 			try {
 				await c.start();
-				await until(() => got["worker-2"]!.length === 10 && got["worker-1"]!.length === 7, 60_000, "all the calls");
+				const calls = { "worker-1": 7, "worker-2": 10, verifier: 2 };
+				await until(() => Object.entries(calls).every(([id, n]) => got[id]!.length === n), 60_000, "all the calls");
 				const first = sha(`${its}~1`);
 				const closed = "which no one else sees until @worker-1 opens it to them. Ask @worker-1 on the board";
 				expect(got["worker-2"]).toEqual([
@@ -1655,6 +1679,15 @@ describe("SwarmController with real Pi children", () => {
 					expect.stringContaining(`Refused: ${its} has commits that are @worker-1's work alone`),
 					expect.stringContaining("print(1)"),
 				]);
+				// Its result is not where anyone can see it, until a post sends a copy.
+				expect(got["worker-1"]![1]).toContain(
+					`Not on \`${c.branch}\` yet, so no one else sees it and it does not count: commit ${first.slice(0, 7)}, notes (not committed). To land what is part of your work: commit it, git rebase ${c.branch}, run the tests, then git push . HEAD:${c.branch}.`,
+				);
+				// Not said of a copy, of what is no result, or to one that lands nothing.
+				for (const told of [got["worker-1"]![2], got["worker-1"]![6], got.verifier![1]]) {
+					expect(told).toContain("Posted #");
+					expect(told).not.toContain("it does not count");
+				}
 				expect(got["worker-1"]![2]).toContain(`to @worker-2, with a copy of your commit ${first.slice(0, 7)}.`);
 				expect(got["worker-1"]![2]).toContain("What you have not committed is not in it: notes.");
 				expect(got["worker-1"]![3]).toContain("@worker-2 can use it once it agrees, with a post that has share docs.");
@@ -1770,6 +1803,10 @@ describe("SwarmController with real Pi children", () => {
 				await idle("worker-2", 0);
 				expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 				expect(git("ls-tree", "--name-only", c.branch).split("\n")).toEqual(["README.md", "reader.py", "writer.py"]);
+				// What has landed counts, so its author is told nothing of that.
+				const its = JSON.stringify(stub.requests.slice(from).filter((r) => r.member === "worker-1"));
+				expect(its).toContain("reader.py is in");
+				expect(its).not.toContain("it does not count");
 			} finally {
 				hook = undefined;
 				await c.stop();
@@ -2124,17 +2161,22 @@ describe("SwarmController with real Pi children", () => {
 				const card = (c as unknown as { signedHere(id: string): string }).signedHere("coordinator");
 				c.board.postSync("user", { to: ["worker-1"], text: "it plans the work", introduces: "coordinator", card });
 				raced = true;
-				return { tool: "swarm_wait" };
+				return { tool: "post_message", args: { text: "@coordinator which byte order?" } };
 			}
 			return { tool: "swarm_wait" };
 		};
 		try {
 			await c.start();
 			await until(() => raced, 30_000, "race");
-			await until(() => mine().some((r) => r.member === "worker-1" && r.step === 2), 20_000, "second park");
+			await until(() => mine().some((r) => r.member === "worker-1" && r.step === 3), 20_000, "second park");
 			await until(() => c.snapshot().members.every((m) => m.state !== "working" && m.state !== "tool"), 20_000, "park");
 			await sleep(500);
-			const handed = mine().find((r) => r.member === "worker-1" && r.step === 2)!;
+			// The answer to its own post, made before it read them, names them.
+			const posted = mine().find((r) => r.member === "worker-1" && r.step === 2)!;
+			expect(JSON.stringify(posted.messages.at(-1))).toMatch(
+				/Posted #\d+ to @coordinator\.\\n\\nFor you, and not read yet: #\d+ from @coordinator, #\d+ from @user\. Call read_board now/,
+			);
+			const handed = mine().find((r) => r.member === "worker-1" && r.step === 3)!;
 			const toolText = JSON.stringify(handed.messages.at(-1));
 			expect(toolText).toContain("not parked");
 			expect(toolText).toContain("late note");
@@ -2551,8 +2593,54 @@ describe("SwarmController with real Pi children", () => {
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked again");
 			const r = (await c.finish("Verified")) as FinishRefusal;
 			expect(r.refused).toContain(
-				`none of its commands ran there after its checkout moved to it, so ${b.slice(0, 7)} was not tested`,
+				`none of its commands ran on the files of that commit after its checkout moved to it, so ${b.slice(0, 7)} was not tested`,
 			);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("a verifier that mended the program in its own checkout has to test the team's before it signs off", async () => {
+		const cwd = repo();
+		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300, plan: plan() });
+		const from = stub.requests.length;
+		const said = () => stub.requests.slice(from).filter((r) => r.member === "verifier" && r.turn === 1);
+		let made = "";
+		const bash = (command: string) => ({ tool: "bash", args: { command } });
+		const signs = () => ({
+			tool: "post_message",
+			args: { text: `@coordinator all good at ${made.slice(0, 7)}`, kind: "result", review: "good" },
+		});
+		hook = (r) => {
+			if (r.member === "coordinator") return undefined;
+			if (r.member !== "verifier" || r.turn !== 1) return { tool: r.step === 0 ? "read_board" : "swarm_wait" };
+			return (
+				[
+					bash("echo 'echo hello' > hello.sh"),
+					bash("sh hello.sh"),
+					signs(),
+					bash(`git checkout --force --detach ${c.branch} && sh hello.sh`),
+					signs(),
+				][r.round] ?? { tool: "swarm_wait" }
+			);
+		};
+		try {
+			await c.start();
+			await until(() => parked(c, "verifier"), 30_000, "verifier parked");
+			made = landFile(cwd, c.branch, "hello.sh", "echo hi\n");
+			memberPost(c, "worker-1", { text: `Landed ${made.slice(0, 7)}, @verifier please check` });
+			await until(() => said().length > 5, 30_000, "the verifier's sign-off");
+			const told = (round: number) => JSON.stringify(said()[round]?.messages.at(-1));
+			expect(told(2)).toContain("hello");
+			expect(told(3)).toContain(
+				`Post not sent: your checkout has its own version of hello.sh, so what you ran is not what the user gets`,
+			);
+			expect(told(4)).toContain("hi");
+			expect(told(5)).toContain("Posted #");
+			expect(told(5)).not.toContain("does not count");
+			await until(() => parked(c, "verifier"), 30_000, "verifier parked again");
+			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 		} finally {
 			hook = undefined;
 			await c.stop();
@@ -2585,10 +2673,15 @@ describe("SwarmController with real Pi children", () => {
 								'git merge -q --ff-only "$SWARMFS_TEAM_BRANCH" && sh test.sh && echo B_TEST_PASS; echo HEAD=$(git rev-parse HEAD)',
 						},
 					};
+				// A real model said it in a message first, and waited for the run to end.
 				case 2:
+				case 3:
 					return {
 						tool: "post_message",
-						args: { text: `Tests pass on ${b.slice(0, 7)}. @coordinator signed off.`, kind: "result" },
+						args: {
+							text: `Tests pass on ${b.slice(0, 7)}. @coordinator signed off.`,
+							...(r.round === 3 ? { kind: "result" } : {}),
+						},
 					};
 				default:
 					return { tool: "swarm_wait" };
@@ -2601,11 +2694,14 @@ describe("SwarmController with real Pi children", () => {
 			memberPost(c, "worker-1", { text: `Landed ${b.slice(0, 7)}, @verifier please check` });
 			const verifier = (round: number) =>
 				mine().find((r) => r.member === "verifier" && r.turn === 1 && r.round === round);
-			await until(() => verifier(3) !== undefined, 30_000, "the verifier's sign-off");
+			await until(() => verifier(4) !== undefined, 30_000, "the verifier's sign-off");
 			const ran = JSON.stringify(verifier(2)?.messages.at(-1));
 			expect(ran).toContain("B_TEST_PASS");
 			expect(ran).toContain(`HEAD=${b}`);
-			expect(JSON.stringify(verifier(3)?.messages.at(-1))).not.toContain("does not count");
+			expect(JSON.stringify(verifier(3)?.messages.at(-1))).toContain(
+				"This is a message, so it does not count as a sign-off.",
+			);
+			expect(JSON.stringify(verifier(4)?.messages.at(-1))).not.toContain("does not count");
 			await until(() => parked(c, "verifier"), 30_000, "verifier parked again");
 			expect(((await c.finish("Verified")) as RunResults).outcome).toBe("done");
 		} finally {
@@ -2691,6 +2787,51 @@ describe("SwarmController with real Pi children", () => {
 			await c.stop();
 		}
 	}, 60_000);
+
+	it("a brief that the coordinator sends again as the run starts is a message, and members read the user's own words", async () => {
+		// Nobody else takes a turn while the coordinator is in its own.
+		const c = controller(repo(), { maxActiveTurns: 1 }, [], undefined, undefined, {
+			plan: { ...withWorker2(), request: "Print each row as `name = value`." },
+		});
+		const from = stub.requests.length;
+		const again = (...to: string[]) => ({ to, kind: "brief" as const, text: "Build reader.py" });
+		c.setSessionBusy(true);
+		try {
+			await c.start();
+			expect(c.post(again("worker-1"))).toMatchObject({ kind: "message", to: ["worker-1"] });
+			expect(c.post(again("worker-1", "worker-2", "verifier")).kind).toBe("message");
+			expect(c.board.entries.filter((e) => e.kind === "brief" && e.to.includes("worker-1"))).toHaveLength(1);
+			// What only a task can have is no repetition, and nor is a new brief for a member that has answered.
+			expect(c.post({ ...again("worker-1"), due: Date.now() + 600_000 }).kind).toBe("brief");
+			memberPost(c, "worker-2", { kind: "result", text: "@coordinator done" });
+			expect(c.post(again("worker-2")).kind).toBe("brief");
+			expect(c.post(again("worker-1", "worker-2")).kind).toBe("brief");
+			// Later, a brief is for more work.
+			c.setSessionBusy(false);
+			c.setSessionBusy(true);
+			expect(c.post(again("verifier")).kind).toBe("brief");
+			c.setSessionBusy(false);
+			const first = () => stub.requests.slice(from).find((r) => r.member === "worker-1");
+			await until(() => first() !== undefined, 30_000, "worker-1's first turn");
+			expect(first()!.system).toContain("<user_request>\nPrint each row as `name = value`.\n</user_request>");
+		} finally {
+			await c.stop();
+		}
+		expect(JSON.parse(readFileSync(join(c.runDir, "plan.json"), "utf8")).request).toBe(
+			"Print each row as `name = value`.",
+		);
+		// Without a coordinator, what this session asks of a member is what its user wants of it now.
+		const alone = controller(repo(), { coordinator: false }, [], undefined, undefined, {
+			plan: withoutCoordinator(plan()),
+		});
+		alone.setSessionBusy(true);
+		try {
+			await alone.start();
+			expect(alone.post(again("worker-1")).kind).toBe("brief");
+		} finally {
+			await alone.stop();
+		}
+	}, 90_000);
 
 	it("coordinator wakes wait for a free turn and respect the budget", async () => {
 		// Budget: a mention of the coordinator is held like any other wake.
@@ -2902,6 +3043,89 @@ describe("SwarmController with real Pi children", () => {
 		expect(JSON.parse(readFileSync(join(c.runDir, "results.json"), "utf8")).outcome).toBe("failed");
 	}, 30_000);
 
+	it("a member that posts the same thing on and on is refused, until it does something else", async () => {
+		// A small model did, 45 times in a row, and everyone else had each of them to read.
+		const c = controller(repo());
+		const from = stub.requests.length;
+		const says = (text: string) => ({ tool: "post_message", args: { text } });
+		const steps: Call[] = [
+			...["PLACEHOLDER", "PLACEHOLDER2", "PLACEHOLDER3", "PLACEHOLDER4"].map(says),
+			{ tool: "bash", args: { command: "true" } },
+			...["PLACEHOLDER5", "PLACEHOLDER6"].map(says),
+		];
+		hook = (r) => {
+			if (r.member !== "worker-1") return { tool: "swarm_wait" };
+			// The same again answers whoever wakes it later.
+			if (r.turn === 0) return steps[r.step] ?? { text: "Done" };
+			return r.step === 0 ? says("PLACEHOLDER7") : { tool: "swarm_wait" };
+		};
+		try {
+			await c.start();
+			const told = (step: number) =>
+				stub.requests.slice(from).find((r) => r.member === "worker-1" && r.turn === 0 && r.step === step);
+			await until(() => told(steps.length) !== undefined && parked(c, "worker-1"), 30_000, "worker-1's posts");
+			c.post({ text: "@worker-1 what is this?" });
+			await until(() => c.board.entries.at(-1)!.from === "worker-1", 30_000, "worker-1's answer");
+			const [one, two] = c.board.entries.filter((e) => e.from === "worker-1");
+			for (const step of [3, 4])
+				expect(JSON.stringify(told(step)!.messages.at(-1))).toContain(
+					`Post not sent: #${one!.seq} and #${two!.seq} say the same, and you have done nothing since.`,
+				);
+			expect(c.board.entries.filter((e) => e.from === "worker-1").map((e) => e.text)).toEqual([
+				"PLACEHOLDER",
+				"PLACEHOLDER2",
+				"PLACEHOLDER5",
+				"PLACEHOLDER6",
+				"PLACEHOLDER7",
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
+
+	it("a member that says what a silent command printed is refused, until it has run it again", async () => {
+		// A small model saw the right answer another way, and signed off that the command had printed it.
+		const cwd = repo();
+		const c = controller(cwd);
+		const from = stub.requests.length;
+		const runs: Call = { tool: "bash", args: { command: "sh roman.sh 1994" } };
+		const signsOff: Call = {
+			tool: "post_message",
+			args: { text: "@user signing off: `sh roman.sh 1994` → MCMXCIV", review: "good" },
+		};
+		/** worker-1 lands the program and hands it to the verifier, who waits for that in its first turn. */
+		const landed = (script: string): Call => {
+			const at = landFile(cwd, c.branch, "roman.sh", script).slice(0, 7);
+			memberPost(c, "worker-1", { text: `Landed roman.sh at ${at}, @verifier please check` });
+			return { tool: "swarm_wait" };
+		};
+		const steps = [
+			() => landed("x=1\n"),
+			() => runs,
+			() => signsOff,
+			() => landed("echo MCMXCIV\n"),
+			() => runs,
+			() => signsOff,
+		];
+		hook = (r) => (r.member === "verifier" && r.turn === 0 && steps[r.step]?.()) || { tool: "swarm_wait" };
+		try {
+			await c.start();
+			const told = (step: number) =>
+				stub.requests.slice(from).find((r) => r.member === "verifier" && r.turn === 0 && r.step === step);
+			await until(() => told(steps.length) !== undefined, 30_000, "the verifier's posts");
+			expect(JSON.stringify(told(3)!.messages.at(-1))).toContain(
+				"Post not sent: `sh roman.sh 1994` printed nothing when you last ran it. If it has to print something, the work fails there, whatever a check of your own printed: post a result with review fault to whoever made it,",
+			);
+			expect(c.board.entries.filter((e) => e.from === "verifier").map((e) => [e.kind, e.text])).toEqual([
+				["result", signsOff.args!.text],
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
+
 	it("members get the SWARM.md prompt, tool texts and a shared branch; results count posts and silence", async () => {
 		const cwd = repo();
 		writeFileSync(join(cwd, "SWARM.md"), "## tool: read_board\n\nCatch up on the board (project text).\n");
@@ -3039,6 +3263,10 @@ describe("SwarmController with real Pi children", () => {
 		try {
 			await d.start();
 			now += 3 * 60_000;
+			// A word that says there is none is no blocker.
+			expect(await d.finish("Stopped", "None")).toEqual({
+				refused: expect.stringContaining("swarm_finish refused: about 17 of the run's 20 minutes remain"),
+			});
 			const early = (await d.finish("Stopped", "the provider returns 503 for every request")) as RunResults;
 			expect(early.outcome).toBe("done");
 			expect(early.earlyFinish).toEqual({
@@ -3125,6 +3353,12 @@ describe("SwarmController with real Pi children", () => {
 		try {
 			await c.start();
 			await until(() => said(/^There is still time left/), 30_000, "keep-going");
+			// That is all the coordinator is told of a team that has stopped: a round right after it adds nothing.
+			for (let i = 0; i < 4; i++) {
+				c.runMonitor();
+				await sleep(40);
+			}
+			expect(said(/every member has stopped/)).toBe(false);
 			expect(said(WARNING)).toBe(false);
 			skipped = 51;
 			await until(() => said(WARNING), 10_000, "the time warning");
@@ -3202,7 +3436,7 @@ describe("SwarmController with real Pi children", () => {
 		const c = controller(cwd, {}, mentions, undefined, undefined, { finishGraceMs: 300 });
 		hook = (r) => {
 			if (r.member !== "worker-1") return undefined;
-			if (r.turn === 1 && r.step === 0) return { tool: "bash", args: { command: "sleep 4" } };
+			if (r.turn > 0 && r.step === 0) return { tool: "bash", args: { command: "sleep 4" } };
 			return undefined;
 		};
 		try {
@@ -3223,11 +3457,27 @@ describe("SwarmController with real Pi children", () => {
 			expect(more.refused).toMatch(/^swarm_finish refused: the work is not done yet/);
 			expect(more.refused).toContain("@worker-1 is still working (a turn is in progress).");
 			expect(more.refused).toMatch(/Find more cases[\s\S]*Ask the members/);
-			await until(
-				() => mentions.some((e) => e.from === "system" && e.text.startsWith("Every member has ended its turn")),
-				20_000,
-				"idle wake",
+			const wakes = () =>
+				mentions.filter((e) => e.from === "system" && e.text.startsWith("Every member has ended its turn")).length;
+			await until(() => wakes() === 1, 20_000, "idle wake");
+			// A blocker stops all useful work, so while a member is at work it is taken only the second time.
+			c.post({ text: "@worker-1 and another" });
+			await until(() => c.snapshot().members.find((m) => m.id === "worker-1")!.state === "tool", 20_000, "bash again");
+			const blocker = "worker-1's branch is private, so its work cannot be merged";
+			const doubted = (await c.finish("Stopped", blocker)) as FinishRefusal;
+			expect(doubted.refused).toMatch(
+				/^swarm_finish refused this once: @worker-1 is at work, so useful work goes on\. Your turn ends here: .*\n\nStill missing:\n- @verifier has not signed off[\s\S]*\n\nIf the blocker stands then, call swarm_finish again with it\.$/,
 			);
+			expect(doubted.refused).not.toContain("a turn is in progress");
+			expect(doubted.endTurn).toBe(true);
+			await until(() => wakes() === 2, 20_000, "the wake that it was promised");
+			c.post({ text: "@worker-1 and the last one" });
+			await until(
+				() => c.snapshot().members.find((m) => m.id === "worker-1")!.state === "tool",
+				20_000,
+				"bash at last",
+			);
+			expect(((await c.finish("Stopped", blocker)) as RunResults).earlyFinish).toMatchObject({ blocker });
 		} finally {
 			hook = undefined;
 			await c.stop();
@@ -3362,18 +3612,164 @@ describe("SwarmController with real Pi children", () => {
 			expect(existsSync(folder("worker-1"))).toBe(true);
 			expect(r.output).toEqual({
 				dir: join(cwd, "swarm-output", c.runId),
+				whole: "verifier",
 				copied: [join("worker-1", "notes", "a.txt"), join("verifier", "notes", "a.txt"), join("verifier", "reader.py")],
 				skipped: [join("worker-1", "reader.py")],
 			});
 			expect(readFileSync(join(out, "reader.py"), "utf8")).toBe("mine\n");
 			expect(readFileSync(join(out, "notes", "a.txt"), "utf8")).toBe("a\n");
 			expect(c.board.entries.at(-1)?.text).toMatch(
-				/3 files collected in .*kept the existing worker-1\/reader.py \(not overwritten\)/,
+				/3 files collected in .*, all of the work together in verifier\/; kept the existing worker-1\/reader.py \(not overwritten\)/,
 			);
 		} finally {
 			await c.stop();
 		}
 	}, 90_000);
+
+	it("tells the coordinator once everyone has stopped, with the sign-off that went to the user", async () => {
+		// With a small model the verifier signed off to @user, which wakes no coordinator: the run, its work
+		// landed and checked, went on until its time limit with nobody at work.
+		const cwd = repo();
+		const woken: BoardEntry[][] = [];
+		const c: SwarmController = controller(cwd, {}, [], (e, o) => {
+			woken.push(e);
+			if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
+		});
+		const post = (args: object): Call => ({ tool: "post_message", args: { kind: "result", ...args } });
+		const land = `echo 'print(1)' > reader.py && git add . && git commit -qm reader && git push -q . HEAD:${c.branch}`;
+		const todo: Record<string, Call[]> = {
+			"worker-1": [
+				post({ text: "@user I begin", kind: "message" }),
+				post({ text: "@coordinator I take reader.py", kind: "message" }),
+				{ tool: "bash", args: { command: land } },
+				post({ text: "@verifier reader.py is in" }),
+			],
+			verifier: [
+				{ tool: "bash", args: { command: "python3 reader.py" } },
+				post({ text: "@user it prints 1", review: "good" }),
+			],
+		};
+		hook = (r) => {
+			const ready = r.member === "worker-1" || JSON.stringify(r.messages).includes("reader.py is in");
+			return (ready && todo[r.member]?.shift()) || { tool: "swarm_wait" };
+		};
+		const rounds = async (n: number) => {
+			for (let i = 0; i < n; i++) {
+				c.runMonitor();
+				await sleep(150);
+			}
+		};
+		const allParked = () => parked(c, "worker-1") && parked(c, "verifier");
+		try {
+			await c.start();
+			await until(() => c.board.entries.some((e) => e.review) && allParked(), 40_000, "the sign-off");
+			// While a member is at work, a post for the coordinator brings that post alone.
+			expect(woken.splice(0).map((w) => w.map((e) => e.text))).toEqual([["@coordinator I take reader.py"]]);
+			// In a turn of its own the coordinator may be about to act.
+			c.setSessionBusy(true);
+			await rounds(3);
+			expect(woken).toEqual([]);
+			c.setSessionBusy(false);
+			await rounds(4);
+			// Once, and with what it had not read. That was to others.
+			expect(woken.map((w) => w.map((e) => [e.from, e.to, e.kind]))).toEqual([
+				[
+					["worker-1", ["verifier"], "result"],
+					["verifier", ["user"], "result"],
+					["system", ["coordinator"], "system"],
+				],
+			]);
+			expect(woken[0]!.at(-1)!.text).toBe(
+				"@coordinator every member has stopped, and nothing else will wake anyone. What they posted since you last read the board is above. Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
+			);
+			// It is told again only when they have done something since.
+			memberPost(c, "worker-1", { text: "@user do you want more?" });
+			await rounds(4);
+			expect(woken.map((w) => w.map((e) => e.from))).toEqual([
+				["worker-1", "verifier", "system"],
+				["worker-1", "system"],
+			]);
+			// Nor in the final round, after which the run stops.
+			c.finalRound();
+			memberPost(c, "worker-1", { text: "@user that was all" });
+			await sleep(300);
+			await until(() => allParked() && c.idle(), 30_000, "the final round");
+			await rounds(4);
+			expect(woken.flat().filter((e) => e.text.includes("every member has stopped"))).toHaveLength(2);
+			expect(((await c.finish("Done")) as RunResults).outcome).toBe("done");
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it.each([
+		["the user", "user"],
+		["the coordinator, who had it from them", "coordinator"],
+	])(
+		"waits while a member's question to the user is open, until %s answers it",
+		async (_who, answers) => {
+			const woken: string[] = [];
+			const c: SwarmController = controller(
+				repo(),
+				{},
+				[],
+				(e, o) => {
+					woken.push(e.at(-1)!.text);
+					if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
+				},
+				undefined,
+				{ finishGraceMs: 300 },
+			);
+			hook = (r) =>
+				r.member === "worker-1" && r.turn === 0 && r.step === 0
+					? { tool: "post_message", args: { text: "@user do you want JSON or CSV?" } }
+					: { tool: "swarm_wait" };
+			const rounds = async () => {
+				for (let i = 0; i < 3; i++) {
+					c.runMonitor();
+					await sleep(150);
+				}
+			};
+			const question = () => c.board.entries.find((e) => e.from === "worker-1");
+			const pressed = () => c.board.entries.filter((e) => /^@[\w-]+.* swarm_finish was refused/.test(e.text));
+			try {
+				await c.start();
+				await until(
+					() => question() !== undefined && parked(c, "worker-1") && parked(c, "verifier"),
+					40_000,
+					"the question",
+				);
+				const asked = `#${question()!.seq}`;
+				await rounds();
+				expect(woken).toEqual([
+					`@coordinator every member has stopped, and nothing else will wake anyone. What they posted since you last read the board is above. worker-1 waits for the user's answer to ${asked}. Do not finish the run before the user has answered: tell them in a line what waits for them, and end your turn. If they have told you the answer already, @mention who asked with it.`,
+				]);
+				// That they have not answered is no blocker yet, however a model puts it.
+				const blocked = (await c.finish("Blocked", "The user has not answered")) as FinishRefusal;
+				expect(blocked.endTurn).toBe(true);
+				expect(blocked.refused).toContain(
+					`swarm_finish refused this once: @worker-1 waits for the user's answer to ${asked}, and to finish ends the run. Your turn ends here: the user has the question, and the work goes on with their answer.`,
+				);
+				// Nor does the run end when it is told to finish over and over, or press anyone for what is missing.
+				for (let i = 0; i < 4; i++) {
+					c.setSessionBusy(true);
+					expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("No member has landed a commit");
+					c.setSessionBusy(false);
+					await rounds();
+				}
+				expect([c.snapshot().phase, woken.length, pressed()]).toEqual(["running", 1, []]);
+				c.board.postSync(answers, { to: ["worker-1"], text: "CSV" });
+				await until(() => parked(c, "worker-1") && c.idle(), 30_000, "worker-1 to have read it");
+				await rounds();
+				expect([pressed().map((e) => e.to), woken.length]).toEqual([[["worker-1"]], 1]);
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		},
+		90_000,
+	);
 
 	describe("without git, a sign-off covers the files the run delivers", () => {
 		/** Two workers and a verifier, each in a folder of its own. */
@@ -3389,6 +3785,32 @@ describe("SwarmController with real Pi children", () => {
 		};
 		const idle = (r: Parameters<Script>[0]) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" });
 		const everyoneParked = (c: SwarmController) => ["worker-1", "worker-2", "verifier"].every((id) => parked(c, id));
+
+		it("a worker hears that a path in the files that it sends holds only in the run's folder", async () => {
+			const cwd = mkdtempSync(join(tmpdir(), "swarm-norepo-"));
+			writeFileSync(join(cwd, "sales.csv"), "TOTAL-12\n");
+			const c = controller(cwd, {}, [], undefined, undefined, { plan: folderTeam() });
+			const program = `cat "$(dirname "$0")/../../../../../sales.csv"`;
+			hook = (r) => {
+				if (r.member === "worker-1" && r.step === 1)
+					return { tool: "bash", args: { command: `echo '${program}' > report.sh && bash report.sh` } };
+				if (r.member === "worker-1" && r.step === 2)
+					return { tool: "post_message", args: { text: "@verifier here it is", copy: true } };
+				return r.member === "coordinator" ? undefined : idle(r);
+			};
+			try {
+				await c.start();
+				await until(() => c.board.entries.some((e) => e.copy) && everyoneParked(c), 60_000, "the copy");
+				const seen = JSON.stringify(stub.requests.filter((r) => r.member === "worker-1").at(-1)!.messages);
+				// It did work in its folder.
+				expect(seen).toContain("TOTAL-12");
+				expect(seen).toContain("there these paths do not hold: report.sh:1.");
+				expect(seen).toContain(`cp -r . ${cwd}/<file> $TMPDIR/try`);
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
 
 		it("a worker that hands off to another worker, as its brief says, does not hold up the finish", async () => {
 			// nogit trial 1: worker-1's brief said "then @mention @worker-2", so it never posted to the
@@ -4518,14 +4940,17 @@ describe("turns cut short, with real Pi children", () => {
 			const first = memberPost(c, "verifier", { to: ["coordinator"], text: "Signed off on the latest commit." });
 			await until(() => deliveries.length === 2, 20_000, "the resume");
 			const meanwhile = c.board.entries.find((e) => e.text === "One more thing for you")!;
-			expect(deliveries[0]).toEqual({ seqs: [first.seq] });
+			// Nobody is at work, so it gets what worker-1 told the verifier too: it had not read that.
+			const handoff = c.board.entries.find((e) => e.from === "worker-1")!;
+			expect(handoff.to).toEqual(["verifier"]);
+			expect(deliveries[0]).toEqual({ seqs: [handoff.seq, first.seq] });
 			expect(waiting).toMatch(/^this session · API error · resumes at \d\d:\d\d:\d\d \(1 of 2\)$/);
 			expect(clockless(system(c, /^The coordinator's turn failed/))).toEqual([
 				"The coordinator's turn failed on a model API error (503 Service temporarily unavailable). swarmfs resumes it in 200 ms, at hh:mm:ss (resume 1 of 2).",
 			]);
-			// The failed turn's post again, with the one that came meanwhile, after the resume's note.
+			// The failed turn's posts again, with the one that came meanwhile, after the resume's note.
 			expect(deliveries[1]).toEqual({
-				seqs: [first.seq, meanwhile.seq],
+				seqs: [handoff.seq, first.seq, meanwhile.seq],
 				resumed:
 					"Your last turn stopped early because the model's API failed (503 Service temporarily unavailable). This resumes it: carry on from where you stopped.",
 			});
@@ -4616,6 +5041,32 @@ describe("turns cut short, with real Pi children", () => {
 			await c.stop();
 		}
 	}, 90_000);
+
+	it("does not take the run for stalled while the coordinator waits for its model", async () => {
+		// A real one did, for many minutes: everyone else had done their part, and it was about to go on.
+		let wall = Date.now();
+		hook = () => ({ tool: "swarm_wait" });
+		const c = controller(repo(), {}, [], undefined, undefined, { clock: () => wall });
+		const alerts = () => c.board.entries.filter((e) => e.kind === "alert").map((e) => e.text);
+		try {
+			await c.start();
+			await until(() => c.idle(), 30_000, "everyone idle");
+			c.setSessionBusy(true);
+			wall += 9 * 60_000;
+			c.runMonitor();
+			expect(alerts()).toEqual([]);
+			c.setSessionBusy(false);
+			c.runMonitor();
+			expect(alerts()).toEqual([
+				expect.stringMatching(
+					/^Stall: Every member is parked with nothing unread for 9m, .* Rules hit: no runnable member\./,
+				),
+			]);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
 
 	/** A member's Pi process. */
 	const pi = (c: SwarmController, id = "worker-1") =>

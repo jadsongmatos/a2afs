@@ -210,6 +210,21 @@ describe("screen text", () => {
 		expect(text).toMatchSnapshot();
 	});
 
+	it("names of a brief only whom it asks, on the board and in the tray", () => {
+		const snap = fixtureSnapshot("board");
+		const brief = { ...snap.posts.at(-1)!, seq: 13, from: "coordinator", kind: "brief" as const, text: "Write it." };
+		snap.posts = [...snap.posts, { ...brief, to: ["worker-1", "verifier"], told: ["verifier"] }];
+		const board = plain(new BoardView(snap, policy, 13).render(plainKit, 148, ROWS));
+		expect(board).toMatch(/#13 .* coordinator → worker-1 +Write it\./);
+		expect(board).toMatch(/Message · #13 coordinator → worker-1 · /);
+		expect(board).not.toContain("worker-1, verifier");
+		expect(plain(trayLines(plainKit, snap, policy, 148))).toContain("#13 coordinator → worker-1 Write it.");
+		// It is theirs too: the posts to an agent are also those that only tell it of something.
+		const v = new BoardView(snap, policy);
+		while (v.filter !== "verifier") v.handleInput("p");
+		expect(v.visiblePosts().map((p) => p.seq)).toContain(13);
+	});
+
 	it("triage snapshot at 148", () => {
 		const text = plain(new TriageView(fixtureSnapshot("stall")).render(plainKit, 148));
 		expect(text).toContain("⚠ Stall in gguf-peek");

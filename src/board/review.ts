@@ -34,6 +34,9 @@ const POST = /^[1-9]\d{0,5}$/;
 const WHAT = "the number of a task, a commit (7 digits or more of it), or all for the team's work as it stands";
 const FOUND = "good, or fault when something is wrong";
 
+/** For whoever gave a post a review that it was not to have: a model may fill in every field there is. */
+export const NO_REVIEW = "If this post asks for no review, leave review out.";
+
 /** A Review header in its one form. Throws what to write when it is not one. */
 export function parseReview(text: string): string {
 	const v = text.trim().toLowerCase();
@@ -42,7 +45,7 @@ export function parseReview(text: string): string {
 	const [, what = ""] = /^(?:(?:task|post|commit)\s+)?#?(\S+)$/.exec(v) ?? [];
 	if (what === "all" || POST.test(what) || COMMIT.test(what)) return what;
 	throw new Error(
-		`Review must be what to check (${WHAT}) or what a review found (${FOUND}), not ${JSON.stringify(text)}`,
+		`Review must be what to check (${WHAT}) or what a review found (${FOUND}), not ${JSON.stringify(text)}. Any other post has none.`,
 	);
 }
 

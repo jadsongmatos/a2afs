@@ -88,6 +88,8 @@ export interface MonitorInput {
 	resuming?: MemberId[];
 	/** The run has no coordinator to finish it: once everyone is parked, it ends or goes on by itself. */
 	endsItself?: boolean;
+	/** The coordinator is in a turn, and may be about to wake someone. */
+	leadBusy?: boolean;
 }
 
 export interface MonitorFinding {
@@ -195,7 +197,7 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 	// A turn waiting to resume will run.
 	const live = input.members.filter((m) => m.state !== "stopped" && m.state !== "killed" && m.state !== "rules");
 	const parked = (m: MemberActivity) => m.state === "waiting" && !m.queued && !m.unread.length;
-	if (!input.endsItself && !resuming.size && live.length && live.every(parked)) {
+	if (!input.endsItself && !input.leadBusy && !resuming.size && live.length && live.every(parked)) {
 		// Measure from the last member post: the monitor's own alerts and system notices are not progress,
 		// so they neither reset the idle clock nor change the blocker's key.
 		const meaningful = [...input.posts]

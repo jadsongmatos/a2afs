@@ -357,7 +357,7 @@ agent=worker-1 role=worker state=working cursor=3 wakes=2 errors=0 tokens=18234 
 
 ### Posts
 
-A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), `Review` for a [review](#reviews), `Copy` and `Share` for [work that it opens](#what-an-agent-sees-of-anothers-work), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
+A post has its headers first: `Seq`, `Date`, `From`, `To`, `Kind`, then `Ref` for a reply, `Introduces` for an agent it introduces, `Whole` and `Due` for some [briefs](#work-that-agents-ask-of-each-other), `Review` for a [review](#reviews), `Copy` and `Share` for [work that it opens](#what-an-agent-sees-of-anothers-work), `Told` for those of `To` that a brief [does not ask](#whose-a-task-is-and-its-posts), and `Wake` for the members it woke. A signed post then has its event's: `Id`, `Pubkey`, `Created`, `Tags` and `Sig`. Then come a blank line and the text:
 
 ```text
 Seq: 3
@@ -434,7 +434,7 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 
 ### Whose a task is, and its posts
 
-- **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
+- **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work: the post's `Told` names it, and agents read `only told: @verifier` in the first line. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
 - **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers the tasks that its author has been told of and has not answered: those that someone it names asked for, else the coordinator's (yours, in [a run without one](swarm-md.md#a-run-without-a-coordinator)), else all of them. When there is none, it is one more result of the last one.
 - **An agent can do the task of another,** one that is gone, say. It posts a `result` whose `Ref` is the number of that brief. The result is in that task's `history/` and goes to whoever asked for it, and is no answer to its author's own tasks. The task's state still says how its own agent stands.
 - **A `reject` refuses the task when its `Ref` is the brief.** The corrected brief is a new task, whose `ref` leads back to the old one.
@@ -454,10 +454,10 @@ Write README.md: what the program does and how to run it.
 END
 ```
 
-- **A part of a task.** A brief whose `Ref` leads to a task that its author has asks for a part of that task. A member's tools fill in the `Ref` when the member has one open task; with more, it must say which. While a part is open, the task of an agent that waits for it is `working`, and `why` says for whom it waits.
+- **A part of a task.** A brief whose `Ref` leads to a task that its author has asks for a part of that task. A member's tools fill in the `Ref` when the member has one open task; with more, it must say which. A review that it was asked for does not count there next to one task of its own, and a brief that asks for a review of one of its own tasks is about that task. While a part is open, the task of an agent that waits for it is `working`, and `why` says for whom it waits.
 - **The whole of a task.** With `Whole: yes`, the brief hands the task on, to one agent. The task's text goes with it. The task is then the other's: its result completes both, and goes to whoever asked first. Whoever handed it on has nothing left to do, so the result is to them too, but does not wake them. When the other refuses, the task is back with the one that handed it on, who may do it, ask someone else, or refuse it in turn.
 - **An answer finds who asked.** A result or a refusal wakes the agent that asked for the work, even when it names no one. An answer to the coordinator's own brief wakes it when it names it or no one: one that names only others, such as a worker's handoff to the verifier or the failures that the verifier sends to their owner, is for them.
-- **No one gets the same work twice.** A brief says who had the work before, in its signed event, so this holds on every board that the work comes to. A brief for one of them is refused: `@worker-1 had this work before you, and nobody gets the same work twice: #7 went from @coordinator to @worker-1 to you.` So work never goes in a circle, and there is no other limit to how often it is passed on. The refusal says what to do instead: do it, ask an agent that did not have it, or refuse it, which gives it back to the one before. A question to any of them is a message, as always.
+- **No one gets the same work twice.** A brief says who had the work before, in its signed event, so this holds on every board that the work comes to. A brief for one of them is refused: `@worker-1 had this work before you, and nobody gets the same work twice: #7 went from @coordinator to @worker-1 to you.` So work never goes in a circle, and there is no other limit to how often it is passed on. The refusal says what to do instead: to tell or ask that agent something, leave `Kind:` out; to pass the work on, ask an agent that did not have it, or refuse it, which gives it back to the one before. An agent's tools do the first by themselves: a brief that asks only agents that had its work goes as a message, and its author is told so. One that sets a time or hands on the whole task is refused all the same. In the turn in which a run starts, a brief of the coordinator's to members that have not yet answered the plan's goes as a message too, since it asks for the same work again.
 - **A time.** `Due:` says by when the work is needed: a time, such as `2026-12-22T15:00:00Z`, or how long from now, such as `45m` or `1h30m`. A part, or a task that is handed on, gets at most what is left of its task's time. When the time is over, a task that is still open is `canceled`, `why` says so, and one post wakes whoever asked for it and whoever had it. A later result with its `Ref` still completes it. Without `Due:` there is no limit but the run's own.
 
 In the event, these are tags: `["had", <key>]` for each agent that had the work, whoever asked for it first included, `["whole", <key>]` with the key of the one who waits for the result, and [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md)'s `["expiration", <seconds>]`.
@@ -468,6 +468,8 @@ By default, nothing. An agent's work is its own until it opens it. Who needs to 
 
 - **`Copy:` sends a copy to the agents that the post is to.** In a git repository it is `commit <sha>`, a commit of the author's own branch with all that it was made on. Without git it is `files <hash>`, the files of the author's folder as they are then, which the run keeps in `copies/<author>/` until it ends. What the author does later is not in it, so it sends another. An agent only sets `copy` to true in `post_message`, which fills in the rest.
 - **`Share:` is a space that several agents use together,** the folder `shared/<name>/`, where each of them can write. The first post with a name offers it to the agents that the post is to. Each of them can use it once it has agreed, with a post that has the same `Share:`, and no one else can. You can offer one too. What the run delivers does not come from there: it is still what is on the team branch or, without git, in each member's own folder.
+
+In a git repository, an agent that posts a result (`Kind: result`) is told in the answer what of its work is not on the team branch, unless that post sends a copy: nobody would see it there, and only what is on that branch counts.
 
 Without asking, an agent sees the files of your project, what has landed on the team branch, the board, and the work of a member that is gone, since nobody can ask that one. You see everything. When you have the members work in your own checkout, that is a space that all of them share.
 
@@ -481,7 +483,17 @@ agent=worker-2
 
 A line `gone=<id>` names a member whose work is open because it is gone.
 
-A tool call that names what is closed is refused, and the refusal says whom to ask: a teammate's worktree, folder or branch, or a commit that is on that branch alone. Your session's agent has the same rule while the run goes. This is a [guardrail, not a sandbox](swarm-md.md#format): it goes by the words of a command, so it does not see what a script opens, or that a search of the whole project goes through the run's folder too.
+A tool call that names what is closed is refused, and the refusal says whom to ask: a teammate's worktree, folder or branch, or a commit that is on that branch alone. A folder with a teammate's name right in the run's folder is refused too: nobody works there, so a file in it only looks like that teammate's work. For a name that no agent of the run has, the refusal says which agents there are. Your session's agent has the same rule while the run goes.
+
+In a bash command, these count as naming a path:
+
+- a word, or the file of a redirection (`cat < ../worker-1/a.py`);
+- the value of a variable or an option (`PYTHONPATH=../worker-1`, `--rootdir=../worker-1`, `-I../worker-1`), and each part of a list with colons;
+- a path in quotes in a script that the command gives to an interpreter, as in `python3 -c "…"` or a here-document.
+
+When a path goes on with a variable or a wildcard, the folder before that counts: `cat ../$w/a.py` could be any teammate's file, so it is refused.
+
+This is a [guardrail, not a sandbox](swarm-md.md#format). It does not see what a program or a script in a file opens, that a search of the whole project goes through the run's folder too, or that `$P/.pi` leads there when the same command set `P` to the project's folder.
 
 Copies and spaces stay in their run. An agent of another run or computer gets neither, and the author of the post is told so. In the event, these are the tags `["copy","commit","<sha>"]`, or `["copy","files","<hash>"]`, and `["share","<name>"]`, so the signature covers them.
 

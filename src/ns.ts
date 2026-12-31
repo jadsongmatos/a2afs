@@ -20,7 +20,7 @@
 // open too, since nobody can ask for it any more. Like the other guards, this keeps a model from a
 // mistake; it is no wall, since all agents run as the same user.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { type Entry, formatEntry, type Pair, pairsOf, parseNdb } from "./ndb.ts";
 import { inside, landsAt } from "./paths.ts";
@@ -122,12 +122,24 @@ export const spacesIn = (file: string): string[] =>
 
 /** How an agent gets to see a teammate's work. `landed`: the team's branch, in a run that has one. */
 const askFor = (who: MemberId, landed: string | undefined): string =>
-	`Ask @${who} on the board to send you a copy, or to share a space with you.${landed ? ` What it has landed is on \`${landed}\`, which everyone sees.` : ""}`;
+	`Ask @${who} on the board to ${landed ? `land its work on \`${landed}\`, to ` : ""}send you a copy, or to share a space with you.${landed ? ` A file that is on \`${landed}\` already may not be @${who}'s.` : ""}`;
 
 /** The folders of a run that have one for each agent. */
 const WORKPLACES: ReadonlySet<string> = new Set(["worktrees", "folders", "scratch", "kept"]);
 
 const real = (p: string) => landsAt(p) ?? p;
+
+/** The agents of a run, by its folder: those that have a namespace there. */
+const agentsOf = (run: string): MemberId[] => {
+	try {
+		// The run writes one as <id>.new first.
+		return readdirSync(dirname(nsFile(run, "any")))
+			.filter((id) => !id.includes("."))
+			.sort();
+	} catch {
+		return [];
+	}
+};
 
 /**
  * For the agent whose namespace is in `file`: why a path is work that a teammate has not opened to it,
@@ -142,27 +154,42 @@ export function closedWork(file: string, landed?: string): (abs: string) => stri
 		const [part = "", name = ""] = relative(run, p).split(sep);
 		if (name === self && (WORKPLACES.has(part) || part === "copies")) return undefined;
 		const ns = readNs(file);
-		const opened = [...ns.copies.flatMap((c) => pathOf(c) ?? []), ...ns.spaces.map((s) => spacePath(s.name))].map(
-			(path) => join(run, path),
-		);
+		const paths = [...ns.copies.flatMap((c) => pathOf(c) ?? []), ...ns.spaces.map((s) => spacePath(s.name))];
+		const opened = [...new Set(paths)].map((path) => join(run, path));
 		if (opened.some((dir) => inside(dir, p))) return undefined;
-		// Of a folder that has everyone's in it, an agent names the one it needs.
+		// A folder that has everyone's in it is closed as a whole: what a command does there cannot be told.
 		const all = p === run || !inside(run, p) || (!name && (WORKPLACES.has(part) || /^(copies|shared)$/.test(part)));
-		if (all)
-			return `${abs} has the work of every agent of the run in it, and each sees only its own and what others have opened to it${opened.length ? `: ${opened.join(", ")}` : ""}. Name the file you need.`;
+		if (all) {
+			const instead = opened.length
+				? `Look in what is open to you: ${opened.join(", ")}.`
+				: "Nothing of theirs is open to you yet: ask on the board for a copy.";
+			return `${abs} has the work of every agent of the run in it, and each sees only its own and what others have opened to it. ${instead}`;
+		}
 		if (part === "ns") return `${abs} says what an agent sees of its teammates' work: only the run uses it.`;
 		if (part === "shared") return `${abs} is a space that other agents share, and you have not agreed on it with them.`;
-		if (!WORKPLACES.has(part) && part !== "copies") return undefined;
-		if (ns.gone.includes(name)) return undefined;
-		const sent = ns.copies.findLast((c) => c.by === name);
+		// An agent's name right in the run's folder is a guess at where it works. What anyone has put there,
+		// by the same mistake, is not its work.
+		const guess = part !== self && existsSync(nsFile(run, part));
+		if (!guess && !WORKPLACES.has(part) && part !== "copies") return undefined;
+		const who = guess ? part : name;
+		if (ns.gone.includes(who)) return undefined;
+		const sent = ns.copies.findLast((c) => c.by === who);
 		if (sent) {
 			const sha = shortWhat(sent.what).replace("commit ", "");
 			const see = sent.what.startsWith("commit ")
 				? `see its files with git show ${sha}:<path>, or git checkout --detach ${sha}`
 				: `its files are in ${join(run, pathOf(sent)!)}`;
-			return `${abs} is where @${name} works. You see the copy that it sent you in #${sent.post}: ${see}. For its work as it is now, ask @${name} for another.`;
+			// The folder of its copies has those that it sent to others too.
+			const what =
+				part === "copies" ? `has what @${who} sent to anyone` : `is ${guess ? "not " : ""}where @${who} works`;
+			return `${abs} ${what}. You see the copy that it sent you in #${sent.post}: ${see}. For its work as it is now, ask @${who} for another.`;
 		}
-		return `${abs} is @${name}'s work, which no one else sees until @${name} opens it to them. ${askFor(name, landed)}`;
+		if (guess) return `${abs} is not where @${who} works, and nothing in it is its work. ${askFor(who, landed)}`;
+		// A name that the agent made up: there is no one to ask.
+		const agents = agentsOf(run);
+		if (agents.length && !agents.includes(who))
+			return `${abs} is no one's work, since there is no @${who} in this run. Its agents are ${agents.map((id) => `@${id}`).join(", ")}.`;
+		return `${abs} is @${who}'s work, which no one else sees until @${who} opens it to them. ${askFor(who, landed)}`;
 	};
 }
 
@@ -232,26 +259,30 @@ export function closedCommits(words: readonly string[], run: RunBranches): strin
 		return `git ${sub} ${every} shows the work of every agent of the run, and each sees only its own and what others have opened to it. Name the branch you need: ${own ? `yours, \`${own}\`, or ` : ""}\`${team}\`.`;
 	/** Whether commit `a` is in the history of `b`. */
 	const has = (b: string, a: string) => git("merge-base", "--is-ancestor", a, b) !== undefined;
-	for (const word of args) {
-		// The commits that a word names: a..b, a...b, ^a, a~2, a:path, --source=a.
-		for (const part of word.replace(/^--?[\w-]+=/, "").split(/\.{2,3}|:/)) {
-			const rev = part.replace(/^[\^+]?(refs\/heads\/)?/, "");
-			const name = rev.replace(/([~^]|@\{).*$/, "");
-			if (!name.startsWith(refs) && !/^[0-9a-f]{7,64}$/i.test(name)) continue;
-			// `a~2` is the commit that it says, which may be open when a itself is not. `a^!` and the like name several.
-			const [sha] = [rev, name].flatMap((r) => git("rev-parse", "--verify", "-q", `${r}^{commit}`) || []);
-			if (!sha) continue;
-			const holders = (git("for-each-ref", "--contains", sha, "--format=%(refname)", `refs/heads/${refs}`) ?? "")
-				.split("\n")
-				.map((ref) => ref.replace(/^refs\/heads\//, ""));
-			if (holders.includes(team) || (own && holders.includes(own))) continue;
-			const its = closed.find((b) => holders.includes(b));
-			if (!its || has("HEAD", sha)) continue;
-			const sent = ns.copies.flatMap(({ what }) => (what.startsWith("commit ") ? [what.slice(7)] : []));
-			if (sent.some((c) => c === sha || has(c, sha))) continue;
-			const who = memberOf(its);
-			return `${rev === its ? `${its} has commits that are` : `commit ${sha.slice(0, 7)} is`} @${who}'s work alone, which no one else sees until @${who} opens it to them. ${askFor(who, team)}`;
-		}
+	// The revisions that the words name: a..b, a...b, ^a, a~2, a:path, --source=a. One that ends in a variable,
+	// as in a loop, may be any branch that begins so.
+	const revs = args
+		.flatMap((word) => word.replace(/^--?[\w-]+=/, "").split(/\.{2,3}|:/))
+		.map((part) => part.replace(/^[\^+]?(refs\/heads\/)?/, ""))
+		.flatMap((rev) =>
+			rev.startsWith(refs) && rev.endsWith("*") ? run.branches.filter((b) => b.startsWith(rev.slice(0, -1))) : rev,
+		);
+	for (const rev of revs) {
+		const name = rev.replace(/([~^]|@\{).*$/, "");
+		if (!name.startsWith(refs) && !/^[0-9a-f]{7,64}$/i.test(name)) continue;
+		// `a~2` is the commit that it says, which may be open when a itself is not. `a^!` and the like name several.
+		const [sha] = [rev, name].flatMap((r) => git("rev-parse", "--verify", "-q", `${r}^{commit}`) || []);
+		if (!sha) continue;
+		const holders = (git("for-each-ref", "--contains", sha, "--format=%(refname)", `refs/heads/${refs}`) ?? "")
+			.split("\n")
+			.map((ref) => ref.replace(/^refs\/heads\//, ""));
+		if (holders.includes(team) || (own && holders.includes(own))) continue;
+		const its = closed.find((b) => holders.includes(b));
+		if (!its || has("HEAD", sha)) continue;
+		const sent = ns.copies.flatMap(({ what }) => (what.startsWith("commit ") ? [what.slice(7)] : []));
+		if (sent.some((c) => c === sha || has(c, sha))) continue;
+		const who = memberOf(its);
+		return `${rev === its ? `${its} has commits that are` : `commit ${sha.slice(0, 7)} is`} @${who}'s work alone, which no one else sees until @${who} opens it to them. ${askFor(who, team)}`;
 	}
 	return undefined;
 }

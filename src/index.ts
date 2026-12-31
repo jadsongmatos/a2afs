@@ -6,7 +6,14 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+	ExtensionUIContext,
+	InputEvent,
+	InputEventResult,
+	Theme,
+} from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import {
 	type AutocompleteItem,
@@ -19,8 +26,18 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { alwaysPrompt, endsAsking, isTeamWork, MORE_WORK, TEAM_WORK } from "./always.ts";
-import { ASK_FIELDS, asked, userDraft } from "./asking.ts";
+import {
+	alwaysPrompt,
+	commandRefusal,
+	endsAsking,
+	isTeamWork,
+	MORE_WORK,
+	RUN_ENDED,
+	RUNS_WORK,
+	runsGit,
+	TEAM_WORK,
+} from "./always.ts";
+import { ASK_FIELDS, asked, given, userDraft } from "./asking.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { fewPaths, hasCommit, repoRoot, uncommitted } from "./controller/git.ts";
@@ -57,6 +74,7 @@ import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { otherComputers } from "./remote/session.ts";
+import { shorten, UserRequest, withBrief } from "./request.ts";
 import { allRuns } from "./runs/session.ts";
 import { sessionAgent } from "./session-agent.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
@@ -72,6 +90,7 @@ import {
 	type SwarmPlan,
 	type SwarmSnapshot,
 	sessionUsage,
+	USER,
 	type Usage,
 	ZERO_USAGE,
 } from "./types.ts";
@@ -137,7 +156,14 @@ interface Ended {
 	outcome: string;
 	summary?: string;
 	checkout?: { root: string; changes: string[] };
+	output?: { dir: string; whole?: MemberId; error?: string };
 }
+
+/** Where a run that has ended left its work, for the coordinator to tell the user. */
+const leftIn = ({ output }: Ended): string =>
+	output
+		? `The members' files are in ${output.dir}, a folder for each${output.whole ? `; ${output.whole}/ there has all of the work together` : ""}. Tell the user where.${output.error ? ` Not all of them: ${output.error}.` : ""}`
+		: "Branches are kept for the merge.";
 
 /** A warning for the user when their checkout changed during the run, or "". */
 export const checkoutWarning = (r: Ended): string =>
@@ -178,6 +204,8 @@ export interface LiveSwarm extends SwarmSource {
 	readonly suggestions?: Suggestions;
 	/** The file that says what this session's agent sees of its teammates' work (ns.ts). */
 	readonly ns?: string;
+	/** The branch that the members land their commits on, when they work on commits. */
+	readonly teamBranch?: string;
 	/** Why a path, or what a git command shows, is work that a teammate has not opened to this session's agent. */
 	closed?(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined };
 	/** Looks now at which keys the user has revoked (controller/revoked.ts). */
@@ -361,8 +389,8 @@ const PLAN_ONLY =
 
 /**
  * Waits for members' posts this session's agent may make in one turn, while a swarm runs: read_board
- * calls that find nothing new, and the coordinator's bash commands that sleep. Members' posts reach it only once its
- * turn ends, so the last of these ends its turn.
+ * calls that find nothing new, the coordinator's bash commands that sleep, and tries at the members' work
+ * (RUNS_WORK in always.ts). Members' posts reach it only once its turn ends, so the last of these ends its turn.
  */
 export const SESSION_WAITS_PER_TURN = 3;
 
@@ -448,6 +476,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		let planning: { again: string; only: boolean; called: boolean; nudged: boolean } | undefined;
 		// Whether the user chose to have the work done in this session, in the last plan's dialog.
 		let here = false;
+		// Whether this session's turn is for something the user asked its agent since the run started: only then
+		// does it change the project beside the run, or in the turn that the run ends in (notNow).
+		let userAsked = false;
+		// What the user typed for the work that is planned next, which each member of its run gets too.
+		const request = new UserRequest();
 		// The model API error this session's last reply ended with, if any. A reply that ends well
 		// after it (Pi's own retry got through) clears it; once the turn settles, the swarm is told.
 		let replyError: string | undefined;
@@ -469,8 +502,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		/**
 		 * Count one wait in this session's turn. At the limit, its turn ends here (the same latch as
 		 * the post limit's) and the note says why; below it, the note says to end the turn instead.
+		 * `tried`: it did not wait, but tried what is the members' to do, and `what` says all it needs.
 		 */
-		const waited = (what: string): { note: string; endTurn: boolean } => {
+		const waited = (what: string, tried = false): { note: string; endTurn: boolean } => {
 			waits++;
 			const [how, why] = coordinating()
 				? [
@@ -481,8 +515,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						"Do not poll the board to wait: what is written to you there starts a new turn here, once this one ends.",
 						"",
 					];
-			if (waits < SESSION_WAITS_PER_TURN) return { note: `${what} ${how} End your turn now.`, endTurn: false };
-			const note = `${what} That is ${waits} waits in this turn with nothing new${why}. Your turn ends here.`;
+			if (waits < SESSION_WAITS_PER_TURN)
+				return { note: tried ? what : `${what} ${how} End your turn now.`, endTurn: false };
+			const of = tried ? "calls in this turn that brought nothing" : "waits in this turn with nothing new";
+			const note = `${what} That is ${waits} ${of}${why}. Your turn ends here.`;
 			turnEnd ??= note;
 			return { note, endTurn: true };
 		};
@@ -563,6 +599,25 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			return snap;
 		};
 
+		/**
+		 * Why this session's agent does not write the project's files now, if it does not; and, with `git`, why it
+		 * runs no git command that changes the user's checkout either. A try that `counts` is one of the turn's waits.
+		 * After one that `plans`, it is to propose a swarm for the work, and is reminded of it.
+		 */
+		const notNow = (
+			ctx: ExtensionContext,
+		): { files: string; git?: (sub: string) => string; counts?: true; plans?: true } | undefined => {
+			const swarm = running();
+			if (swarm)
+				return userAsked ? undefined : { files: RUNS_WORK, git: (sub) => runsGit(sub, swarm.teamBranch), counts: true };
+			// What it wrote here while planning would be in no commit: the members start without it, and the team's
+			// branch could not be merged over it.
+			if (planning?.only && !planning.called) return { files: PLAN_ONLY };
+			// A run ended in this turn.
+			if (usageTarget) return userAsked ? undefined : { files: RUN_ENDED, git: () => RUN_ENDED, counts: true };
+			return always(ctx) && !here ? { files: TEAM_WORK, plans: true } : undefined;
+		};
+
 		// A swarm tool ended this session's turn (its post limit, a repeated refusal, a run that cannot
 		// go on). Pi ends a turn only when every result of a tool batch asks to, so from then on every
 		// tool call in this turn is refused and asks too. The swarm tools run one at a time, which makes
@@ -578,6 +633,18 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			// And which other computers are accepted is the user's to say, and no agent's. In a swarm, it sees
 			// no more of its teammates' work than they have opened to it (ns.ts).
 			const swarm = running();
+			const hold = (w: { note: string; endTurn: boolean }) => ({
+				block: true,
+				reason: w.note,
+				...(w.endTurn ? { terminate: true } : {}),
+			});
+			const rule = notNow(ctx);
+			// The user may have asked for this very command, such as to delete a folder: it is no work for a swarm
+			// until the agent has been told to plan one.
+			if (typeof command === "string" && rule && !(rule.plans && !planning)) {
+				const why = commandRefusal(command, ctx.cwd, rule.files, rule.git);
+				if (why) return rule.counts ? hold(waited(why, true)) : { block: true, reason: why };
+			}
 			const closed = swarm?.closed?.();
 			const ownFolder = self.folder();
 			const secret = othersFiles(self.names(), {
@@ -594,18 +661,15 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						? others(toolPath(path, ctx.cwd))
 						: undefined;
 			if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
-			if (event.toolName === "write" || event.toolName === "edit") {
-				// What it wrote here while planning would be in no commit: the members start without it, and the
-				// team's branch could not be merged over it.
-				if (planning?.only && !planning.called) return { block: true, reason: PLAN_ONLY };
-				if (always(ctx) && !here && typeof path === "string" && isTeamWork(path, ctx.cwd)) {
-					planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
-					return { block: true, reason: TEAM_WORK };
-				}
+			const writes = rule && (event.toolName === "write" || event.toolName === "edit");
+			// The turn of /swarm <goal> writes nothing at all.
+			if (writes && (rule.files === PLAN_ONLY || (typeof path === "string" && isTeamWork(path, ctx.cwd)))) {
+				if (rule.counts) return hold(waited(rule.files, true));
+				if (rule.plans) planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
+				return { block: true, reason: rule.files };
 			}
 			if (typeof command !== "string" || !isSleep(command) || !coordinating()) return undefined;
-			const w = waited("Not run: sleeping does not bring members' posts sooner.");
-			return { block: true, reason: w.note, ...(w.endTurn ? { terminate: true } : {}) };
+			return hold(waited("Not run: sleeping does not bring members' posts sooner."));
 		});
 		// Pi refuses a call with malformed arguments before tool_call sees it, and that result never
 		// asks to end the turn. So once a reply after the one that ended the turn still has calls that
@@ -665,6 +729,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			uiCtx = ctx;
 			planning = undefined;
 			here = false;
+			request.clear();
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
 			void computers.start(ctx);
 			mail.start(ctx);
@@ -675,8 +740,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 		// What the user types to an agent, its name first, goes to that agent and not to this session's
 		// model. Everything else is this session's, as in any Pi session (mail/typed.ts).
-		pi.on("input", async (event, ctx) => {
-			if (event.source === "extension") return;
+		const toAgents = async (event: InputEvent, ctx: ExtensionContext): Promise<InputEventResult | undefined> => {
 			await self.opened;
 			if (self.refused) {
 				// `pi -p --agent nobody "…"`: it was meant for an agent that this session is not.
@@ -714,7 +778,16 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				// What was typed is still to be sent: it goes back where it can be changed.
 				if (!own && !ctx.ui.getEditorText().trim()) ctx.ui.setEditorText(event.text);
 			} else mail.sent(named, event.text.trim(), note);
-			if (!own) return { action: "handled" };
+			return own ? undefined : { action: "handled" };
+		};
+		pi.on("input", async (event, ctx) => {
+			if (event.source === "extension") return;
+			const sent = await toAgents(event, ctx);
+			if (!sent) {
+				userAsked = true;
+				request.typed(event.text);
+			}
+			return sent;
 		});
 		// When Pi closes, nothing else keeps running: neither the swarm, nor what this session's own agent
 		// left in the background (programs.ts).
@@ -776,8 +849,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 		pi.on("agent_settled", (event, ctx) => {
 			sessionActive = false;
+			userAsked = false;
 			turnEnd = undefined;
 			repliesSinceTurnEnd = 0;
+			// What the user asked for is still to be answered after a turn that failed or was stopped, and after one
+			// that was to plan it and neither did nor asked them anything.
+			const unplanned = planning && !planning.called && !endsAsking(reply);
+			if (!(event as { aborted?: boolean }).aborted && !replyError && !unplanned) request.answered(reply);
 			if (planning) {
 				const p = planning;
 				const itsTurn = !p.only && !replyError && endsAsking(reply);
@@ -813,6 +891,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					"swarmfs ended that turn; your queued message is sent now.",
 					"info",
 				);
+				userAsked = true;
 				pi.sendUserMessage(t);
 			}
 		});
@@ -892,6 +971,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						plan = {
 							...plan,
 							members: plan.members.map((m) => (m.id === target.id ? { ...m, brief: brief.trim() } : m)),
+							...(plan.request ? { request: withBrief(plan.request, target.id, brief.trim()) } : {}),
 						};
 					}
 					continue;
@@ -929,6 +1009,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// otherwise the posts join the session's current turn as follow-ups. A turn that resumes one
 		// the model's API cut short starts with the controller's note (`resumed`), and may have no posts.
 		const sendPosts = (entries: BoardEntry[], triggerTurn: boolean, resumed?: string) => {
+			// The user may ask it on the board too, by its name there.
+			if (entries.some((e) => e.from === USER)) userAsked = true;
 			const left = live?.timeLeftMs?.();
 			const clock = left === undefined ? "" : ` · about ${Math.round(left / 60_000)} minutes remain`;
 			const wake = live?.sessionWake ? live.sessionWake() : (live?.finishRule?.() ?? "");
@@ -1089,12 +1171,15 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			});
 			fixture.clear();
 			live = swarm;
+			// What the user asked for in this turn is the run's work now.
+			userAsked = false;
 			swarm.subscribe(refresh);
 			// Reserve the coordinator's slot before members start, and charge the planning turn so far.
 			usageTarget = swarm;
 			swarm.setSessionBusy(sessionActive);
 			swarm.recordSessionUsage(turnUsage);
 			await swarm.start();
+			request.clear();
 			coordinatorSelf = undefined;
 			try {
 				if (coordinated)
@@ -1187,6 +1272,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						...(await gitState(ctx.cwd)),
 						coordinator: policy.coordinator,
 						...self.forPlan(),
+						request: request.text,
 					}),
 					ctx,
 				);
@@ -1202,6 +1288,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					},
 					() => {
 						here = true;
+						request.clear();
 					},
 				);
 				if (!approved && here)
@@ -1212,6 +1299,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						details: shown && { ...shown, outcome: "here" },
 					};
 				if (!approved) {
+					request.declined();
 					return {
 						content: text("The user cancelled the swarm plan. Ask what to change."),
 						details: shown && { ...shown, outcome: "cancelled" },
@@ -1295,12 +1383,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						text,
 						...(to ? { to: to.flatMap(namesIn) } : {}),
 						...(ref ? { ref } : {}),
-						...(introduces ? { introduces } : {}),
+						...(given(introduces) ? { introduces } : {}),
 						...asked(params),
 					};
 					const entry = swarm.post(swarm.withCard ? await swarm.withCard(draft) : draft);
 					const note = swarm.noteOn?.(entry.seq);
-					said = note ? `${postedText(entry)}\n\n${note}` : postedText(entry);
+					said = postedText(entry, draft.kind);
+					if (note) said += `\n\n${note}`;
 				} catch (err) {
 					failed = (err as Error).message;
 					said = failed;
@@ -1323,6 +1412,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		});
 
 		pi.on("before_agent_start", async (event, ctx) => {
+			if (event.messageType === "user") request.prompt(event.prompt);
 			const options = event.systemPromptOptions;
 			options.sections = { ...options.sections, ...self.sections(running() ? coordinatorSelf : undefined) };
 			if (always(ctx)) {
@@ -1361,10 +1451,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			}),
 			async execute(_id, params) {
 				const swarm = needLive();
-				if (params.skill && swarm.whoCan) return { content: text(swarm.whoCan(params.skill)), details: {} };
-				if (!params.name?.trim()) throw new Error(WHOIS.neither);
+				const [name, skill] = [given(params.name), given(params.skill)];
+				if (skill && swarm.whoCan) return { content: text(swarm.whoCan(skill)), details: {} };
+				if (!name) throw new Error(WHOIS.neither);
 				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
-				return { content: text(swarm.whois(params.name)), details: {} };
+				return { content: text(swarm.whois(name)), details: {} };
 			},
 		});
 
@@ -1434,7 +1525,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				blocker: Type.Optional(
 					Type.String({
 						description:
-							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work",
+							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work. Left out otherwise",
 					}),
 				),
 			}),
@@ -1451,7 +1542,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				if (moved) uiCtx?.ui.notify(moved, "warning");
 				return {
 					content: text(
-						`Swarm finished (${r.outcome}). Cost $${r.totals.costUsd.toFixed(3)}. Branches are kept for the merge.${moved ? ` ${moved}` : ""}`,
+						`Swarm finished (${r.outcome}). Cost $${r.totals.costUsd.toFixed(3)}. ${leftIn(r)}${moved ? ` ${moved}` : ""}`,
 					),
 					details: {},
 				};
@@ -1844,6 +1935,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			const { git } = await gitState(ctx.cwd);
 			planTool();
 			here = false;
+			request.typed(goal, false);
 			planning = { again: `Run /swarm ${goal} again`, only: true, called: false, nudged: false };
 			pi.sendUserMessage(planningPrompt(goal, { git, coordinator: policy.coordinator, ...self.forPlan() }));
 		};
@@ -1864,9 +1956,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			}
 			let input: PlanInput;
 			let { coordinator } = policy;
+			let words: string | undefined;
 			try {
-				const raw = JSON.parse(readFileSync(resolve(ctx.cwd, file), "utf8")) as PlanInput & { noCoordinator?: unknown };
+				const raw = JSON.parse(readFileSync(resolve(ctx.cwd, file), "utf8")) as PlanInput & {
+					noCoordinator?: unknown;
+					request?: unknown;
+				};
 				if (raw.noCoordinator === true) coordinator = false;
+				if (typeof raw.request === "string") words = shorten(raw.request.trim());
 				input = {
 					id: raw.id,
 					goal: raw.goal,
@@ -1893,6 +1990,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						...(await gitState(ctx.cwd)),
 						coordinator,
 						...self.forPlan(),
+						request: words,
 					}),
 					ctx,
 				),

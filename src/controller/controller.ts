@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, w
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
-import { skillText } from "../asking.ts";
+import { given, skillText } from "../asking.ts";
 import {
 	authFor,
 	type BoardHandler,
@@ -18,6 +18,7 @@ import {
 import { Outside } from "../board/outside.ts";
 import { type BoardDraft, LocalBoard, PAGE } from "../board/store.ts";
 import type { Standing, TaskSource } from "../board/tasks.ts";
+import { agentsIn } from "../board/work.ts";
 import { cardText, memberCard, writesSpecs } from "../card.ts";
 import { asNow, type Contact, keepIntroduced, loadContacts, meetTeam, registryCards, whoisText } from "../contacts.ts";
 import { hasHome, makeHome, unmakeHome } from "../home.ts";
@@ -36,6 +37,7 @@ import { isSession, leadOf, planMember, relativeBrief, sessionOf } from "../plan
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
 import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
+import { requestText } from "../request.ts";
 import type { SwarmSource } from "../source.ts";
 import type { AgentAsk, Decision, Suggestion } from "../suggestion.ts";
 import {
@@ -58,7 +60,7 @@ import {
 import { VERSION } from "../version.ts";
 import { deliveries } from "./deliveries.ts";
 import { names, type RunNow, stillMissing, type Unmet, unanswered } from "./ending.ts";
-import { type Collected, collectFolder } from "./folders.ts";
+import { type Collected, collectFolder, wholeOf } from "./folders.ts";
 import {
 	addScratchWorktree,
 	addWorktree,
@@ -66,6 +68,7 @@ import {
 	checkoutChanges,
 	checkoutState,
 	cleanupWorktrees,
+	fewPaths,
 	findGit,
 	git,
 	gitWrapper,
@@ -73,6 +76,7 @@ import {
 	repoRoot,
 	setAside,
 	snapshotCommit,
+	uncommitted,
 	type Worktree,
 } from "./git.ts";
 import { type Acceptance, type ComputerAsk, Introductions } from "./introductions.ts";
@@ -284,8 +288,11 @@ export interface RunResults {
 	 * spend and budget then, and the explanation given to the user and the coordinator.
 	 */
 	cannotGoOn?: { reason: string; missing: string[]; spentUsd: number; budgetUsd?: number; explanation: string };
-	/** Subfolder mode: where members' folders were collected, what was copied, and what was not overwritten. */
-	output?: { dir: string; copied: string[]; skipped: string[]; error?: string };
+	/**
+	 * Subfolder mode: where members' folders were collected, whose has the files of all of them, what was
+	 * copied, and what was not overwritten.
+	 */
+	output?: { dir: string; whole?: MemberId; copied: string[]; skipped: string[]; error?: string };
 	/**
 	 * In a git repository, the user's checkout when the run started and ended. `changes` is empty
 	 * when nothing moved; otherwise it says what did (by a member, the coordinator or the user).
@@ -382,6 +389,7 @@ export function promptVars(
 		n: team.length,
 		others: others.map((x) => `@${x.id} (${x.role})`).join(", "),
 		goal: plan.goal,
+		request: requestText(plan.request, m.role),
 		brief: m.brief,
 		workspace: workspaceText(m, cwd, noGit, root, branch),
 		branch,
@@ -570,6 +578,8 @@ export class SwarmController implements SwarmSource {
 	/** Counts the session's turns, so a refusal repeated within one turn can end it. */
 	private sessionTurn = 0;
 	private lastRefusal: { turn: number; unmet: string } | undefined;
+	/** A finish for a blocker was refused while members were at work: the next one is not. */
+	private blockerDoubted = false;
 	/** Refused finishes in a row with the same members' progress (their last post and the team head). */
 	private refusals = { progress: "", count: 0 };
 	/** The coordinator's posts in its current turn since a member last posted. */
@@ -586,6 +596,8 @@ export class SwarmController implements SwarmSource {
 	private stuck: { progress: string; gaps: Unmet[] } | undefined;
 	/** The wakes checkStuck has sent: whom, and the members' progress when it did. */
 	private stuckWakes: { who: MemberId[]; progress: string }[] = [];
+	/** The members' progress when the coordinator was last told that they have all stopped (tellLead). */
+	private toldLead: string | undefined;
 	private checkingStuck = false;
 	/**
 	 * What endWhenDone woke members for, by its text: how often, and their last post at the last time. It
@@ -844,13 +856,18 @@ export class SwarmController implements SwarmSource {
 		return nsFile(this.runDir, this.self);
 	}
 
+	/** The branch that the members land their commits on, when they work on commits. */
+	get teamBranch(): string | undefined {
+		return this.landsCommits ? this.branch : undefined;
+	}
+
 	/** Why a path, or what a git command shows, is work that a teammate has not opened to this session's agent. */
 	closed(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined } {
 		const { ns, branch: team } = this;
 		const branches = this.plan.members.flatMap((m) => m.workspace.branch ?? []);
 		const refs = `swarm/${this.runId}/`;
 		return {
-			work: closedWork(ns, this.landsCommits ? team : undefined),
+			work: closedWork(ns, this.teamBranch),
 			commits: (words) => closedCommits(words, { cwd: this.root, refs, team, branches, ns: readNs(ns) }),
 		};
 	}
@@ -870,12 +887,18 @@ export class SwarmController implements SwarmSource {
 		});
 	}
 
+	/** Subfolder mode: the member whose folder has the files of all, as they are now. */
+	private wholeIn(): MemberId | undefined {
+		return wholeOf(this.plan.members.filter(isChildRole).map((m) => [m.id, this.folderOf(m.id)]));
+	}
+
 	/**
 	 * Subfolder mode, at the end of the run: copy each member's folder into
 	 * swarm-output/<run>/<member>/ in the project, never overwriting a file that is there.
 	 */
 	private collectOutputs(): NonNullable<RunResults["output"]> {
 		const dir = join(this.opts.cwd, "swarm-output", this.runId);
+		const whole = this.wholeIn();
 		const all: Collected = { copied: [], skipped: [], failed: [] };
 		for (const m of this.plan.members.filter(isChildRole)) {
 			const got = collectFolder(this.folderOf(m.id), join(dir, m.id), this.opts.cwd);
@@ -885,6 +908,7 @@ export class SwarmController implements SwarmSource {
 		}
 		return {
 			dir,
+			...(whole ? { whole } : {}),
 			copied: all.copied,
 			skipped: all.skipped,
 			...(all.failed.length
@@ -1568,7 +1592,8 @@ export class SwarmController implements SwarmSource {
 	private reports(m: Member, scratch: string): NodeJS.ProcessEnv {
 		const verifier = m.plan.role === "verifier";
 		if (this.noGit) return { SWARMFS_REPORT_FOLDER: verifier ? "1" : join(scratch, "review") };
-		return verifier || m.worktree ? { SWARMFS_REPORT_HEAD: verifier ? "1" : "clean" } : {};
+		const checks = m.worktree && this.landsCommits ? this.commit : "1";
+		return verifier || m.worktree ? { SWARMFS_REPORT_HEAD: verifier ? checks : "clean" } : {};
 	}
 
 	/**
@@ -1673,7 +1698,8 @@ export class SwarmController implements SwarmSource {
 			this.board.checkRules(member, this.board.wordsOf(member, req.draft));
 			const entry = this.board.postSync(member, req.draft);
 			m.posts++;
-			const note = [await this.reviews.ranOn(entry, req), this.noteOn(entry.seq)].filter(Boolean).join("\n\n");
+			const notes = [await this.reviews.ranOn(entry, req), await this.notLanded(m, entry), this.noteOn(entry.seq)];
+			const note = notes.filter(Boolean).join("\n\n");
 			return note ? { entry, note } : { entry };
 		}
 		if (req.op === "read") {
@@ -1718,10 +1744,14 @@ export class SwarmController implements SwarmSource {
 		return withCard(draft, (id) => this.files.signed(id));
 	}
 
-	/** What the author of a post is to know about it: what it opened, and that it waits in the mailbox of an agent that is not up. */
+	/**
+	 * What the author of a post is to know about it: what it opened, that it waits in the mailbox of an agent
+	 * that is not up, and which posts for its author came before it and are unread.
+	 */
 	noteOn(seq: number): string | undefined {
 		const e = this.board.entries[seq - 1];
-		return [e && this.sharing.note(e), this.outside?.note(seq)].filter(Boolean).join("\n\n") || undefined;
+		const unread = e && e.from !== USER ? this.board.unreadText(e.from) : undefined;
+		return [e && this.sharing.note(e), this.outside?.note(seq), unread].filter(Boolean).join("\n\n") || undefined;
 	}
 
 	private onPost(e: BoardEntry): void {
@@ -1768,12 +1798,20 @@ export class SwarmController implements SwarmSource {
 		this.pump();
 	}
 
-	/** Hand the session's agent its unread posts; with `resumed`, the note of a resume, even with none. */
+	/**
+	 * Hand the session's agent its unread posts; with `resumed`, the note of a resume, even with none. A
+	 * coordinator that is woken while no member is at work gets all that they have posted since it last
+	 * read: it alone can go on from there, and the sign-off may have gone to the user.
+	 */
 	private deliverToSession(triggerTurn: boolean, resumed?: string): void {
 		const unread = this.board.unreadFor(this.self);
 		if (!unread.length && !resumed) return;
-		const entries = this.board.entries.filter((e) => unread.includes(e.seq));
-		if (unread.length) this.board.markRead(this.self, unread.at(-1)!);
+		const read = this.board.cursors.get(this.self) ?? 0;
+		const all = this.lead !== USER && ![...this.members.values()].some((m) => m.turnActive || m.queued);
+		const entries = this.board.entries.filter(
+			(e) => unread.includes(e.seq) || (all && unread.length && e.seq > read && this.members.has(e.from)),
+		);
+		if (unread.length) this.board.markRead(this.self, entries.at(-1)!.seq);
 		this.opts.onSessionPosts?.(entries, resumed ? { triggerTurn, resumed } : { triggerTurn });
 	}
 
@@ -1875,9 +1913,24 @@ export class SwarmController implements SwarmSource {
 	/** A post by the agent of the user's session, under the same board rules as members. */
 	post(draft: Parameters<LocalBoard["postSync"]>[1]): BoardEntry {
 		this.board.checkRules(this.self, draft.text ?? "");
-		const entry = this.board.postSync(this.self, draft);
+		const told = this.board.goesBack(this.self, draft) || this.asksAgain(draft);
+		const entry = this.board.postSync(this.self, told ? { ...draft, kind: "message" } : draft);
 		this.sessionPosts++;
 		return entry;
+	}
+
+	/**
+	 * Whether a brief of the coordinator's asks for what the plan has asked for already: in the turn that the run started
+	 * in, of members that have their brief and have answered nothing yet. Small models send each member its brief once
+	 * more there, or say in one that they wait. As a message, it leaves nobody with two tasks for the same work.
+	 */
+	private asksAgain(draft: BoardDraft): boolean {
+		if (this.lead !== this.self || !this.sessionBusy || this.sessionTurn > 1) return false;
+		if (draft.kind !== "brief" || draft.ref || draft.whole || draft.review || draft.due !== undefined) return false;
+		const asked = agentsIn(draft.to);
+		const answered = (id: MemberId) =>
+			this.board.entries.some((e) => e.from === id && (e.kind === "result" || e.kind === "reject"));
+		return asked.length > 0 && asked.every((id) => this.members.has(id) && !answered(id));
 	}
 
 	/**
@@ -1894,6 +1947,7 @@ export class SwarmController implements SwarmSource {
 			asNow(this.sessionContacts, this.env),
 			here ? [] : registryCards(this.registry, id),
 			loadContacts(this.self, this.env),
+			this.self,
 		);
 	}
 
@@ -2121,21 +2175,25 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * A run is stuck when swarm_finish was refused and then everyone stopped, with no wake pending:
-	 * nobody will act again on their own. The monitor checks on each of its rounds (every 30 s by
-	 * default), which leaves a turn that has just ended time for what follows it. Wake whoever can unblock it, with what the finish lacked:
-	 * the coordinator when members have changed something since the refusal (so it can try again),
-	 * otherwise the members the refusal names. At most STUCK_WAKES wakes in a run, never the same one
-	 * twice with nothing changed in between; after that the run ends as one that cannot go on.
+	 * A run is stuck when everyone has stopped, with no wake pending: nobody will act again on their own.
+	 * The monitor checks on each of its rounds (every 30 s by default), which leaves a turn that has just
+	 * ended time for what follows it. When swarm_finish was not refused, the coordinator is told
+	 * (tellLead). When it was, wake whoever can unblock it, with what the finish lacked: the coordinator
+	 * when members have changed something since the refusal (so it can try again), otherwise the members
+	 * the refusal names. At most STUCK_WAKES wakes in a run, never the same one twice with nothing changed
+	 * in between; after that the run ends as one that cannot go on. While a member waits for the user's
+	 * answer, nobody is pressed for what may hang on it.
 	 */
 	private async checkStuck(): Promise<void> {
 		const refused = this.stuck;
-		if (!refused || this.checkingStuck || this.ended || this.finishing || !this.settled()) return;
+		if (this.checkingStuck || this.ended || this.finishing || !this.settled()) return;
 		if (this.phase !== "running" && this.phase !== "stalled") return;
 		this.checkingStuck = true;
 		try {
 			const progress = await this.progress();
 			if (this.stuck !== refused || this.ended || this.finishing || !this.settled()) return;
+			if (!refused) return this.tellLead(progress);
+			if (this.questions.length) return;
 			const running = (id: MemberId) => id === "coordinator" || this.runs(this.members.get(id));
 			const named = [...new Set(refused.gaps.flatMap((g) => g.who))].filter(running);
 			const changed = progress !== refused.progress;
@@ -2159,6 +2217,29 @@ export class SwarmController implements SwarmSource {
 		} finally {
 			this.checkingStuck = false;
 		}
+	}
+
+	/**
+	 * What members post to one another, or to the user, wakes no coordinator, and once they have all
+	 * stopped nobody else can end the run or send one of them on: it is told so, once for what they have
+	 * done. When nothing comes of that, the user is (checkMonitor). With `keepGoing` its nudge does this.
+	 */
+	private tellLead(progress: string): void {
+		if (this.ending || this.opts.policy.keepGoing || progress === this.toldLead) return;
+		this.toldLead = progress;
+		const read = this.board.cursors.get(this.lead) ?? 0;
+		const unread = this.board.entries.some((e) => e.seq > read && this.members.has(e.from));
+		// Who asked is named without the @: this is for the coordinator alone.
+		const waits = this.questions.map((q) => `${q.from} waits for the user's answer to #${q.seq}.`);
+		const text = [
+			`@${this.lead} every member has stopped, and nothing else will wake anyone.`,
+			...(unread ? ["What they posted since you last read the board is above."] : []),
+			...waits,
+			waits.length
+				? "Do not finish the run before the user has answered: tell them in a line what waits for them, and end your turn. If they have told you the answer already, @mention who asked with it."
+				: "Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
+		].join(" ");
+		this.board.postSync("system", { kind: "system", to: [this.lead], text });
 	}
 
 	/**
@@ -2212,11 +2293,18 @@ export class SwarmController implements SwarmSource {
 		}
 	}
 
-	/** The question to the user that member `id` ended on, while it has no answer. */
+	/** The questions to the user that running members ended on, while they have no answer. */
+	private get questions(): BoardEntry[] {
+		return [...this.members.values()].flatMap((m) => (this.runs(m) && this.openQuestion(m.plan.id)) || []);
+	}
+
+	/** Such a question of member `id`. The coordinator may have passed the user's answer on. */
 	private openQuestion(id: MemberId): BoardEntry | undefined {
 		const last = this.lastPostBy(id);
 		if (last?.kind !== "message" || !last.to.includes(USER) || !/[?？]/.test(last.text)) return undefined;
-		const answers = (e: BoardEntry) => e.from === USER && e.seq > last.seq && (!e.to.length || e.to.includes(id));
+		const answers = (e: BoardEntry) =>
+			e.seq > last.seq &&
+			(e.to.includes(id) ? e.from === USER || e.from === this.lead : e.from === USER && !e.to.length);
 		return this.board.entries.some(answers) ? undefined : last;
 	}
 
@@ -2230,8 +2318,9 @@ export class SwarmController implements SwarmSource {
 			return first.length > 300 ? `${first.slice(0, 299)}…` : first;
 		};
 		const some = (kind: "shared" | "worktree") => this.plan.members.some((m) => m.workspace.kind === kind);
+		const whole = this.noGit ? this.wholeIn() : undefined;
 		const where = this.noGit
-			? [`The files are in swarm-output/${this.runId}/.`]
+			? [`The files are in swarm-output/${this.runId}/${whole ? `, all of the work together in ${whole}/` : ""}.`]
 			: [
 					...(some("shared") ? [`The work is in your checkout, ${this.root}.`] : []),
 					...(some("worktree") && this.commit
@@ -2440,6 +2529,29 @@ export class SwarmController implements SwarmSource {
 		const at = headSync(m.cwd);
 		if (!head || at === head) return undefined;
 		return `Your checkout is at ${at?.slice(0, 7) ?? "no commit"}, not at ${head.slice(0, 7)}, the latest commit of \`${this.branch}\`. To check ${head.slice(0, 7)}, run git checkout --detach ${this.branch} first; a sign-off counts only for the commit your checkout is at when you post it.`;
+	}
+
+	/**
+	 * What to tell a member that posts a result while its work is not on the team branch: a small model says
+	 * "Done: commit b2434c8" and waits, and no one else can see that commit. Not when the post sends a copy of it.
+	 */
+	private async notLanded(m: Member, e: BoardEntry): Promise<string | undefined> {
+		if (e.kind !== "result" || e.copy || m.plan.workspace.kind !== "worktree" || !m.worktree || this.noGit)
+			return undefined;
+		const [team, own, changed] = await Promise.all([
+			this.teamHead(),
+			git(m.cwd, "rev-parse", "--verify", "-q", "HEAD^{commit}").catch(() => undefined),
+			uncommitted(m.cwd).catch(() => []),
+		]);
+		if (!team || !own) return undefined;
+		const landed = await git(m.cwd, "merge-base", "--is-ancestor", own, team).then(
+			() => true,
+			() => false,
+		);
+		const what = landed ? [] : [`commit ${own.slice(0, 7)}`];
+		if (changed.length) what.push(`${fewPaths(changed.map((c) => c.path))} (not committed)`);
+		if (!what.length) return undefined;
+		return `Not on \`${this.branch}\` yet, so no one else sees it and it does not count: ${what.join(", ")}. To land what is part of your work: ${changed.length ? "commit it, " : ""}git rebase ${this.branch}, run the tests, then git push . HEAD:${this.branch}.`;
 	}
 
 	/**
@@ -2806,6 +2918,7 @@ export class SwarmController implements SwarmSource {
 				done: false,
 				resuming: this.resuming(),
 				endsItself: this.lead === USER,
+				leadBusy: this.sessionAtWork,
 				members: [...this.members.values()].map((m) => ({
 					id: m.plan.id,
 					state: m.state,
@@ -3034,7 +3147,7 @@ export class SwarmController implements SwarmSource {
 			// turns were counted.
 			joining: [...new Set([...this.suggestions.joining, ...this.members.keys()])].filter((id) => !here.has(id)),
 			refused: unanswered(this.board.entries, this.lead),
-			questions: members.flatMap((m) => (m.runs && this.openQuestion(m.id)) || []),
+			questions: this.questions,
 			tasks: this.files.unfinished(),
 			suggest: this.suggestions.on,
 			...facts,
@@ -3045,20 +3158,40 @@ export class SwarmController implements SwarmSource {
 	 * Coordinator reports the goal met: end the run. While the work is not done it is refused with
 	 * the keep-going section: in a timed run before the time warning, and in any run while the finish
 	 * check finds something missing (finishCheck). A blocker overrides both, and goes on the board and
-	 * into results.json. Once the final round of a timed run has begun, a finish is always accepted.
+	 * into results.json; while a member is in a turn, though, or waits for the user's answer, only the second
+	 * time, since a blocker is what stops all useful work: a small model gave one for work that a member was
+	 * about to land. Once the final round of a timed run has begun, a finish is always accepted.
 	 * Only one finish is accepted: a second call, in the same turn or later, is refused.
 	 */
 	async finish(summary: string, blocker?: string): Promise<RunResults | FinishRefusal> {
 		if (this.finishing || this.ended)
 			return { refused: "swarm_finish was already called and the run is ending. Do not call it again." };
 		this.finishing = true;
-		const reason = blocker?.trim();
+		const reason = given(blocker);
 		const left = this.timeLeftMs();
 		const early = left !== undefined && !this.ending && left > this.opts.policy.warnMinutes * 60_000;
 		const gaps = this.ending ? [] : await this.finishGaps(this.opts.finishGraceMs ?? 10_000);
 		const unmet = gaps.map((g) => g.text);
 		// The run may have been stopped while the check waited for turns to settle.
 		if (this.ended) return { refused: "The run ended while swarm_finish was checking it. Do not call it again." };
+		const atWork = this.ending ? [] : [...this.members.values()].filter((m) => m.turnActive || m.queued);
+		const waits = this.ending ? [] : this.questions;
+		if (reason && (atWork.length || waits.length) && !this.blockerDoubted) {
+			this.blockerDoubted = true;
+			this.finishing = false;
+			if (atWork.length) this.wakeWhenIdle = true;
+			const rest = gaps.flatMap((g) => (g.busy ? [] : [`- ${g.text}`]));
+			return {
+				endTurn: true,
+				refused: [
+					atWork.length
+						? `swarm_finish refused this once: ${names(atWork.map((m) => m.plan.id))} ${atWork.length === 1 ? "is" : "are"} at work, so useful work goes on. Your turn ends here: members' posts wake you, and so does the end of their turns.`
+						: `swarm_finish refused this once: ${waits.map((q) => `@${q.from} waits for the user's answer to #${q.seq}`).join(", and ")}, and to finish ends the run. Your turn ends here: the user has the question, and the work goes on with their answer.`,
+					...(rest.length ? [`Still missing:\n${rest.join("\n")}`] : []),
+					"If the blocker stands then, call swarm_finish again with it.",
+				].join("\n\n"),
+			};
+		}
 		const keep = () =>
 			section(this.prompts, "keep-going", this.runVars(left === undefined ? undefined : left / 60_000)) ??
 			"Keep improving the weakest results.";
@@ -3081,7 +3214,8 @@ export class SwarmController implements SwarmSource {
 			}
 			const key = unmet.join(" ");
 			// Refused again with nothing new from members (no post, nothing landed): count it. A refusal
-			// while members work does not count, since their turns are progress.
+			// while members work does not count, since their turns are progress, nor one while a member waits
+			// for the user, who may be away.
 			const busy = gaps.some((g) => g.busy);
 			const progress = await this.progress();
 			// Once everyone has stopped, checkStuck takes it from here (a refusal while members work is
@@ -3089,7 +3223,7 @@ export class SwarmController implements SwarmSource {
 			this.stuck = busy ? undefined : { progress, gaps };
 			this.refusals = {
 				progress,
-				count: busy ? 0 : this.refusals.progress === progress ? this.refusals.count + 1 : 1,
+				count: busy || waits.length ? 0 : this.refusals.progress === progress ? this.refusals.count + 1 : 1,
 			};
 			const why =
 				this.cannotGoOn() ??
@@ -3213,7 +3347,7 @@ export class SwarmController implements SwarmSource {
 		this.stall = undefined;
 		const out = this.output;
 		const trail = out
-			? `${out.copied.length} files collected in ${out.dir}${out.skipped.length ? `; kept the existing ${out.skipped.join(", ")} (not overwritten)` : ""}${out.error ? `; collecting failed: ${out.error}` : ""}`
+			? `${out.copied.length} files collected in ${out.dir}${out.whole ? `, all of the work together in ${out.whole}/` : ""}${out.skipped.length ? `; kept the existing ${out.skipped.join(", ")} (not overwritten)` : ""}${out.error ? `; collecting failed: ${out.error}` : ""}`
 			: `worktrees removed ${cleaned.removed.length}${cleaned.kept.length ? `, kept ${cleaned.kept.map((k) => `${k.worktree.member} (${k.reason})`).join(", ")}` : ""}`;
 		this.board.postSync("system", {
 			kind: "system",

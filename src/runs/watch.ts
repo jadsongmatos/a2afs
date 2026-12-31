@@ -118,11 +118,12 @@ const MOST = 4 * 1024 * 1024;
 export const inLine = (text: string): string => plainText(text).replace(/\s+/g, " ").trim();
 
 /** A post of another run, for the user's screen. */
-export const plainPost = ({ seq, ts, from, to, kind, text, ref }: BoardEntry): BoardEntry => ({
+export const plainPost = ({ seq, ts, from, to, told, kind, text, ref }: BoardEntry): BoardEntry => ({
 	seq,
 	ts,
 	from: inLine(from),
 	to: to.map(inLine),
+	...(told?.length ? { told: told.map(inLine) } : {}),
 	kind: inLine(kind) as PostKind,
 	text: plainText(text),
 	...(ref ? { ref } : {}),

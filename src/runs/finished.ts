@@ -194,7 +194,8 @@ function postIn(line: string): BoardEntry | undefined {
 	if (seq === undefined || ts === undefined) return undefined;
 	const to = Array.isArray(e.to) ? e.to.map(string) : [];
 	const post = { seq, ts, from: string(e.from), to, kind: string(e.kind) as PostKind, text: string(e.text) };
-	return plainPost(known({ ...post, ref: number(e.ref) }));
+	const told = Array.isArray(e.told) ? e.told.map(string) : undefined;
+	return plainPost(known({ ...post, ref: number(e.ref), told }));
 }
 
 /** What else the run in `dir` left. What is missing is left out. */

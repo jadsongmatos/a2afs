@@ -13,6 +13,7 @@ import {
 	lpad,
 	oneLine,
 	type RenderKit,
+	readers,
 	route,
 	spread,
 	stateText,
@@ -151,7 +152,7 @@ export class BoardView {
 				t.fg(
 					"muted",
 					selPost
-						? `Post ${posts.findIndex((p) => p.seq === selPost.seq) + 1}/${posts.length} · #${selPost.seq} ${route(selPost.from, selPost.to)}${this.follow ? " · new posts scroll in while follow is on" : ""}`
+						? `Post ${posts.findIndex((p) => p.seq === selPost.seq) + 1}/${posts.length} · #${selPost.seq} ${route(selPost.from, readers(selPost))}${this.follow ? " · new posts scroll in while follow is on" : ""}`
 						: this.filter
 							? `No posts from or to ${this.filter}`
 							: "No posts yet",
@@ -195,7 +196,7 @@ export class BoardView {
 					t.bold("Message") +
 					t.fg(
 						"muted",
-						` · #${selPost.seq} ${route(selPost.from, selPost.to)} · ${clock(selPost.ts, true)}${refTxt}${range}`,
+						` · #${selPost.seq} ${route(selPost.from, readers(selPost))} · ${clock(selPost.ts, true)}${refTxt}${range}`,
 					),
 			);
 		} else {
@@ -307,10 +308,11 @@ export class BoardView {
 		for (const p of posts.slice(start, start + n)) {
 			const isSel = p.seq === this.sel;
 			const marker = isSel ? t.fg("accent", ">") : " ";
+			const to = readers(p);
 			const r =
 				p.from === "system"
 					? t.fg("dim", cell("system", routeW))
-					: cell(`${p.from} ${t.fg("dim", "→")} ${p.to.length ? p.to.join(", ") : "all"}`, routeW);
+					: cell(`${p.from} ${t.fg("dim", "→")} ${to.length ? to.join(", ") : "all"}`, routeW);
 			const body =
 				p.kind === "system"
 					? t.fg("dim", oneLine(p.text))

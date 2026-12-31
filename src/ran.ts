@@ -3,7 +3,9 @@
 //
 // A verifier has a place that is only for checking: a checkout that is moved to the team's latest commit
 // for it, or, without git, a folder of its own for copies of the workers' files. It says with each post
-// where its last command ran.
+// where its last command ran. In git that is no commit when the checkout had a version of its own of a file
+// that the run made: a small model mended the program there, saw that it worked, and signed off on the
+// commit, which did not have that.
 //
 // Any other member checks work beside its own, so it says this only with the answer to a review:
 //   in git       the commit that its worktree was at when its last command ended, if the files there were
@@ -12,12 +14,16 @@
 import { execFileSync } from "node:child_process";
 import { verdictOf } from "./board/review.ts";
 import { folderFiles } from "./controller/folders.ts";
+import { ownVersions } from "./controller/git.ts";
 import { parseBash } from "./guard.ts";
 import type { Draft } from "./message.ts";
 
 /** How a member is told, by its process's environment, to say where its commands ran. */
 export interface Reports {
-	/** In git: "1" for a verifier's checkout, "clean" for a worktree that its member works in. */
+	/**
+	 * In git: for a verifier's checkout, the commit that the run's work starts from, or "1" when the members
+	 * share it; "clean" for a worktree that its member works in.
+	 */
 	head?: string | undefined;
 	/** Without git: "1" for a verifier's own folder, else the path of the folder that a member checks work in. */
 	folder?: string | undefined;
@@ -52,15 +58,18 @@ export function onlyGit(command: string): boolean {
 
 /** What a member's process keeps of its commands, for its posts. */
 export function commandsRan({ head, folder }: Reports, cwd = process.cwd()) {
-	const own = head === "1" || folder === "1";
+	const own = (head !== undefined && head !== "clean") || folder === "1";
+	const base = own && head !== "1" ? head : undefined;
 	const place = folder === "1" ? cwd : folder;
 	const snapshots = new Map<string, Record<string, string>>();
+	const versions = new Map<string, ReturnType<typeof ownVersions>>();
 	let tested: string | undefined;
 	let ran: Draft["ran"];
 	return {
 		/** A bash command is about to start. */
 		starts(call: string): void {
 			if (place) snapshots.set(call, Object.fromEntries(folderFiles(place)));
+			if (base) versions.set(call, ownVersions(cwd, base));
 		},
 		/** It ended. */
 		ended(call: string, command: string): void {
@@ -69,7 +78,14 @@ export function commandsRan({ head, folder }: Reports, cwd = process.cwd()) {
 				const before = snapshots.get(call);
 				snapshots.delete(call);
 				ran = before ? { before, after: Object.fromEntries(folderFiles(place)) } : undefined;
-			} else if (head && (own || !onlyGit(command))) tested = commitAt(cwd, !own);
+			} else if (head && (own || !onlyGit(command))) {
+				// What the command itself wrote, such as a report that the tests make anew, is its output.
+				const before = versions.get(call);
+				versions.delete(call);
+				const now = base && before?.size ? ownVersions(cwd, base) : new Map();
+				const mended = [...now].some(([path, at]) => before!.has(path) && before!.get(path) === at);
+				tested = mended ? undefined : commitAt(cwd, !own);
+			}
 		},
 		/** What a post made now says of them, with the review in it, if any. */
 		said(review: string | undefined): Pick<Draft, "tested" | "ran" | "review"> {

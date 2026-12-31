@@ -824,9 +824,13 @@ describe("work that goes from agent to agent", () => {
 				asker: s.keyOf("worker-1"),
 			});
 			expect(() => s.ask("verifier", "worker-1", three.seq)).toThrow(
-				"Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #3 went from @coordinator to @worker-1 to @worker-2 to you. Do it yourself, ask an agent that did not have it, or refuse #3 and say why, which gives it back to @worker-2. To ask @worker-1 something, post a message.",
+				"Post not sent: @worker-1 had this work before you, and nobody gets the same work twice: #3 went from @coordinator to @worker-1 to @worker-2 to you. A brief asks for work: to tell or ask @worker-1 something, leave kind out. To pass the work on, ask an agent that did not have it, or refuse #3 and say why, which gives it back to @worker-2.",
 			);
-			expect(() => s.ask("verifier", "coordinator", three.seq, { whole: true })).toThrow("@coordinator had this work");
+			const back = (more: Partial<BoardDraft>) => () => s.ask("verifier", "coordinator", three.seq, more);
+			expect(back({ whole: true })).toThrow("to tell or ask @coordinator something, leave kind and whole out.");
+			expect(back({ due: s.later(0) + 60_000 })).toThrow(
+				"to tell or ask @coordinator something, leave kind and due out.",
+			);
 			// A message is no request for work, and one about something else is another matter.
 			s.post("verifier", { to: ["worker-1"], text: "Which docs do you mean?", ref: three.seq });
 			s.post("verifier", { to: ["worker-1"], kind: "brief", text: "Another thing" });
@@ -900,7 +904,7 @@ describe("work that goes from agent to agent", () => {
 			// With two open tasks it has to say which.
 			s.be("worker-1", { told: s.brief(["worker-1"], "Another") });
 			await expect(ask("task")).rejects.toThrow(
-				"you have 2 open tasks, #1 and #2: set ref to the number of the one that this is about",
+				"Post not sent: a brief asks for work, and you have 2 open tasks that it may be for, #1 and #2. To tell or ask something, such as for a copy, leave kind out. To ask for work, set ref to the number of the task that it is for.",
 			);
 			// One that is with another is not among them.
 			s.ask("worker-1", "worker-2", 1, { whole: true });

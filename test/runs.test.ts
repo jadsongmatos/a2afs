@@ -667,7 +667,8 @@ describe("the finished runs of a project", () => {
 		const line = (seq: number, more = {}) =>
 			`${JSON.stringify({ seq, ts: 1000 * seq, from: "worker-1", to: ["coordinator"], kind: "result", text: `post ${seq}`, nostr: {}, ...more })}\n`;
 		for (let i = 1; i <= LATEST + 5; i++) appendFileSync(board, line(i));
-		appendFileSync(board, line(99, { ref: 3, text: "last\u001b[2J\nline" }));
+		const to = ["coordinator", "ver\u001bifier"];
+		appendFileSync(board, line(99, { ref: 3, text: "last\u001b[2J\nline", to, told: [to[1]] }));
 		const left = await leftover(p.folder(id(1)));
 		expect([...left.roles]).toEqual([["worker-1", "worker"]]);
 		expect(left.posts).toHaveLength(LATEST);
@@ -675,7 +676,8 @@ describe("the finished runs of a project", () => {
 			seq: 99,
 			ts: 99_000,
 			from: "worker-1",
-			to: ["coordinator"],
+			to: ["coordinator", "verifier"],
+			told: ["verifier"],
 			kind: "result",
 			text: "last[2J\nline",
 			ref: 3,
@@ -708,7 +710,8 @@ function picture(): RunsNow & { runs: Run[]; finished: FinishedRun[] } {
 		to: string[],
 		text: string,
 		kind: "brief" | "system" | "result" = "result",
-	) => [seq, { seq, ts: at(10, 15, seq), from, to, kind, text }] as const;
+		told: string[] = [],
+	) => [seq, { seq, ts: at(10, 15, seq), from, to, told, kind, text }] as const;
 	const up = { texts: new Map(), read: true };
 	const over = { dir: "/project/.pi/swarms/x", members: [], startedAt: at(8, 15) };
 	return {
@@ -753,7 +756,8 @@ function picture(): RunsNow & { runs: Run[]; finished: FinishedRun[] } {
 				posts: 5,
 				texts: new Map([
 					post(1, "coordinator", ["worker-1"], "Write the front page.\n\nIts title is the `project`'s name.", "brief"),
-					post(2, "coordinator", ["verifier"], "Check the pages", "brief"),
+					// The one that it tells who writes them is not whom it asks.
+					post(2, "coordinator", ["verifier", "worker-1"], "Check the pages", "brief", ["worker-1"]),
 					post(3, "system", [], "started 2 members", "system"),
 					post(4, "verifier", ["coordinator"], "The pages are fine"),
 					post(5, "worker-1", [], "The front page is in index.html:\n\n- its title\n- three links\n- no script"),

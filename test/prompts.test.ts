@@ -98,6 +98,29 @@ describe("SWARM.md", () => {
 			}
 	});
 
+	it("gives a worker and a verifier the user's own words before their brief, and leaves no gap without them", () => {
+		const p = loadPrompts(dir(), {});
+		const asked = { ...plan, request: "Rebuild wc.\n\nIt prints `3 a.txt`." };
+		const prompt = (of: typeof plan, id: string, noGit: boolean) =>
+			memberPrompt(of, of.members.find((m) => m.id === id)!, "/tmp/wt", p, "b", noGit);
+		for (const noGit of [false, true]) {
+			expect(prompt(asked, "worker-1", noGit)).toMatch(
+				/word for word:\n\n<user_request>\nRebuild wc\.\n\nIt prints `3 a\.txt`\.\n<\/user_request>\n\nThe goal and the briefs only sum it up\. .* leaves something out\.\n\nYour brief: Own wc\n/,
+			);
+			expect(prompt(asked, "verifier", noGit)).toMatch(
+				/check the work against the user's own words\.\n\nYour brief: Check both\n/,
+			);
+			expect(prompt(asked, "coordinator", noGit)).not.toContain("user_request");
+			const without = prompt(plan, "worker-1", noGit);
+			expect(without).not.toContain("user_request");
+			expect(without).toMatch(/\S\n\nYour brief: Own wc\n/);
+			expect(without).not.toContain("\n\n\n");
+		}
+		// Only an empty value, and only of a placeholder that is a paragraph, takes the paragraph with it.
+		expect(render("a\n\n{{request}}\n\nb {{brief}}\n\nc", { request: "", brief: "" })).toBe("a\n\nb \n\nc");
+		expect(render("{{request}}\n\nb", { request: "x" })).toBe("x\n\nb");
+	});
+
 	it("gives each role a default soul: its duty, the same in any run", () => {
 		const v = defaultSoul("verifier");
 		expect(v).toContain("you never change the program");
@@ -107,13 +130,23 @@ describe("SWARM.md", () => {
 		// A verifier ran `cd test && python3 -m unittest …` while the goal's command, run from the top,
 		// found no tests: the goal's own check command is run as written, from the top.
 		expect(v).toContain(
-			"If the goal or your brief gives a command to check the work, run that command exactly as written, from the top of your workspace, never from a subfolder",
+			"If the user, the goal or your brief gives a command to check the work, run that command exactly as written, from the top of your workspace, never from a subfolder",
 		);
 		expect(v).toMatch(/Never rewrite them, or the code they test, in a script of your own/);
-		expect(v).toMatch(/Check each requirement in the goal on the real program.*run the tool on it/);
+		// A coordinator's guess at the output in its brief made a verifier call a right program faulty.
+		expect(v).toContain("Work out yourself, from what was asked, what the output has to be.");
+		expect(v).toMatch(/Check each requirement on the real program.*run the tool on it/);
+		// The goal and the briefs left out the format of a file, and the verifier signed off on another one.
+		expect(v).toContain("those in the user's own words, when you have them, and those in the goal");
+		// A verifier saw the goal's command print nothing, called the functions in the file itself, and
+		// signed off that the command prints the right answer.
+		expect(v).toContain(
+			"When a command that has to work prints nothing, or something else, that is a failure to report: never put a check of your own in its place",
+		);
 		expect(v).toMatch(/If anything fails, do not sign off/);
+		expect(v).toMatch(/and the commands you ran with what each one printed\.$/);
 		expect(defaultSoul("worker")).toContain(
-			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board.",
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board. A stub is for your own tests: leave it out of what you deliver, since that file is your teammate's to make.",
 		);
 		expect(defaultSoul("worker")).toContain("Land your first working piece as soon as you have one, then improve it.");
 		expect(defaultSoul("coordinator")).toContain("write no code yourself");
@@ -291,6 +324,12 @@ describe("repo-relative paths", () => {
 		);
 		const same = buildPlan(input("Edit src/app.py"), model);
 		expect(relativeBriefs(same, "/work/app")).toEqual({ plan: same, changed: [] });
+		// The user's own words go to each member too. They are no brief, so none of those has changed.
+		const asked = buildPlan(input("Edit src/app.py"), model, { request: "Fix /work/app/src/app.py, please" });
+		expect(relativeBriefs(asked, "/work/app")).toEqual({
+			plan: { ...same, request: "Fix src/app.py, please" },
+			changed: [],
+		});
 	});
 
 	it("tells the planner and the coordinator to name files repo-relative", () => {
@@ -302,6 +341,20 @@ describe("repo-relative paths", () => {
 			/"Runs the committed tests as they are on each handed-off commit, then runs the program on a real input/,
 		);
 		expect(planningPrompt("g", { git: false })).toMatch(/"Runs the workers' tests as they are on each handoff/);
+		// The verifier lands nothing, and nobody reviews what its author has not sent them.
+		for (const git of [true, false])
+			expect(planningPrompt("g", { git })).toContain("has an owner among the workers: the verifier delivers none.");
+		expect(planningPrompt("g").replace(/\n/g, " ")).toContain(
+			"A worker can review another's work only once that one has sent it a copy, landed or not: say so in both briefs.",
+		);
+		// One that did not know of spaces planned a copy each of the file that two were to keep together.
+		for (const [git, last] of [
+			[true, "lands the file"],
+			[false, "saves the file in its own subfolder"],
+		] as const)
+			expect(planningPrompt("g", { git }).replace(/\n/g, " ")).toContain(
+				`Two workers that must write to one file while they work do it in a space, a folder of the run that only they have: one offers it to the other in a post with share set to a name, and the other agrees in a post with the same share. Say in both briefs the name, who offers it, and who ${last} once it is done.`,
+			);
 		expect(loadPrompts(dir(), {}).sections.team).toMatch(
 			/relative to the repository root \(`src\/app.py`\), never by absolute path/,
 		);
@@ -523,7 +576,7 @@ describe("SWARM.md: starting and finishing reliably", () => {
 		for (const p of [git, noGit])
 			expect(p.sections.wake).toContain("claim your piece in one line, then start on it in this same turn.");
 		expect(defaultSoul("worker")).toContain(
-			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board.",
+			"Start on your piece now; do not wait for teammates. If you need a teammate's part, ask for a copy of it, or stub it and say so on the board. A stub is for your own tests: leave it out of what you deliver, since that file is your teammate's to make.",
 		);
 		expect(git.sections.team).toContain("A worker lands small commits on `{{branch}}` often");
 		expect(noGit.sections.team).toContain("A worker saves small working steps in its own folder often");
@@ -564,7 +617,9 @@ describe("SWARM.md: starting and finishing reliably", () => {
 		for (const p of both()) {
 			const team = p.sections.team!;
 			for (const field of ["`copy` true", "`share`"]) expect(team).toContain(field);
-			expect(team).toMatch(/To see(, use)? or review a teammate's (work|files), ask them on the board for a copy\./);
+			expect(team).toMatch(
+				/To see(, use)? or review a teammate's (work|files), ask them on the board for a copy\. Say nothing about (it|them), to the user or anyone, before you have seen (it|them)\./,
+			);
 			const guide = p.tools.post_message!.guidelines!.join("\n");
 			expect(guide).toContain("Set `copy` to true");
 			expect(guide).toContain("Set `share` to a name");

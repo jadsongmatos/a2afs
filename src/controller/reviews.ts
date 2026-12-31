@@ -18,14 +18,14 @@
 import { join } from "node:path";
 import type { BoardRequest } from "../board/files.ts";
 import { parseMentions } from "../board/mentions.ts";
-import { reviewIn, subjectOf, subjectWords, verdictOf } from "../board/review.ts";
+import { NO_REVIEW, reviewIn, subjectOf, subjectWords, verdictOf } from "../board/review.ts";
 import type { BoardDraft, LocalBoard } from "../board/store.ts";
 import type { ReviewTasks, TaskWork, Work } from "../board/tasks.ts";
 import { type BoardEntry, type MemberId, USER } from "../types.ts";
 import { history, keepsLog, type MadeCommit, type Team } from "./deliveries.ts";
 import { type Check, names, type RunNow, short, type TeamWork, UNTESTED, type Unmet } from "./ending.ts";
 import { filesState, folderFiles, folderState } from "./folders.ts";
-import { fewPaths, git, headSync, uncommitted } from "./git.ts";
+import { fewPaths, git, headSync, ownVersions, uncommitted } from "./git.ts";
 
 /** A member that works: a worker or a verifier. */
 export interface Reviewer {
@@ -93,6 +93,10 @@ interface Made {
 	gap?: Unmet;
 }
 
+/** To a verifier whose message reads like a sign-off, and is none. */
+const ONLY_SAID =
+	"This is a message, so it does not count as a sign-off. If you have checked all of the work and it is good, post that again with kind result and review good.";
+
 const no = (why: string) => new Error(`Post not sent: ${why}`);
 const unique = <T>(xs: Iterable<T>): T[] => [...new Set(xs)];
 /** Work as a refusal names it, for whoever is to give its number. */
@@ -129,12 +133,16 @@ export class Reviews {
 		const scope = await this.scope(review, now);
 		const { authors } = scope;
 		const members = this.host.members();
-		const others = members
-			.filter((m) => m.runs && m.id !== author && !asked.includes(m.id) && mayCheck(m, now, authors))
-			.map((m) => m.id);
-		const instead = others.length
-			? `Ask ${others.length > 1 ? "one of " : ""}${names(others)}.`
-			: "No other member of this run can: suggest a new agent for it.";
+		const can = members.filter((m) => m.runs && m.id !== author && mayCheck(m, now, authors)).map((m) => m.id);
+		const fit = asked.filter((id) => can.includes(id));
+		const others = can.filter((id) => !asked.includes(id));
+		const whom = fit.length
+			? `Name only ${names(fit)} in to: the text can name the others.`
+			: others.length
+				? `Ask ${others.length > 1 ? "one of " : ""}${names(others)}.`
+				: "No other member of this run can: suggest a new agent for it.";
+		// A model that has checked some work may put that in review, and not what it found.
+		const instead = `${whom} This post asks for a review: to say what you found in one, set review to good or fault.`;
 		for (const id of asked) {
 			const m = members.find((x) => x.id === id);
 			if (!m)
@@ -278,7 +286,10 @@ export class Reviews {
 		const target = "commit" in subjectOf(review)! ? review : team.branch;
 		const steps = `Run git checkout --detach ${target}, run the checks there, and post this again right after them${m.verifier ? "" : ", before you go back to your own branch"}.`;
 		if (!at || at !== tested || (m.verifier && headSync(m.cwd) !== tested))
-			return `a review is of the commit that your last command ran at, ${m.verifier ? "with your checkout still there" : "with its files as that commit has them"}, and none ran so. ${steps}`;
+			return (
+				this.mended(m, team) ??
+				`a review is of the commit that your last command ran at, ${m.verifier ? "with your checkout still there" : "with its files as that commit has them"}, and none ran so. ${steps}`
+			);
 		const has = new Set(await lines(team.root, "rev-list", `${team.base}..${at}`));
 		if (needs ? needs.every((sha) => has.has(sha)) : landed.some((c) => c.sha === at)) return undefined;
 		return `your last command ran at ${short(at)}, which ${needs ? `does not have ${what}` : `is no commit of \`${team.branch}\``}. ${steps}`;
@@ -291,7 +302,7 @@ export class Reviews {
 		if (!files.size) return `there is no file of ${what} yet. Wait until whoever makes it has saved some.`;
 		const conflict = conflictIn(files);
 		if (conflict)
-			return `${conflict}, so there is no telling which one you checked. Ask whoever does not own the file to delete its copy.`;
+			return `${conflict.text}, so there is no telling which one you checked, and only they can change that. Tell them in a post now: whoever does not own the file deletes it from its folder, or puts its author's version there, and sends you a new copy. Check that, then post this again.`;
 		const here = m.verifier ? "your folder" : "$TMPDIR/review";
 		const gap = [had?.before, had?.after].map((x) => differs(files, new Map(Object.entries(x ?? {})), here));
 		if (!gap[0] && !gap[1]) return undefined;
@@ -327,17 +338,45 @@ export class Reviews {
 	/**
 	 * A check came from its author's own session, which says what its last command ran on. Gives what the
 	 * author is to know: which work it counts for, when nobody had asked for it, and why it does not
-	 * count, or not for the latest work.
+	 * count, or not for the latest work. Of any other post, what keeps such a check from being made.
 	 */
 	async ranOn(e: BoardEntry, ran: Ran): Promise<string | undefined> {
 		const made = this.made.get(e.seq);
-		if (!made) return undefined;
+		if (!made) return (await this.onlySaid(e, ran).catch(() => false)) ? ONLY_SAID : this.twoVersions(e);
 		const of = made.unasked && `This counts as a review of the work in ${whose(made.unasked)}.`;
 		const closed = await this.unseen(made).catch(() => []);
 		const not =
 			closed.length &&
 			`It does not count for the work of ${names(closed)}, which was not opened to you: ask for a copy to review that too.`;
 		return [of, not, await this.shortOf(e, made, ran)].filter(Boolean).join(" ") || undefined;
+	}
+
+	/**
+	 * Whether a message may be meant as its author's sign-off: a verifier's to the lead, right after it
+	 * tested the latest work, which it has not signed off. Only a result counts (onPost), and a verifier
+	 * that does not know waits for a run that cannot end. In git a sign-off names the commit, so one that
+	 * does not is some other message.
+	 */
+	private async onlySaid(e: BoardEntry, { tested, ran }: Ran): Promise<boolean> {
+		const m = this.host.members().find((x) => x.id === e.from && x.verifier);
+		if (!m || e.kind !== "message" || !e.to.includes(this.host.lead)) return false;
+		const team = this.host.team();
+		const state = await this.state();
+		const { entries } = this.host.board;
+		if (!state || entries.some((x) => x.from === m.id && this.made.get(x.seq)?.at === state)) return false;
+		if (typeof team === "object") return state !== team.base && tested === state && e.text.includes(short(state));
+		const files = [...this.teamFiles()].map(([path, versions]) => [path, [...versions.keys()][0]!] as const);
+		return files.length > 0 && files.every(([path, print]) => ran?.before[path] === print && ran.after[path] === print);
+	}
+
+	/** Without git: that a worker sends a copy with a file that another worker has too, and not the same. */
+	private twoVersions(e: BoardEntry): string | undefined {
+		if (!e.copy || this.host.team() !== "folders") return undefined;
+		const conflict = conflictIn(
+			new Map([...this.teamFiles()].filter(([, v]) => [...v.values()].flat().includes(e.from))),
+		);
+		if (!conflict) return undefined;
+		return `${conflict.text}, and nobody can sign off while the run would deliver more than one. Where the file is not yours, delete it from your folder, or put its author's version there, then send a new copy.`;
 	}
 
 	/** Whose work a check was to be of, and was not open to its author. */
@@ -377,8 +416,25 @@ export class Reviews {
 		if (at === head)
 			return made.ran
 				? (inWords ?? this.stillFault(e) ?? (await this.extra(e.from, team, sha)))
-				: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
+				: this.untested(e.from, team, sha);
 		return `Your checkout is at ${short(at)}, not at ${sha}, the latest commit of \`${team.branch}\`, so this sign-off does not count for ${sha}. Run git checkout --detach ${team.branch}, run the committed tests and the program there, and post your sign-off again naming ${sha}.`;
+	}
+
+	/** Why nothing that a verifier ran tested commit `sha`, which its checkout is at. */
+	private untested(id: MemberId, team: Team, sha: string): string {
+		const m = this.host.members().find((x) => x.id === id);
+		const mended = m && this.mended(m, team);
+		return mended
+			? `This sign-off does not count: ${mended}`
+			: `Your checkout moved to ${sha} after your last command ran, so nothing you ran tested ${sha} and this sign-off does not count. Run the committed tests and the program there now, then post your sign-off again naming ${sha}.`;
+	}
+
+	/** For a verifier whose checkout has a version of its own of a file that the team made: what that means. */
+	private mended(m: Reviewer, team: Team): string | undefined {
+		const files = m.verifier ? [...ownVersions(m.cwd, team.base).keys()] : [];
+		if (!files.length) return undefined;
+		const [version, it] = files.length === 1 ? ["version", "it"] : ["versions", "them"];
+		return `your checkout has its own ${version} of ${fewPaths(files)}, so what you ran is not what the user gets: that is only what is on \`${team.branch}\`. If the work needs your change, do not sign off: post a result with review fault to whoever made ${it}, and say what has to change. If it does not, run git checkout --force --detach ${team.branch} and the checks in one command, then post this again right after it.`;
 	}
 
 	/**
@@ -440,7 +496,7 @@ export class Reviews {
 		const conflict = conflictIn(files);
 		if (conflict)
 			return {
-				text: `${conflict}, so the run would deliver more than one. The worker who does not own the file deletes its copy, then @${id} copies the files again and checks them.`,
+				text: `${conflict.text}, so the run would deliver more than one. The worker who does not own the file deletes its copy, then @${id} copies the files again and checks them.`,
 				who: [this.host.lead === USER ? id : this.host.lead],
 			};
 		const what = differs(files, folderFiles(verifier ? cwd : join(scratch, "review")), "its folder");
@@ -484,7 +540,10 @@ export class Reviews {
 
 	private taskOf(seq: number): TaskWork {
 		const task = this.host.tasks().workOn(seq);
-		if (!task) throw no(`#${seq} belongs to no task. Set review to the number of the brief that asked for the work.`);
+		if (!task)
+			throw no(
+				`#${seq} belongs to no task. Set review to the number of the brief that asked for the work. ${NO_REVIEW}`,
+			);
 		if (task.review) throw no(`#${task.n} is a review itself. Set review to the task that it checks, or to all.`);
 		return task;
 	}
@@ -581,6 +640,7 @@ export class Reviews {
 		}
 		const owners = new Set([...now.files.values()].flatMap((versions) => [...versions.values()].flat()));
 		const [has, empty] = [true, false].map((x) => this.workers().filter((m) => owners.has(m.id) === x));
+		const split = conflictIn(now.files);
 		return {
 			kind: "folders",
 			head: now.head,
@@ -592,6 +652,7 @@ export class Reviews {
 				.members()
 				.filter((m) => m.verifier && m.runs)
 				.flatMap((m) => this.lacking(m.id, [...owners]).late.map((by) => ({ by, to: m.id }))),
+			...(split ? { split } : {}),
 		};
 	}
 
@@ -616,11 +677,17 @@ const filesOf = (files: TeamFiles, of: Check["of"]): TeamFiles =>
 		? files
 		: new Map([...files].filter(([, versions]) => [...versions.values()].flat().some((id) => of.includes(id))));
 
-/** At which paths the workers have different files, in words; undefined when they have none. */
-function conflictIn(files: TeamFiles): string | undefined {
-	const conflicts = [...files].filter(([, versions]) => versions.size > 1).slice(0, 3);
-	const said = conflicts.map(([path, v]) => `${names([...v.values()].flat())} have different versions of ${path}`);
-	return said.length ? said.join("; ") : undefined;
+/** At which paths the workers have different files, in words, and those workers; undefined when they have none. */
+function conflictIn(files: TeamFiles): { text: string; who: MemberId[] } | undefined {
+	const conflicts = [...files]
+		.filter(([, versions]) => versions.size > 1)
+		.slice(0, 3)
+		.map(([path, versions]) => ({ path, who: [...versions.values()].flat() }));
+	if (!conflicts.length) return undefined;
+	return {
+		text: conflicts.map(({ path, who }) => `${names(who)} have different versions of ${path}`).join("; "),
+		who: unique(conflicts.flatMap((c) => c.who)),
+	};
 }
 
 /** How a copy in `place` differs from the workers' files, in words; undefined when it has them all as they are. */
