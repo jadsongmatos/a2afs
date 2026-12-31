@@ -41,7 +41,6 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)). Os [fatos da execução](#sem-swarmmd) são hoje um arquivo deste computador: para ele, teriam de ser servidos por 9P, como o resto.
 4. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
 5. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
-6. Passar os testes para o Pi mais novo e tirar os quatro avisos novos do `npm audit`, que não chegam a quem instala o swarmfs ([manutenção](#manutenção)).
 
 ### Nunca testado
 
@@ -97,11 +96,14 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
 ### Manutenção
 
 - **Node:** a CI testa só no mais novo, o 26, desde 31 de dezembro de 2026, por escolha do usuário. Antes, testava no 22 e no 24. Quando sair outro, é trocar o `node-version` nos dois lugares do `.github/workflows/ci.yml`. O `package.json` continua aceitando do 22.19 em diante, como o Pi, mas nada mais confere as versões antigas.
-- **`npm audit`:** em 31 de dezembro, quatro avisos novos, um deles grave, todos em dependências de desenvolvimento, que vêm com o Pi: o `ws` (consertado no 8.23.4), o `minimatch` (no 11.0.25), o `@isaacs/nonrecursive-glob-match` e o próprio Pi, por usar o `minimatch`. Quem instala o swarmfs não recebe nenhum: o `npm audit --omit=dev` não acha nada.
-- **As trocas do `overrides`:** as 3 vulnerabilidades que havia antes, também de desenvolvimento, vinham do minimatch 11.0.9 e do semver 7.8.5, que o `@earendil-works/pi-coding-agent` 1.9.1 fixa. O `overrides` do `package.json` troca os dois só dentro dele, pelo minimatch 11.0.13 e pelo semver 7.8.6. Nenhum outro pacote usa os dois.
-- **Quando tirar as trocas:**
-  - semver: o pi 1.12.0, de 25 de dezembro, já traz o 7.8.6. A troca sai quando o swarmfs passar a usá-lo.
-  - minimatch: o pi 1.12.0 traz o 11.0.13, que também tem avisos agora. A troca fica, com o 11.0.25 ou mais novo, até o pi atualizar.
+- **Pi:** os testes usam o 1.12.0, desde 31 de dezembro de 2026. Antes, usavam o 1.9.1. Para trocar, é mudar os dois pacotes do Pi no `package.json` e a versão no `docs/llama-cpp.md`, que um teste confere.
+- **Caminhos nas ferramentas do Pi:** as proteções julgam o arquivo que a ferramenta vai mesmo usar, e o Pi mudou essa regra na versão 1.11. O `src/tool-file.ts` segue as duas, conforme o Pi que o usuário tem:
+  - até a 1.10, o Pi tirava o `@` do começo do caminho e trocava espaços especiais por comuns;
+  - desde a 1.11, o `write` usa o caminho como foi escrito. As outras ferramentas usam o que existir primeiro: esse caminho, os jeitos do macOS de escrever o mesmo nome e, por fim, o caminho com espaços comuns.
+
+  O Pi não exporta a regra dele. Por isso, o `test/tool-file.test.ts` compara o swarmfs com as ferramentas do Pi instalado: se uma versão nova mudar a regra, ele falha.
+- **`npm audit`:** não acha nada. Os quatro avisos de 31 de dezembro eram todos de dependências de desenvolvimento, que vêm com o Pi, e saíram com a troca de versão e com a troca abaixo.
+- **A troca do `overrides`:** o pi 1.12.0 fixa o `minimatch` 11.0.13, que tem três avisos. O `overrides` do `package.json` põe no lugar o 11.0.29, só dentro dele. Ela sai quando o pi trouxer o 11.0.25 ou mais novo. A do `semver` já saiu, porque o pi 1.12.0 traz o 7.8.6.
 - **Por que não um fork do pi-coding-agent:** ele fica dentro do monorepo `earendil-works/pi`, e o npm não instala um pacote de dentro de um monorepo direto do git. O fork teria de ser publicado no npm com outro nome e atualizado a cada versão do pi. Além disso, o swarmfs declara o pi-coding-agent como `peerDependency`: quem usa o swarmfs roda o pi que tem instalado, então o fork só mudaria o ambiente de desenvolvimento.
 - **Verificar depois se o pi já resolveu:** não foi aberta issue nem PR no pi. Para ver o que a versão mais nova do pi-coding-agent traz:
 
@@ -109,7 +111,7 @@ Seguem o modelo do A2A 1.0, lido do `specification/a2a.proto` do `a2aproject/A2A
   npm view @earendil-works/pi-coding-agent@latest version dependencies.minimatch dependencies.semver
   ```
 
-  Em 31 de dezembro de 2026, a mais nova é a 1.12.0, e os testes usam a 1.9.1. Uma versão nova só entra com pelo menos 3 dias de publicada, por causa do `check:lockfile`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
+  Em 31 de dezembro de 2026, a mais nova é a 1.12.0, a mesma dos testes. Uma versão nova só entra com pelo menos 3 dias de publicada, por causa do `check:lockfile`. Vale olhar também se o `huggingface/pi-swarm` já fez essa atualização.
 
 ## Fase 1
 
@@ -139,7 +141,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1095 testes. Na última suíte completa, em 31 de dezembro, no Node 26, 1093 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1123 testes. Na última suíte completa, em 31 de dezembro, no Node 26 e no Pi 1.12.0, 1121 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta

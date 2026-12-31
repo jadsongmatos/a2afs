@@ -2767,6 +2767,41 @@ describe("what the user types, and the user's mail", () => {
 		expect(await suggest("@al")).toEqual({ prefix: "@al", items: [{ ...all, description: "everyone in this run" }] });
 	});
 
+	it("keeps its @ when Pi's own editor completes it, where a file that is completed loses it", async () => {
+		makeHome("ana", host);
+		const f = fakePi();
+		const id = (t: string) => t;
+		const own = new CombinedAutocompleteProvider([], tmpdir());
+		const file = { value: "@a.txt", label: "a.txt", trigger: "@" };
+		const editor = new Editor({ requestRender: () => {} } as unknown as TUI, {
+			borderColor: id,
+			selectList: { selectedPrefix: id, selectedText: id, description: id, scrollInfo: id, noMatch: id },
+		});
+		editor.setAutocompleteProvider(
+			f.completions[0]!({
+				getSuggestions: async (lines, line, col) => ({ prefix: lines[line]!.slice(0, col), items: [file] }),
+				applyCompletion: (...args) => own.applyCompletion(...args),
+			}),
+		);
+		const submitted: string[] = [];
+		editor.onSubmit = (text) => submitted.push(text);
+		const keys = (text: string) => {
+			for (const k of text) editor.handleInput(k);
+		};
+		keys("@a");
+		await until(() => editor.isShowingAutocomplete(), "the names");
+		keys("\t");
+		expect(editor.getText()).toBe("@ana ");
+		keys("use utf-8\r");
+		expect(submitted).toEqual(["@ana use utf-8"]);
+		// Past @ana and @all is the file.
+		keys("@a");
+		await until(() => editor.isShowingAutocomplete(), "the names again");
+		for (const down of ["\x1b[B", "\x1b[B"]) editor.handleInput(down);
+		keys("\t");
+		expect(editor.getText()).toBe("a.txt ");
+	});
+
 	it("keeps what agents wrote to the user until they have seen it", async () => {
 		for (const id of ["ana", "user"]) makeKey(id, host);
 		const f = fakePi();
@@ -2946,6 +2981,10 @@ describe("/swarm mount", () => {
 		expect(f.log.at(-1)).toBe("mount /tmp/my files");
 		expect(f.confirms).toEqual([]);
 		expect(f.notes.at(-1)).toContain("cat '/tmp/my files'/inbox");
+		// A folder that Pi's editor has completed after an @, which the Pi's of before 1.11 leave there.
+		await swarm("unmount");
+		await swarm("mount @~/files");
+		expect(f.log.at(-1)).toBe(`mount ${join(homedir(), "files")}`);
 	});
 
 	it("asks once whether a run that hears the user through the coordinator takes their posts too", async () => {

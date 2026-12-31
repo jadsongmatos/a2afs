@@ -56,7 +56,7 @@ import { formatEntry, formatPage, INTRODUCES, postedText, REMEMBER, WHOIS } from
 import { namesIn } from "./message.ts";
 import { foldersOf } from "./mount.ts";
 import { attrValue, formatNdb } from "./ndb.ts";
-import { inside, shellPath, toolPath } from "./paths.ts";
+import { absolute, inside, shellPath } from "./paths.ts";
 import {
 	buildPlan,
 	type GitState,
@@ -80,6 +80,7 @@ import { sessionAgent } from "./session-agent.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
 import { type AgentAsk, type Decision, SUGGEST, SUGGEST_PARAMETERS, suggestedText } from "./suggestion.ts";
 import { oldScript, sessionPrompt, sessionWake } from "./teamwork.ts";
+import { toolFile } from "./tool-file.ts";
 import {
 	ALL,
 	addUsage,
@@ -114,8 +115,6 @@ const SUGGESTED = "swarm-suggested";
 const BOARD_TOOLS = ["post_message", "read_board", "whois"];
 /** What it has as the coordinator besides. */
 const COORDINATOR_TOOLS = ["swarm_finish", "remember"];
-/** Pi's tools that take a file or folder in `path`. */
-const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
 export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "board", description: "Open the swarm board (alt+s)" },
@@ -182,7 +181,7 @@ export function namesFileIn(folders: string[], typed: string, cwd: string): bool
 		if (i > 0 && !/[\s"'=@]/.test(typed[i - 1]!)) continue;
 		let path: string;
 		try {
-			path = toolPath(typed.slice(i), cwd);
+			path = absolute(typed.slice(i), cwd);
 		} catch {
 			// No path of this computer, such as a file:// URL of another one.
 			continue;
@@ -648,17 +647,15 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				...(swarm?.userSocket ? { userSocket: swarm.userSocket } : {}),
 			});
 			const others = (abs: string) => secret(abs) ?? closed?.work(abs);
-			const path = (event.input as { path?: unknown }).path;
+			const file = toolFile(event.toolName, (event.input as { path?: unknown }).path, ctx.cwd, others);
 			const why =
 				typeof command === "string"
 					? othersRefusal(command, ctx.cwd, others, process.env, closed?.commits)
-					: PATH_TOOLS.has(event.toolName) && typeof path === "string"
-						? others(toolPath(path, ctx.cwd))
-						: undefined;
+					: file?.refused;
 			if (why) return { block: true, reason: why.startsWith("Refused: ") ? why : `Refused: ${why}` };
 			const writes = rule && (event.toolName === "write" || event.toolName === "edit");
 			// The turn of /swarm <goal> writes nothing at all.
-			if (writes && (rule.files === PLAN_ONLY || (typeof path === "string" && isTeamWork(path, ctx.cwd)))) {
+			if (writes && (rule.files === PLAN_ONLY || (file && isTeamWork(file.abs, ctx.cwd)))) {
 				if (rule.counts) return hold(waited(rule.files, true));
 				if (rule.plans) planning ??= { again: "Ask for it again", only: false, called: false, nudged: false };
 				return { block: true, reason: rule.files };
@@ -1779,7 +1776,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				);
 				return;
 			}
-			const folder = toolPath(where.replace(/^(["'])(.*)\1$/, "$2") || "~/swarm", ctx.cwd);
+			// Up to 1.10, Pi's editor leaves the @ before a folder that it has completed.
+			const named = where.replace(/^(["'])(.*)\1$/, "$2").replace(/^@/, "");
+			const folder = absolute(named || "~/swarm", ctx.cwd);
 			try {
 				await swarm.mount!(folder);
 			} catch (err) {
