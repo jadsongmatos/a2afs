@@ -1,9 +1,9 @@
 // The run's tasks as files (board/tasks.ts), over a board and a file server, with no Pi: a task per
 // brief, its state, the reads that wait for it to change, its files and its JSON. How members stand
 // and what they delivered are made up here; test/deliveries.test.ts has the real git and folders.
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Delivered, Delivery } from "../src/board/artifacts.ts";
 import { type BoardHandler, swarmFiles } from "../src/board/files.ts";
@@ -1059,6 +1059,97 @@ describe("what of a run's work has no result yet", () => {
 			expect(lacks(s)).toEqual([`#${third} verifier for user: submitted`]);
 			s.be("verifier", { over: "stopped" });
 			expect(lacks(s)).toEqual([]);
+		} finally {
+			await s.close();
+		}
+	});
+});
+
+describe("the tasks of a run that is over", () => {
+	const soon = () => AbortSignal.timeout(5000);
+	const filesIn = (dir: string): string[] =>
+		readdirSync(dir, { recursive: true, withFileTypes: true })
+			.filter((e) => e.isFile())
+			.map((e) => relative(dir, join(e.parentPath, e.name)))
+			.sort();
+
+	it("are in its folder: how they stand at each change and, once it has ended, all of their files", async () => {
+		const s = await servedTasks();
+		const dir = join(s.board.dir, "tasks");
+		const kept = (path: string) => readFileSync(join(dir, path), "utf8");
+		try {
+			// Whenever the run is cut off, this is what there is of it.
+			const n = s.brief(["worker-1"], "The parser");
+			expect(kept("ndb")).toBe(await s.read("tasks/ndb"));
+			expect(await s.read("tasks/1/artifacts/ndb")).toBe("");
+			s.be("worker-1", { told: n, busy: true });
+			expect(kept("ndb")).toMatch(/^task=1 agent=worker-1 from=coordinator state=working /);
+			s.gave.artifacts.push(commit("worker-1", "a".repeat(40), "Add the parser", { "src/csv.py": "x" }));
+			s.post("worker-1", { kind: "result", text: "Landed at aaaaaaa", ref: n });
+			s.brief(["worker-2"], "The docs");
+			expect(kept("ndb")).toBe(await s.read("tasks/ndb"));
+			expect(filesIn(dir)).toEqual(["ndb"]);
+
+			s.files.closing();
+			await s.files.end(true);
+			const asked = s.asked.length;
+			expect(await s.files.keep(soon())).toEqual([]);
+			// What each task's members delivered is asked once, however many of its files say it.
+			expect(s.asked.length - asked).toBe(2);
+			const each = ["context", "events", "id", "in", "json", "out", "status", "wait"];
+			expect(filesIn(dir)).toEqual(
+				[
+					...["events", "ndb"],
+					...["1", "3"].flatMap((t) => [...each, "artifacts/ndb"].map((f) => `${t}/${f}`)),
+					// Of what was delivered, only what it is: the team branch has the rest.
+					...["1/artifacts/1/id", "1/artifacts/1/name"],
+					...["1/history/1", "1/history/2", "3/history/3"],
+				].sort(),
+			);
+			for (const path of filesIn(dir)) expect(kept(path), path).toBe(await s.read(`tasks/${path}`));
+			expect(kept("ndb").match(/state=\S+/g)).toEqual(["state=completed", "state=canceled"]);
+			expect([kept("1/in"), kept("1/out"), kept("1/wait")]).toEqual([
+				...["The parser\n", "Landed at aaaaaaa\n", "completed\n"],
+			]);
+			expect(kept("1/artifacts/ndb")).toContain("\tfile=src/csv.py size=1\n");
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("do without a file that cannot be kept, and it is said which went wrong", async () => {
+		const s = await servedTasks();
+		const dir = join(s.board.dir, "tasks");
+		try {
+			// Nor does it keep the run from going on.
+			writeFileSync(dir, "");
+			const n = s.brief(["worker-1"], "The parser");
+			expect(await s.state(n)).toBe("submitted");
+			rmSync(dir);
+			mkdirSync(join(dir, "1", "in", "the way"), { recursive: true });
+			await s.files.end(false);
+			const wrong = await s.files.keep(soon());
+			expect(wrong.map((e) => e.message)).toEqual([expect.stringContaining(join(dir, "1", "in"))]);
+			expect([existsSync(join(dir, "1", "out")), existsSync(join(dir, "ndb"))]).toEqual([true, true]);
+			// The end of the run waits for it no longer than it is told to.
+			rmSync(dir, { recursive: true });
+			expect(await s.files.keep(AbortSignal.abort())).toHaveLength(1);
+			expect(existsSync(dir)).toBe(false);
+		} finally {
+			await s.close();
+		}
+	});
+
+	it("are all closed, also one that its agent had refused before it handed it on", async () => {
+		const s = await servedTasks();
+		try {
+			const n = s.brief(["worker-1"], "The parser");
+			s.be("worker-1", { told: n });
+			s.post("worker-1", { kind: "reject", text: "Not mine", ref: n });
+			const on = s.post("worker-1", { to: ["worker-2"], kind: "brief", text: "You do it", ref: n, whole: true });
+			expect(await s.state(n)).toBe("working");
+			await s.files.end(false);
+			expect(await Promise.all([n, on.seq].map(s.state))).toEqual(["canceled", "canceled"]);
 		} finally {
 			await s.close();
 		}

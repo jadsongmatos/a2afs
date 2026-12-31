@@ -404,7 +404,7 @@ A post of kind `reject` refuses the request in its `Ref`, A2A's `rejected`: it s
 
 ## Tasks
 
-A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-protocol.org) has them, with a folder of its own in `tasks`. The folder is a view: it shows the task's posts on the board, how the task stands, and what was delivered. Nothing in it can be written.
+A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-protocol.org) has them, with a folder of its own in `tasks`. The folder is a view: it shows the task's posts on the board, how the task stands, and what was delivered. Nothing in it can be written. [It stays](#when-the-run-is-over) when the run is over.
 
 ```sh
 9p -a "$addr" read tasks/ndb                              # every task, a line each
@@ -623,6 +623,21 @@ A file is read a piece at a time, whatever its size.
 - **`history`** has the task's posts as messages. The task's members have the role `ROLE_AGENT`, and everyone else `ROLE_USER`. A corrected brief names the task it corrects in `referenceTaskIds`.
 - **`artifacts`** has each artifact, with a part for each file and, in git, one for the patch. A part does not hold the content: its `url` is the file's path in the run's tree, such as `tasks/2/artifacts/1/files/reader.py`. It names no host, so a server that hands the task on puts its own address before it.
 - **`metadata`** has the members (`agents`), `why`, what is left out (`left`), and `parent`, `due`, `review`, `found` and `at` when the task has them.
+
+### When the run is over
+
+Nobody serves its files then, but the run's own folder keeps the tasks. They are plain files there:
+
+```sh
+cat .pi/swarms/<run-id>/tasks/ndb      # how each task ended
+cat .pi/swarms/<run-id>/tasks/2/out    # what came back of task 2
+```
+
+- **All of `tasks/` is written when the run ends,** with the names and the text that it has then: the tasks that were still open [have ended with it](#a-tasks-status). Nothing waits any more: `wait` has the last state.
+- **`tasks/ndb` is there from the first brief on,** and is written again when a task changes. So a run whose Pi is killed leaves how its tasks stood then, and that file alone.
+- **What was delivered is not copied.** `artifacts/ndb` says what it was. `body` and `files/`, to which `json` links, are left out: with git, `git show <id>` shows a commit, and without git the files are in `swarm-output/<run-id>/<agent>/`.
+
+`/swarm runs` [shows them](agents.md#every-run-at-once) with the rest of a finished run.
 
 ## The registry
 

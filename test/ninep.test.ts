@@ -22,7 +22,7 @@ import {
 } from "../src/ninep/fcall.ts";
 import { mirror } from "../src/ninep/mirror.ts";
 import { Server, type ServerOptions } from "../src/ninep/server.ts";
-import { askFile, Change, dir, logFile, type Node, textFile } from "../src/ninep/tree.ts";
+import { askFile, Change, dir, eachFile, logFile, type Node, textFile } from "../src/ninep/tree.ts";
 
 const plan9 = process.env.PLAN9 ?? "/usr/local/plan9";
 const ninep = join(plan9, "bin", "9p");
@@ -171,6 +171,52 @@ const until = async (ok: () => boolean) => {
 	for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
 	expect(ok()).toBe(true);
 };
+
+describe("eachFile", () => {
+	it("reads each file to its end, as whom it is asked to, and goes on after one that fails", async () => {
+		const closed: string[] = [];
+		const file = (path: string, read: Node["read"]): Node => ({
+			...textFile(path, () => ""),
+			open() {},
+			read,
+			clunk: () => void closed.push(path),
+		});
+		const tree = dir("/", () => [
+			textFile("/who", (fid) => fid.uname),
+			dir("/in", () => [
+				// A read gives what it likes: the file ends at the first that gives nothing.
+				file("/in/slow", (_, at) => Buffer.from("in three".slice(at, at + 3))),
+				file("/in/broken", (_, at) => {
+					if (at) throw new Error("the disk is gone");
+					return Buffer.from("half");
+				}),
+			]),
+			dir("/skipped", () => {
+				throw new Error("nobody looks here");
+			}),
+			textFile("/last", () => "here too"),
+			// Its reads wait for more, which never comes.
+			file(
+				"/log",
+				(_f, _at, _n, signal) =>
+					new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("no more")))),
+			),
+			textFile("/late", () => "not any more"),
+		]);
+		const got: Record<string, string> = {};
+		const errors = await eachFile(tree, (path, bytes) => void Object.assign(got, { [path]: `${bytes}` }), {
+			uname: "worker-1",
+			signal: AbortSignal.timeout(300),
+			leave: (path) => path === "skipped",
+		});
+		expect(got).toEqual({ who: "worker-1", "in/slow": "in three", last: "here too" });
+		expect(errors.map((e) => e.message)).toEqual([
+			...["the disk is gone", "no more"],
+			"The operation was aborted due to timeout",
+		]);
+		expect(closed).toEqual(["/in/slow", "/in/broken", "/log"]);
+	});
+});
 
 describe("Server and Client", () => {
 	it("lists, stats, reads and asks", async () => {

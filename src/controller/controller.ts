@@ -184,6 +184,8 @@ interface Resume {
  * in between. A turn that fails at the same step each time gets fewer, so its resumes still run out.
  */
 const REPLIES_FOR_FRESH_WAITS = 5;
+/** How long the end of a run waits for its tasks to be written in its folder. */
+const KEEP_MS = 10_000;
 
 /** Turns in a row cut short by the model's API, or by the end of the process, for a member or the coordinator. */
 interface Failures {
@@ -3188,6 +3190,8 @@ export class SwarmController implements SwarmSource {
 			m.activity = outcome === "done" ? "done" : "stopped";
 		}
 		await this.closeFiles(outcome === "done" && !this.earlyFinish);
+		// Whose a commit is, the log of a member's worktree says: the tasks are kept before that goes.
+		const [unkept] = await this.files.keep(AbortSignal.timeout(KEEP_MS));
 		this.sharing.end();
 		const trees = ms.flatMap((m) => (m.worktree ? [m.worktree] : []));
 		const cleaned = trees.length ? await cleanupWorktrees(this.root, trees) : { removed: [], kept: [] };
@@ -3211,7 +3215,7 @@ export class SwarmController implements SwarmSource {
 			: `worktrees removed ${cleaned.removed.length}${cleaned.kept.length ? `, kept ${cleaned.kept.map((k) => `${k.worktree.member} (${k.reason})`).join(", ")}` : ""}`;
 		this.board.postSync("system", {
 			kind: "system",
-			text: `${outcome === "done" ? "done" : "stopped"} · $${this.spent().toFixed(3)} · ${trail}`,
+			text: `${outcome === "done" ? "done" : "stopped"} · $${this.spent().toFixed(3)} · ${trail}${unkept ? `; not all of the tasks' files could be kept: ${unkept.message}` : ""}`,
 		});
 		if (moved) this.board.postSync("system", { kind: "system", text: moved });
 		const results = this.writeResults(outcome, summary, cleaned);

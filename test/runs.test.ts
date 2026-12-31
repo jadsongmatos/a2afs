@@ -514,7 +514,8 @@ function project() {
 		/** A run's folder with its results, as the controller leaves it. */
 		run(id: string, results: Record<string, unknown> = {}) {
 			const startedAt = new Date(startOf(id)!).toISOString();
-			put(id, "plan.json", { goal: `the goal of ${id}`, members: [{ id: "coordinator" }, { id: "worker-1" }] });
+			const members = ["coordinator", "worker-1", "monitor"].map((who) => ({ id: who }));
+			put(id, "plan.json", { goal: `the goal of ${id}`, members });
 			put(id, "members.json", [{ id: "worker-1", role: "worker" }]);
 			put(id, "board.jsonl", "");
 			put(id, "results.json", {
@@ -599,6 +600,12 @@ describe("the finished runs of a project", () => {
 		p.age(id(1), 86_400_000);
 		p.age(id(2), 86_400_000);
 		const f = new FinishedRuns(p.dir);
+		// A change of a task is a sign of life too.
+		mkdirSync(join(p.folder(id(1)), "tasks"));
+		p.put(id(1), "tasks/ndb", "");
+		await f.look(new Set([id(2)]));
+		expect(f.list).toEqual([]);
+		p.age(id(1), 86_400_000, ["tasks/ndb"]);
 		await f.look(new Set([id(2)]));
 		expect(f.list).toMatchObject([
 			{
@@ -670,6 +677,7 @@ describe("the finished runs of a project", () => {
 		const to = ["coordinator", "ver\u001bifier"];
 		appendFileSync(board, line(99, { ref: 3, text: "last\u001b[2J\nline", to, told: [to[1]] }));
 		const left = await leftover(p.folder(id(1)));
+		expect([left.tasks, left.briefs]).toEqual([undefined, new Map()]);
 		expect([...left.roles]).toEqual([["worker-1", "worker"]]);
 		expect(left.posts).toHaveLength(LATEST);
 		expect(left.posts.at(-1)).toEqual({
@@ -685,10 +693,36 @@ describe("the finished runs of a project", () => {
 		// A half line, as a killed process leaves it, and a folder with nothing in it.
 		appendFileSync(board, '{"seq": 100, "ts"');
 		expect((await leftover(p.folder(id(1)))).posts.at(-1)!.seq).toBe(99);
-		expect(await leftover(join(p.dir, "nowhere"))).toEqual({ roles: new Map(), posts: [] });
+		expect(await leftover(join(p.dir, "nowhere"))).toEqual({ roles: new Map(), posts: [], briefs: new Map() });
 		// Nor is it a trouble that what has their name is no file.
-		mkdirSync(join(p.dir, "odd", "board.jsonl"), { recursive: true });
-		expect((await leftover(join(p.dir, "odd"))).posts).toEqual([]);
+		for (const f of ["board.jsonl", "tasks/ndb"]) mkdirSync(join(p.dir, "odd", f), { recursive: true });
+		expect(await leftover(join(p.dir, "odd"))).toMatchObject({ posts: [], briefs: new Map() });
+	});
+
+	it("leave their tasks, with the posts that asked for them, however long ago that was", async () => {
+		const p = project();
+		p.run(id(1));
+		const board = join(p.folder(id(1)), "board.jsonl");
+		const post = (seq: number, kind: string, text: string) =>
+			`${JSON.stringify({ seq, ts: 1000 * seq, from: "coordinator", to: ["worker-1"], kind, text })}\n`;
+		appendFileSync(board, post(1, "brief", "Write it.\n\nAll\u001b[2J of it."));
+		for (let i = 2; i <= LATEST + 5; i++) appendFileSync(board, post(i, "message", "go on"));
+		mkdirSync(join(p.folder(id(1)), "tasks"));
+		p.put(
+			id(1),
+			"tasks/ndb",
+			'task=1 agent=worker-1 from=coordinator state=completed since=2026-12-01T10:20:00.000Z subject="Write\u001b[2J it"\n\nno task\n\ntask=900 agent=worker-2 state=canceled why="the run ended"\n',
+		);
+		const { tasks, briefs, posts } = await leftover(p.folder(id(1)));
+		expect(tasks).toEqual([
+			{
+				...{ n: 1, agents: ["worker-1"], from: "coordinator", state: "completed", subject: "Write[2J it" },
+				since: Date.parse("2026-12-01T10:20:00Z"),
+			},
+			{ n: 900, agents: ["worker-2"], from: "", state: "canceled", subject: "", why: "the run ended" },
+		]);
+		expect([...briefs].map(([n, e]) => [n, e.text])).toEqual([[1, "Write it.\n\nAll[2J of it."]]);
+		expect([posts.length, posts[0]!.seq]).toEqual([LATEST, 6]);
 	});
 });
 
@@ -1116,7 +1150,8 @@ describe("the screen of the runs", () => {
 		// Its results are there, and it is no longer among the runs that are up.
 		const over: FinishedRun = { ...now.finished[1]!, id: SITE, startedAt: at(10, 15), endedAt: at(10, 27), posts: 7 };
 		const last = { seq: 7, ts: at(10, 27), from: "system" as const, to: [], kind: "system" as const, text: "stopped" };
-		s.update({ runs: [], finished: [over], leftover: { roles: new Map([["worker-1", "worker"]]), posts: [last] } });
+		const left = { roles: new Map([["worker-1", "worker"]]), posts: [last], briefs: new Map() };
+		s.update({ runs: [], finished: [over], leftover: left });
 		expect(s.lines().slice(0, 6)).toEqual([
 			" Swarm run site · stopped · 12m 0s · 7 posts · $0.020",
 			"─".repeat(80),
@@ -1129,6 +1164,50 @@ describe("the screen of the runs", () => {
 		expect(s.lines()).toContain(" Tasks · 2 · none open");
 		expect(s.lines()).toContain(" Posts · 7 · the last 1");
 		expect(s.cursor()).toContain("#7  10:27  system");
+		// The tasks too, if it has them.
+		const tasks = [{ ...site.tasks[1]!, n: 6, subject: "Check them again" }];
+		s.update({ runs: [], finished: [over], leftover: { ...left, tasks } });
+		expect(s.lines()).toContain(" Tasks · 1 · none open");
+		expect(s.lines()).toContain("   ✓   #6  completed      verifier       Check them again");
+	});
+
+	it("shows the tasks that a finished run left, and which were open when one was cut off", () => {
+		const now = picture();
+		const s = screen(now);
+		s.keys(...Array(5).fill(DOWN), ENTER);
+		const { tasks, texts } = now.runs[0]!;
+		const leftover = { roles: new Map(), posts: [], tasks, briefs: texts };
+		const [site, ...older] = now.finished;
+		s.update({ finished: [{ ...site!, outcome: "cut off", why: "its Pi was gone" }, ...older], leftover });
+		s.keys(TAB, TAB);
+		expect(s.lines(80, 21)).toEqual([
+			" Swarm run site · cut off · 8m 40s · 14 posts · $0.310",
+			"─".repeat(80),
+			" Rewrite the site",
+			" How it ended",
+			"   ✕ cut off: its Pi was gone",
+			" Members · 2",
+			"   ■ coordinator   coordinator   $0.110  5 posts",
+			"   ■ worker-1                    $0.200  9 posts",
+			" Tasks · 2 · 1 open when it was cut off",
+			" > ●   #1  working        worker-1       Write the front page",
+			"   ✓   #2  completed      verifier       Check the pages",
+			" Posts · 14 · not in its folder",
+			"─".repeat(80),
+			" Task #1 · working since 10:16 · coordinator → worker-1",
+			"   Write the front page.",
+			"",
+			"   Its title is the `project`'s name.",
+			"",
+			"─".repeat(80),
+			" Its files are in .pi/swarms/site-20261223-081500-77aa/",
+			" esc back · tab posts · ↑↓ select · enter expand",
+		]);
+		// One that asked for no work, and one of a swarmfs that kept no tasks.
+		s.update({ leftover: { ...leftover, tasks: [] } });
+		expect(s.lines()).toContain(" Tasks · none");
+		s.update({ leftover: { roles: new Map(), posts: [], briefs: new Map() } });
+		expect(s.lines().join("\n")).not.toContain("Tasks");
 	});
 
 	it("opens a finished run on how it ended", () => {

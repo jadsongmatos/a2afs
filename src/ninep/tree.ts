@@ -4,7 +4,7 @@
 // project needs: a text file read as a snapshot per open, a file you write a request to and read
 // its answer from (as /net/cs is used), and a log whose reads at its end wait for more.
 import { createHash } from "node:crypto";
-import { DMDIR, type Qid, QTDIR, QTFILE } from "./fcall.ts";
+import { DMDIR, OREAD, type Qid, QTDIR, QTFILE } from "./fcall.ts";
 
 /** A fid as a node sees it: who attached, how it was opened, and room for the node's per-open state. */
 export interface Fid {
@@ -120,6 +120,48 @@ export function askFile(
 			return slice(fid.aux as Uint8Array, offset, count);
 		},
 	};
+}
+
+/**
+ * Hands each file under `node` to `take`: its path there, and all that is in it as `uname` reads it. `leave`
+ * says which paths to leave out, with all that is under them. A file whose reads wait for more does so here
+ * too, until `signal`. One that cannot be read or taken does not keep the others: what went wrong is returned.
+ */
+export async function eachFile(
+	node: Node,
+	take: (path: string, bytes: Uint8Array) => void,
+	{ uname, signal, leave = () => false }: { uname: string; signal: AbortSignal; leave?(path: string): boolean },
+): Promise<Error[]> {
+	const errors: Error[] = [];
+	const visit = async (n: Node, path: string): Promise<void> => {
+		const fid: Fid = { id: 0, uname, mode: OREAD };
+		try {
+			signal.throwIfAborted();
+			if (n.mode & DMDIR) {
+				for (const c of await n.children!(fid)) {
+					const at = path ? `${path}/${c.name}` : c.name;
+					if (!leave(at)) await visit(c, at);
+				}
+				return;
+			}
+			await n.open?.(fid, OREAD);
+			const parts: Uint8Array[] = [];
+			try {
+				for (let at = 0; ; at += parts.at(-1)!.length) {
+					const b = await n.read!(fid, at, 64 * 1024, signal);
+					if (!b.length) break;
+					parts.push(b);
+				}
+			} finally {
+				await n.clunk?.(fid);
+			}
+			take(path, Buffer.concat(parts));
+		} catch (err) {
+			errors.push(err as Error);
+		}
+	};
+	await visit(node, "");
+	return errors;
 }
 
 /**

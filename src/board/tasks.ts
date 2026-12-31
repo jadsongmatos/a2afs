@@ -30,6 +30,10 @@
 // A review (review.ts) is a task too. Its result says what was found, delivers nothing, and wakes
 // whoever asked for it.
 //
+// The run's folder keeps them, in tasks/: ndb at each change, for a run that is cut off, and at the end of
+// the run all the files, as they were served then (keep). What was delivered is only said there, in
+// artifacts/ndb: the team branch has it or, without git, the members' folders.
+//
 // Waits are a Hoare monitor's (Condition in ../ninep/tree.ts): the post, the board read or the
 // controller's event that changes a state hands the new one to the reads that wait for it, before
 // its own answer, and they do not look again.
@@ -37,7 +41,7 @@ import { isTerminal, type Message, type Task, type TaskState, taskToJson } from 
 import { ndbText } from "../card.ts";
 import { entryToA2a } from "../message.ts";
 import { formatEntry, type Pair } from "../ndb.ts";
-import { Condition, dir, type Node, textFile } from "../ninep/tree.ts";
+import { Condition, dir, eachFile, type Node, textFile } from "../ninep/tree.ts";
 import { type BoardEntry, type MemberId, USER } from "../types.ts";
 import { artifactsDir, type Delivery, deliveryToA2a, laterFile, readFile, slice } from "./artifacts.ts";
 import { subjectOf, verdictOf } from "./review.ts";
@@ -222,6 +226,8 @@ interface TaskRecord extends State {
 	since: number;
 	log: Log;
 	changed: Condition<TaskState>;
+	/** What was delivered, once the run is over and nothing is any more. */
+	delivery?: Promise<Delivery>;
 }
 
 const EMPTY = Buffer.alloc(0);
@@ -239,11 +245,16 @@ class Log {
 		this.bytes = Buffer.concat([this.bytes, Buffer.from(`${line}\n`)]);
 	}
 
-	/** Answer the reads that wait at the end with what was added; with `ended`, those left get end of file. */
-	hand(ended = false): void {
-		if (this.bytes.length > this.handed) this.more.signalAll(this.bytes);
+	/**
+	 * Answer the reads that wait at the end with what was added, and say whether anything was; with
+	 * `ended`, those left get end of file.
+	 */
+	hand(ended = false): boolean {
+		const more = this.bytes.length > this.handed;
+		if (more) this.more.signalAll(this.bytes);
 		this.handed = this.bytes.length;
 		if (ended) this.more.signalAll(EMPTY);
+		return more;
 	}
 
 	node(path: string, over: () => boolean): Node {
@@ -709,7 +720,16 @@ export function taskFiles(
 			settle(t, at);
 			t.log.hand();
 		}
-		all.hand();
+		if (all.hand()) keepNdb();
+	}
+
+	const ndb = (): string => tasks.map(statusOf).join("");
+	function keepNdb(): void {
+		try {
+			board.write("tasks/ndb", ndb());
+		} catch {
+			// Only a run that is cut off needs it: a disk that is full keeps no member from going on.
+		}
 	}
 
 	/** Set the alarm for the next task whose time will be over. */
@@ -862,7 +882,12 @@ export function taskFiles(
 		...t.parts.map((p) => ({ t, p })),
 		...t.children.filter((c) => c.whole).flatMap(doers),
 	];
-	async function deliveryOf(task: TaskRecord): Promise<Delivery> {
+	const deliveryOf = (t: TaskRecord): Promise<Delivery> => {
+		if (!ended) return deliveredFor(t);
+		t.delivery ??= deliveredFor(t);
+		return t.delivery;
+	};
+	async function deliveredFor(task: TaskRecord): Promise<Delivery> {
 		if (task.brief.review) return { artifacts: [], left: [] };
 		const all = doers(task);
 		const got = await src.delivered(all.filter(({ p }) => !p.outside).map(({ t, p }) => share(t, p.id)));
@@ -886,9 +911,9 @@ export function taskFiles(
 				const got = await src.delivered([share(t, p.id)]).catch(() => undefined);
 				if (got?.artifacts.length) done.add(p);
 			}
-		// The youngest first: one that was handed on ends as the task it became.
+		// The youngest first: one that was handed on ends as the task it became. One may have been answered meanwhile.
 		for (const { t, p } of open.reverse()) {
-			if (p.word) continue;
+			if (isTerminal(p.now.state)) continue;
 			if (isDone(t, p)) p.now = together(handedOn(t, p)!.parts);
 			else
 				p.now = done.has(p)
@@ -1034,7 +1059,7 @@ export function taskFiles(
 		]);
 	}
 
-	const ndbFile = textFile("/tasks/ndb", () => tasks.map(statusOf).join(""));
+	const ndbFile = textFile("/tasks/ndb", ndb);
 	const eventsFile = all.node("/tasks/events", () => ended);
 	const node: Node = {
 		...dir("/tasks", () => [ndbFile, eventsFile, ...tasks.map(taskDir)]),
@@ -1070,5 +1095,12 @@ export function taskFiles(
 			ending ??= endAll(finished);
 			return ending;
 		},
+		/** The run is over, and its files are served no more: its folder keeps them. Returns what went wrong. */
+		keep: (signal: AbortSignal): Promise<Error[]> =>
+			eachFile(node, (path, bytes) => board.write(`tasks/${path}`, bytes), {
+				uname: USER,
+				signal,
+				leave: (path) => /^\d+\/artifacts\/\d+\/(body|files)$/.test(path),
+			}),
 	};
 }
