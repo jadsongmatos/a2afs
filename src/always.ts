@@ -3,15 +3,15 @@
 // dialog is still the user's: they start the swarm there, or have the work done in this session.
 import { basename, sep } from "node:path";
 import { changesRefusal } from "./guard.ts";
-import { inProject, projectRoot, toolPath } from "./paths.ts";
+import { inProject, projectRoot } from "./paths.ts";
 import { howToPlan, type PlanningOptions } from "./plan.ts";
 
 /** Files of the project that only say how agents work in it: this session's to write, as those in .pi/ are. */
 const FOR_AGENTS = new Set(["AGENTS.md", "AGENTS.override.md"]);
 
 /** Whether a swarm's members would write this file, which a tool of this session names: it is one of the project's. */
-export function isTeamWork(path: string, cwd: string): boolean {
-	const rel = inProject(toolPath(path, cwd), projectRoot(cwd));
+export function isTeamWork(abs: string, cwd: string): boolean {
+	const rel = inProject(abs, projectRoot(cwd));
 	return rel !== undefined && !FOR_AGENTS.has(basename(rel)) && !rel.split(sep).includes(".pi");
 }
 

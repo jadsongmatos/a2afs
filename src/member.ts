@@ -30,7 +30,7 @@ import { thisComputer } from "./introduction.ts";
 import { mailFor } from "./mail/maildir.ts";
 import { namesIn, shownText } from "./message.ts";
 import { closedCommits, closedWork, openedWords, readNs, shortWhat, spacesIn } from "./ns.ts";
-import { inProject, inside, landsAt, ownCopy, toolPath } from "./paths.ts";
+import { inProject, inside, landsAt, ownCopy } from "./paths.ts";
 import { commandsPrinted } from "./printed.ts";
 import { Programs, runsCommands } from "./programs.ts";
 import { commandsRan } from "./ran.ts";
@@ -38,9 +38,8 @@ import { agentDir, Registry } from "./registry.ts";
 import { repeats } from "./repeats.ts";
 import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
 import { teamPrompt, wakeText } from "./teamwork.ts";
+import { type ToolFile, toolFile } from "./tool-file.ts";
 import type { BoardEntry, MemberRole, RunFacts } from "./types.ts";
-
-export { landsAt, toolPath };
 
 export const ENV = {
 	/** The dial string of the run's file server (unix!/path). */
@@ -148,13 +147,12 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 const withNote = (t: string, note?: string) => (note ? `${t}\n\n${note}` : t);
 
 /**
- * Why a member's write or edit to `path` is refused, or undefined when it is allowed: members
- * change files only in their own workspace (cwd: a worktree, its own folder, or the checkout a
+ * Why a member's write or edit to `file` (tool-file.ts) is refused, or undefined when it is allowed:
+ * members change files only in their own workspace (cwd: a worktree, its own folder, or the checkout a
  * shared member works in), in its private scratch folder and in the spaces that it shares with
- * teammates (ns.ts). The check follows Pi's own path
- * rules and symbolic links, so a link inside the workspace cannot point a write elsewhere, and
- * refuses files with other hard links, which an in-place write would change too. A brief that
- * names an absolute path into the user's checkout would otherwise send a worker's writes there.
+ * teammates (ns.ts). The check follows symbolic links, so a link inside the workspace cannot point a
+ * write elsewhere, and refuses files with other hard links, which an in-place write would change too.
+ * A brief that names an absolute path into the user's checkout would otherwise send a worker's writes there.
  *
  * Best-effort: this stops accidental writes outside a member's folder through write and edit.
  * bash has its own check (guard.ts), which reads commands rather than confining them, and a path
@@ -162,14 +160,13 @@ const withNote = (t: string, note?: string) => (note ? `${t}\n\n${note}` : t);
  * mistakes, not a sandbox.
  */
 export function outsideWorkspace(
-	path: string,
+	{ path, abs }: ToolFile,
 	cwd: string,
 	scratch?: string,
 	home?: string,
 	project?: string,
 	spaces: readonly string[] = [],
 ): string | undefined {
-	const abs = toolPath(path, cwd);
 	const target = landsAt(abs);
 	const roots = [cwd, ...(scratch ? [scratch] : []), ...(home ? [home] : []), ...spaces].map((r) => landsAt(r) ?? r);
 	if (target && roots.some((r) => inside(r, target))) {
@@ -182,9 +179,6 @@ export function outsideWorkspace(
 	const rule = "Write only there, and name files by their path relative to your workspace.";
 	return `${path} is outside ${where}${target ? "" : ", or goes through a broken symbolic link"}. ${ownCopy(abs, cwd, project) ?? rule}`;
 }
-
-/** Pi's tools that take a file or folder in `path`. */
-const PATH_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
 /** What post_message's `introduces` is for, for members and the coordinator. */
 export const INTRODUCES =
@@ -373,12 +367,11 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			ran.starts(event.toolCallId);
 			return undefined;
 		}
-		const path = (event.input as { path?: unknown }).path;
-		if (typeof path !== "string" || !PATH_TOOLS.has(event.toolName)) return;
-		const theirs = others(toolPath(path, process.cwd()));
-		if (theirs) return { block: true, reason: `Refused: ${theirs}` };
+		const file = toolFile(event.toolName, (event.input as { path?: unknown }).path, process.cwd(), others);
+		if (!file) return;
+		if (file.refused) return { block: true, reason: `Refused: ${file.refused}` };
 		if (event.toolName !== "write" && event.toolName !== "edit") return;
-		const why = outsideWorkspace(path, process.cwd(), env[ENV.scratch], home, env[ENV.project], spaces());
+		const why = outsideWorkspace(file, process.cwd(), env[ENV.scratch], home, env[ENV.project], spaces());
 		return why ? { block: true, reason: why } : undefined;
 	});
 	pi.on("tool_result", (event) => {

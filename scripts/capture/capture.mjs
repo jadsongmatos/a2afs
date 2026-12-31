@@ -80,8 +80,8 @@ writeFileSync(
 		2,
 	),
 );
-// radiusIntroShown: Pi 1.9.1 opens a one-time Radius intro on first start, which takes the keyboard and
-// turns the first Enter into a Radius sign-up.
+// radiusIntroShown: Pi opens a one-time Radius intro on first start, which takes the keyboard and turns the
+// first Enter into a Radius sign-up.
 writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ theme: "dark", radiusIntroShown: true }));
 execFileSync("git", ["init", "-q", "-b", "main"], { cwd: project });
 execFileSync(

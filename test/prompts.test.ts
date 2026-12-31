@@ -9,6 +9,7 @@ import { defaultSoul } from "../src/home.ts";
 import { asInWorkspace, onlyAgentsMd, outsideWorkspace, postedText } from "../src/member.ts";
 import { buildPlan, type PlanInput, planningPrompt, relativeBriefs, withoutCoordinator } from "../src/plan.ts";
 import { oldScript, sessionPrompt, sessionWake, specsText, teamPrompt, wakeText } from "../src/teamwork.ts";
+import { toolFile } from "../src/tool-file.ts";
 import type { HostedModel, RunFacts, SessionFacts } from "../src/types.ts";
 import { factsOf } from "./helpers/facts.ts";
 
@@ -319,39 +320,51 @@ describe("repo-relative paths", () => {
 		);
 	});
 
+	/** What a member's `write` of `path` is told, by the rule of the installed Pi. */
+	const outside = (path: string, cwd: string, ...more: [scratch?: string, home?: string, project?: string]) =>
+		outsideWorkspace(toolFile("write", path, cwd)!, cwd, ...more);
+
 	it("a member writes only inside its workspace and its scratch folder, by Pi's path rules and real paths", () => {
 		const base = realpathSync(mkdtempSync(join(tmpdir(), "swarm-guard-")));
 		const ws = join(base, "wt");
 		const scratch = join(base, "scratch");
 		const checkout = join(base, "checkout");
 		for (const d of [ws, scratch, checkout]) mkdirSync(d);
-		expect(outsideWorkspace("src/a.py", ws, scratch)).toBeUndefined();
-		expect(outsideWorkspace(join(ws, "src", "a.py"), ws, scratch)).toBeUndefined();
-		expect(outsideWorkspace(join(scratch, "t.txt"), ws, scratch)).toBeUndefined();
-		expect(outsideWorkspace(join(checkout, "hello.txt"), ws, scratch)).toMatch(/outside your workspace/);
-		expect(outsideWorkspace("../checkout/x", ws, scratch)).toMatch(/outside your workspace/);
-		expect(outsideWorkspace(`${ws}0/a`, ws, scratch)).toMatch(/outside your workspace/);
+		expect(outside("src/a.py", ws, scratch)).toBeUndefined();
+		expect(outside(join(ws, "src", "a.py"), ws, scratch)).toBeUndefined();
+		expect(outside(join(scratch, "t.txt"), ws, scratch)).toBeUndefined();
+		expect(outside(join(checkout, "hello.txt"), ws, scratch)).toMatch(/outside your workspace/);
+		expect(outside("../checkout/x", ws, scratch)).toMatch(/outside your workspace/);
+		expect(outside(`${ws}0/a`, ws, scratch)).toMatch(/outside your workspace/);
 		// The temp directory at large is not the member's: only its own scratch folder is.
-		expect(outsideWorkspace(join(tmpdir(), "other.txt"), ws, scratch)).toMatch(/outside your workspace/);
-		// Pi's tools drop a leading @, expand ~ and read file:// URLs.
-		expect(outsideWorkspace(`@${join(checkout, "x")}`, ws, scratch)).toMatch(/outside your workspace/);
-		expect(outsideWorkspace("@src/a.py", ws, scratch)).toBeUndefined();
-		expect(outsideWorkspace(`file://${join(checkout, "x")}`, ws, scratch)).toMatch(/outside your workspace/);
-		expect(outsideWorkspace("~/x", ws, scratch)).toMatch(/outside your workspace/);
+		expect(outside(join(tmpdir(), "other.txt"), ws, scratch)).toMatch(/outside your workspace/);
+		// Pi's tools expand ~ and read file:// URLs. Those of before 1.11 drop a leading @ (tool-file.ts).
+		const old = `@${join(checkout, "x")}`;
+		expect(outsideWorkspace(toolFile("write", old, ws, undefined, true)!, ws, scratch)).toMatch(
+			/outside your workspace/,
+		);
+		expect(outsideWorkspace(toolFile("write", old, ws, undefined, false)!, ws, scratch)).toBeUndefined();
+		// Nor do those of now change a space: a folder whose name has a wide one is where the member writes.
+		const wide = join(base, "\u00c1rea\u3000de Trabalho");
+		mkdirSync(wide);
+		expect(outsideWorkspace(toolFile("write", join(wide, "a.py"), wide, undefined, false)!, wide)).toBeUndefined();
+		expect(outside("@src/a.py", ws, scratch)).toBeUndefined();
+		expect(outside(`file://${join(checkout, "x")}`, ws, scratch)).toMatch(/outside your workspace/);
+		expect(outside("~/x", ws, scratch)).toMatch(/outside your workspace/);
 		// A symbolic link inside the workspace cannot point a write elsewhere.
 		symlinkSync(checkout, join(ws, "link"));
-		expect(outsideWorkspace("link/hello.txt", ws, scratch)).toMatch(/outside your workspace/);
+		expect(outside("link/hello.txt", ws, scratch)).toMatch(/outside your workspace/);
 		symlinkSync(join(checkout, "missing", "f"), join(ws, "dangling"));
-		expect(outsideWorkspace("dangling", ws, scratch)).toMatch(/broken symbolic link/);
+		expect(outside("dangling", ws, scratch)).toMatch(/broken symbolic link/);
 		// A file with another hard link outside would change there too.
 		writeFileSync(join(checkout, "orig.txt"), "user's\n");
 		linkSync(join(checkout, "orig.txt"), join(ws, "alias.txt"));
-		expect(outsideWorkspace("alias.txt", ws, scratch)).toMatch(/other hard links/);
+		expect(outside("alias.txt", ws, scratch)).toMatch(/other hard links/);
 		writeFileSync(join(ws, "own.txt"), "mine\n");
-		expect(outsideWorkspace("own.txt", ws, scratch)).toBeUndefined();
+		expect(outside("own.txt", ws, scratch)).toBeUndefined();
 		// A workspace reached through a link is still the workspace.
 		symlinkSync(ws, join(base, "ws-link"));
-		expect(outsideWorkspace("a.py", join(base, "ws-link"), scratch)).toBeUndefined();
+		expect(outside("a.py", join(base, "ws-link"), scratch)).toBeUndefined();
 	});
 
 	it("a member that names a file in the user's checkout is told which of its own to use, and never its home for it", () => {
@@ -360,14 +373,12 @@ describe("repo-relative paths", () => {
 		const [scratch, agent] = [join(root, ".pi", "swarms", "r", "scratch"), join(root, "agents", "worker-1")];
 		for (const d of [ws, scratch, agent]) mkdirSync(d, { recursive: true });
 		const file = join(root, "src", "a.py");
-		expect(outsideWorkspace(file, ws, scratch, agent, root)).toBe(
+		expect(outside(file, ws, scratch, agent, root)).toBe(
 			`${file} is outside your workspace (${ws}) or your scratch folder (${scratch}). It is in the user's own copy of the project, not in yours: use ${join(ws, "src", "a.py")} instead.`,
 		);
-		expect(outsideWorkspace("/etc/x", ws, scratch, agent, root)).toMatch(
-			/Write only there, and name files by their path/,
-		);
+		expect(outside("/etc/x", ws, scratch, agent, root)).toMatch(/Write only there, and name files by their path/);
 		// Its own folder is still its to write, for its SOUL.md and memory.md.
-		expect(outsideWorkspace(join(agent, "memory.md"), ws, scratch, agent, root)).toBeUndefined();
+		expect(outside(join(agent, "memory.md"), ws, scratch, agent, root)).toBeUndefined();
 	});
 });
 

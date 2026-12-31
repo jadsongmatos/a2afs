@@ -10,20 +10,11 @@ export const inside = (dir: string, abs: string) => {
 	return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
-/**
- * The absolute path Pi's write and edit tools act on (their resolveToCwd, which the package does
- * not export): Unicode spaces become plain ones, a leading @ is dropped, ~ is the home folder, and
- * file:// URLs are paths.
- */
-export function toolPath(path: string, cwd: string): string {
-	let p = path.replace(UNICODE_SPACES, " ");
-	if (p.startsWith("@")) p = p.slice(1);
-	if (p === "~") p = homedir();
-	else if (p.startsWith("~/")) p = join(homedir(), p.slice(2));
-	else if (/^file:\/\//.test(p)) p = fileURLToPath(p);
-	return resolve(cwd, p);
+/** The absolute path of what a tool or the user names in `cwd`: ~ is the home folder, and file:// URLs are paths. */
+export function absolute(path: string, cwd: string): string {
+	if (path === "~") return homedir();
+	if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+	return resolve(cwd, path.startsWith("file://") ? fileURLToPath(path) : path);
 }
 
 /** The repository root above `cwd` (the nearest directory with `.git`), or `cwd` outside git. */
@@ -65,7 +56,7 @@ export function shellPath(path: string, home = homedir()): string {
  * nothing: the guards ask this about every word of a command, and the text of a `python3 -c` is too
  * long for a name.
  */
-function exists(path: string): boolean {
+export function exists(path: string): boolean {
 	try {
 		return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 	} catch {
