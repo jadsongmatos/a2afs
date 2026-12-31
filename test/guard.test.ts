@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { bashRefusal, changesRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
 import { othersFiles, usersFiles } from "../src/home.ts";
 import { closedWork, copyPath, emptyNs, nsFile, nsText } from "../src/ns.ts";
+import { landsAt } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompts.ts";
 
 const root = mkdtempSync(join(tmpdir(), "swarm-guard-"));
@@ -820,5 +821,21 @@ describe("other agents' files", () => {
 		const long = "x".repeat(300);
 		expect(bashRefusal(`cat ${agents}/verifier/${long}`, ctx)).toContain("is @verifier's own");
 		expect(bashRefusal(`touch ${join(host, long)}`, ctx)).toMatch(/^Refused/);
+	});
+
+	it("do not ask the disk about each part of a text too long to be a path", () => {
+		const parts = "/a".repeat(5_000);
+		symlinkSync(agents, join(root, "to-agents"));
+		const ask = vi.spyOn(fs, "lstatSync");
+		syncBuiltinESMExports();
+		try {
+			expect(landsAt(`${root}/to-agents${parts}`)).toBe(`${landsAt(agents)}${parts}`);
+			expect(landsAt(`/${"x".repeat(5000)}/y`)).toBe(`/${"x".repeat(5000)}/y`);
+			expect(ask.mock.calls.length).toBeLessThan(3_000);
+		} finally {
+			ask.mockRestore();
+			syncBuiltinESMExports();
+		}
+		expect(bashRefusal(`cat ${root}/to-agents/verifier${parts}`, ctx)).toContain("is @verifier's own");
 	});
 });

@@ -61,6 +61,9 @@ function exists(path: string): boolean {
 	}
 }
 
+/** No system takes a longer path. */
+const LONGEST_PATH = 4096;
+
 /**
  * Where a write to `abs` lands on disk: the real path of its deepest existing ancestor, with the
  * rest appended. Undefined when the path or an ancestor is a dangling symbolic link, whose target
@@ -69,6 +72,13 @@ function exists(path: string): boolean {
 export function landsAt(abs: string): string | undefined {
 	const rest: string[] = [];
 	let cur = abs;
+	// Of a text longer than any path, such as a script in a command, only the start is looked for: to ask
+	// the disk about each part of it held Pi up for seconds.
+	if (abs.length > LONGEST_PATH) {
+		const end = abs.lastIndexOf(sep, LONGEST_PATH);
+		rest.push(abs.slice(end + 1));
+		cur = abs.slice(0, end) || sep;
+	}
 	for (;;) {
 		try {
 			return join(realpathSync(cur), ...rest.reverse());
