@@ -166,7 +166,12 @@ describe("a member whose model goes silent, in real Pi", () => {
 			"model stopped answering · resumes at hh:mm:ss (1 of 3)",
 			"model stopped answering · resumes at hh:mm:ss (2 of 3)",
 		]);
-		expect(JSON.stringify(t.requests()[2]!.messages)).toContain("@worker-1 add a README too");
+		// The post is in that turn as it was sent: only what wakes the member says what to do about it.
+		const steered = t
+			.requests()[2]!
+			.messages.map((m) => JSON.stringify(m))
+			.filter((m) => m.includes("add a README too"));
+		expect(steered).toEqual([expect.stringMatching(/New board posts for you:.*@worker-1 add a README too"/)]);
 		// The resumed turn is a new prompt in the same session. What the hung reply had sent is not in it.
 		const resumed = t.requests()[3]!;
 		expect(resumed.lastUser).toContain(`Your last turn stopped early because ${why}. This resumes it: carry on`);

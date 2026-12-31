@@ -21,6 +21,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - [Revisão e conclusão como tarefas](#revisão-e-conclusão-como-tarefas): um agente confere o trabalho que outro abriu para ele, e uma regra só diz quando a execução pode acabar.
 - Rascunhos e `inbox` no estilo de Hoare ([monitor](#postar-com-um-monitor-de-hoare)).
 - SOUL.md, memory.md, AGENTS.md e a recusa de um pedido mal especificado ([agentes](#agentes-soulmd-e-memorymd), [hierarquia](#sem-hierarquia-rígida)).
+- [Sem SWARM.md](#sem-swarmmd): cada agente faz o próprio prompt, e a execução só conta os fatos dela.
 - A retomada depois de uma queda da API ([quedas](#quedas-da-api-do-modelo)).
 - O arquivo [`post` de cada agente](#o-arquivo-post-de-cada-agente) e o [`/swarm mount`](#o-comando-swarm-mount).
 - [Tarefas e artefatos como arquivos](#tarefas-e-artefatos-como-arquivos) e [dividir e encaminhar tarefas](#dividir-e-encaminhar-tarefas).
@@ -37,7 +38,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 1. Orçamento por tarefa (Fase 4).
 2. Guardar as tarefas de uma execução terminada e mostrar de que projeto é a execução de outro Pi ([painel](#painel-de-todas-as-execuções)).
-3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)).
+3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)). Os [fatos da execução](#sem-swarmmd) são hoje um arquivo deste computador: para ele, teriam de ser servidos por 9P, como o resto.
 4. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
 5. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
 6. Passar os testes para o Pi mais novo e tirar os quatro avisos novos do `npm audit`, que não chegam a quem instala o swarmfs ([manutenção](#manutenção)).
@@ -138,7 +139,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1094 testes. Na última suíte completa, em 31 de dezembro, 1092 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1094 testes. Na última suíte completa, em 31 de dezembro, no Node 26, 1092 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -360,7 +361,7 @@ Em 22 de dezembro de 2026, duas execuções com o mesmo modelo testaram a identi
 - **Três defeitos apareceram, já corrigidos:**
   - Um agente não conseguia responder ao usuário: `@user` não era aceito. Agora é, e o post de um membro aparece na sessão do usuário.
   - A proteção derrubava um `python3 -c` com um script longo, porque tentava ler o script como nome de arquivo.
-  - O monitor tratava a fila da API, e a dos turnos, como travamento. As regras estão no `docs/swarm-md.md`, na seção "When a member stalls".
+  - O monitor tratava a fila da API, e a dos turnos, como travamento. As regras estão no `docs/agents.md`, na seção "When a member stalls".
 - **Com uma API lenta, dois limites pesam:**
   - O Pi desiste de um pedido que não começa a responder em 300 s. Na primeira execução, sete pedidos que só estavam na fila perderam o lugar assim. O remédio é aumentar o `httpIdleTimeoutMs`.
   - Só dois turnos andam ao mesmo tempo (`maxActiveTurns`). Uma retomada marcada para dali a 30 s esperou 59 min por uma vaga. Agora a linha do membro diz isso. O remédio é aumentar o `maxActiveTurns`.
@@ -485,7 +486,7 @@ Defeitos que apareceram, já consertados:
 - Na mesma comparação, o verificador consertou o programa no checkout dele, viu que funcionava e deu o aval para o commit, que não tinha o conserto. Um aval assim não conta mais. A resposta diz o que fazer: relatar a falha a quem fez o arquivo, ou voltar à versão da equipe e conferir de novo.
 - Um agente mandou a cópia que um colega tinha pedido, mas num `brief`. A recusa falava em passar o trabalho adiante, ele desistiu, e o colega esperou até o limite. Em todas as execuções gravadas, 11 pedidos foram recusados porque o outro já tinha tido aquele trabalho, e nenhum queria devolvê-lo.
   - Agora a ferramenta do agente posta um pedido assim como mensagem comum, e diz isso a ele. Um que marca um prazo ou passa a tarefa inteira continua recusado.
-- Um membro só lia o objetivo e os pedidos, que são o resumo que o modelo da sessão fez do que você escreveu. Agora cada worker e cada verificador recebe também [o que você pediu, palavra por palavra](docs/swarm-md.md#what-you-asked-for-word-for-word). A escolha foi minha: para desfazer, basta tirar o `{{request}}` do `SWARM.md`.
+- Um membro só lia o objetivo e os pedidos, que são o resumo que o modelo da sessão fez do que você escreveu. Agora cada worker e cada verificador recebe também [o que você pediu, palavra por palavra](docs/agents.md#what-you-asked-for-word-for-word). A escolha foi minha: para desfazer, basta tirar o `requestText` do `teamPrompt`, em `src/teamwork.ts`.
 - Em 5 de 32 execuções gravadas, o coordenador mandava de novo os pedidos do plano logo depois do começo, e cada membro ficava com duas tarefas abertas para o mesmo trabalho. Agora um pedido assim vai como mensagem comum, e o coordenador fica sabendo.
 - Um verificador pedia uma revisão a quem tinha feito parte do trabalho, e a recusa não dizia a quem pedir. Agora ela diz qual dos agentes pode revisar, e como relatar o que uma revisão achou.
 - O verificador deu o aval só a você, o que não acorda o coordenador, e a execução ficou parada até o limite com o trabalho pronto. Agora, quando todos param, o coordenador é acordado uma vez, com o que os agentes postaram. Se um agente espera uma resposta sua, a execução espera por ela.
@@ -501,11 +502,10 @@ Defeitos que apareceram, já consertados:
 
 ## Agentes: SOUL.md e memory.md
 
-Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O SWARM.md ficou só com o roteiro da execução: equipe, quadro, acordar, avisos de tempo e ferramentas.
+Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O roteiro que a execução dava a todos, o SWARM.md, [não existe mais](#sem-swarmmd).
 
 - **SOUL.md**: quem o agente é e qual é o seu dever, em qualquer equipe e qualquer projeto. Entra no prompt de sistema junto com o do Pi.
   - Sem um SOUL.md próprio, o agente usa o padrão do papel, em `src/souls/<papel>.md`. O padrão tem o texto das antigas seções `role:` do SWARM.md, sem nada de git nem de pastas.
-  - Um SWARM.md de projeto com uma seção `## role:` é recusado, com uma mensagem que diz para onde o texto vai agora.
 - **memory.md**: as notas do agente, uma por linha, com a data. Só o próprio agente escreve, quando quiser, com a ferramenta `remember`. O swarmfs carrega o arquivo no início, numa seção separada do SOUL.md.
 - **AGENTS.md**: as instruções do projeto, iguais para todos os agentes.
 - **Só o próprio agente** lê e muda a sua pasta.
@@ -513,7 +513,7 @@ Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/a
   - Também são recusadas as sessões dos colegas, porque o Pi guarda nelas o prompt de sistema, com o SOUL.md e o memory.md. Para os membros, também as sessões do Pi, onde está a do coordenador.
   - O agente da sua sessão segue a mesma regra, com ou sem uma execução rodando.
 - **Agente novo só com a sua confirmação**: um id sem pasta é um agente novo. O coordenador pode sugerir agentes novos no plano, e a opção Start diz quais o plano cria. As pastas só são feitas depois que você escolhe Start.
-- **Agente novo no meio de uma execução**, feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal: qualquer agente, também o coordenador, pode sugerir um com a ferramenta `suggest_agent`. O Pi pergunta a você na hora, com o motivo e o pedido inteiro, e nada dele existe antes do seu sim. Se você diz não, quem sugeriu fica sabendo. Você também pode criar um com `/swarm add-agent`. Ver [docs/swarm-md.md](docs/swarm-md.md#new-agents-while-a-run-goes).
+- **Agente novo no meio de uma execução**, feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal: qualquer agente, também o coordenador, pode sugerir um com a ferramenta `suggest_agent`. O Pi pergunta a você na hora, com o motivo e o pedido inteiro, e nada dele existe antes do seu sim. Se você diz não, quem sugeriu fica sabendo. Você também pode criar um com `/swarm add-agent`. Ver [docs/agents.md](docs/agents.md#new-agents-while-a-run-goes).
 
 Escolhas pequenas de implementação, que dá para mudar:
 
@@ -533,6 +533,28 @@ Limites:
 - É uma proteção contra erros do modelo, não um isolamento: todos os agentes rodam com o seu usuário Unix. Um comando que procura numa pasta acima (`grep -r ~/.pi`) e um script que o bash roda não são verificados.
 - Um agente que entra no meio de uma execução não pode ser de outro computador. Com um modelo de verdade, só foi testado o que você cria com `/swarm add-agent`, não um que outro agente sugere.
 
+### Sem SWARM.md
+
+Feito em 31 de dezembro de 2026 (`src/teamwork.ts`). Pedido: "SWARM.md é centralizado pode tirar do projeto e trocar por descentralizado". Referência: [docs/agents.md](docs/agents.md#an-agents-prompt).
+
+Antes, a execução lia um roteiro, montava o prompt de cada membro e mandava pronto. Agora cada agente monta o seu, no próprio processo, e cada texto tem um dono:
+
+| Texto                                                     | De quem é                                                              |
+| --------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Quem o agente é, e o que ele guardou                      | Dele: SOUL.md e memory.md                                              |
+| As regras do projeto                                      | Do projeto: AGENTS.md                                                  |
+| Como se trabalha em equipe, e o que fazer ao acordar      | Do programa de cada agente, igual em todos: `src/teamwork.ts`          |
+| O que cada ferramenta do quadro faz                       | Da própria ferramenta, em `src/member.ts`                              |
+| Objetivo, equipe, pedido de cada um, branch, quem confere | Da execução: os fatos, num arquivo por membro, `<execução>/facts/<id>` |
+| O tempo que resta e o fim                                 | Da execução, que só avisa                                              |
+
+- **O que os agentes leem não mudou.** Comparado byte a byte com o código antigo em sete tipos de execução: com e sem git, com e sem coordenador, com e sem prazo. Por isso as execuções com modelo de verdade continuam valendo.
+- **Um membro que não consegue ler os fatos não começa,** e a execução diz por quê. Antes, um erro no arquivo dos textos das ferramentas passava em silêncio.
+- **Quem entra depois, ou começa de novo, lê os fatos do momento.** Os que já estavam continuam com o prompt deles e ficam sabendo pelo quadro.
+- **Um SWARM.md que já existe num projeto não é lido.** O Pi avisa quando uma execução começa, e diz para onde levar o texto: ao AGENTS.md, o que vale para todos; ao SOUL.md de um agente, o que é só dele.
+
+O que se perde: um projeto não troca mais, parte por parte, os textos do trabalho em equipe. O AGENTS.md e o SOUL.md acrescentam a eles, e só mudando o código eles saem. A alternativa seria um arquivo assim por agente, na pasta dele. Pôr esses textos no SOUL.md não serve: quem escrevesse um SOUL.md curto tiraria do agente o modo de usar o quadro.
+
 ## Quedas da API do modelo
 
 Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade contra um modelo falso local. As quatro opções estão feitas.
@@ -551,11 +573,11 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
   - **B.** O controlador retoma o membro ou o coordenador na mesma sessão, com esperas crescentes (30 s, 1, 2 e 4 min), e avisa no quadro e na tela. Não repete em 401 nem em falta de cota. Leva de 1 a 2 dias. É a recomendação do subagente.
   - **C.** Um vigia que aborta um turno parado há N minutos e segue pelo caminho de B.
   - **D.** Só mostrar: corrigir o falso erro e avisar no quadro.
-- **Escolhida a opção A**, em 18 de dezembro de 2026: `"retry": { "maxRetries": 6, "baseDelayMs": 5000 }` no `~/.pi/agent/settings.json`, documentado em `docs/swarm-md.md` e apontado no README.
+- **Escolhida a opção A**, em 18 de dezembro de 2026: `"retry": { "maxRetries": 6, "baseDelayMs": 5000 }` no `~/.pi/agent/settings.json`, documentado em `docs/agents.md` e apontado no README.
   - O Pi espera 5, 10, 20, 40, 60 e 60 s, cerca de 3 min. Cada espera para em 60 s, o padrão de `retry.maxAgentDelayMs`.
   - Testado com o Pi de verdade e um modelo falso que respondia 503 quatro vezes: o padrão desistiu aos 14 s, e o novo valor se recuperou aos 75 s.
 - **Opção B, com o aviso da D**, em 22 de dezembro de 2026, a pedido do usuário. O rascunho foi de um subagente, que parou no limite de uso. O resto foi revisado, corrigido e terminado na sessão principal.
-  - O controlador retoma o turno na mesma sessão, com as esperas de `resumeDelaysS` (30, 60, 120 e 240 s por padrão). O comportamento está em `docs/swarm-md.md`, seção "When the model's API fails", e o código em `src/controller/resume.ts` e `controller.ts`.
+  - O controlador retoma o turno na mesma sessão, com as esperas de `resumeDelaysS` (30, 60, 120 e 240 s por padrão). O comportamento está em `docs/agents.md`, seção "When the model's API fails", e o código em `src/controller/resume.ts` e `controller.ts`.
   - A revisão do rascunho achou e corrigiu:
     - o `swarm_finish` aceitava encerrar por cima de um turno à espera da retomada;
     - com `wake: ["channel"]`, cada aviso de falha acordaria todos os membros com a API fora do ar;
@@ -571,7 +593,7 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
     - Um turno de um membro que teve pelo menos 5 respostas antes de falhar recomeça as esperas, porque a API funcionou no meio. Um turno que falha sempre no mesmo passo tem menos que isso, então as retomadas dele acabam.
     - O turno de planejamento não é retomado, porque ainda não há enxame. Agora o aviso diz que a API falhou, em vez de dizer que o modelo não propôs um plano.
 - **Opção C**, em 22 de dezembro de 2026, feita por um subagente e revisada na sessão principal: um vigia encerra o turno quando o modelo fica 240 s sem mandar nada no meio de uma resposta (`modelSilenceS`; 0 desliga). O turno segue pelo caminho da opção B, com as mesmas esperas e avisos. Vale para os membros e o coordenador. O código está em `src/controller/silence.ts`.
-  - A espera pelo começo de uma resposta continua com o Pi (`httpIdleTimeoutMs`, 300 s). Quem usa um provedor com fila deve aumentar esse valor, porque pedir de novo perde o lugar na fila. O `docs/swarm-md.md` mostra como.
+  - A espera pelo começo de uma resposta continua com o Pi (`httpIdleTimeoutMs`, 300 s). Quem usa um provedor com fila deve aumentar esse valor, porque pedir de novo perde o lugar na fila. O `docs/agents.md` mostra como.
   - Não contam: uma ferramenta demorada, as novas tentativas do Pi, a compactação e uma resposta lenta que anda.
   - Limites: a rodada final (3 min) é mais curta que os 240 s. Se a API manda linhas vazias enquanto a resposta não começa, nem o Pi nem o vigia encerram o turno: só o alerta do monitor aparece.
   - Escolha que pode mudar: 120 s em vez de 240. Algumas APIs só mandam uma chamada de ferramenta quando ela está completa, e escrever um arquivo de 30 KB leva uns 4 min em silêncio.
@@ -580,7 +602,7 @@ Pesquisa feita por um subagente em 18 de dezembro de 2026, com o Pi de verdade c
 
 Feito em 22 de dezembro de 2026. Antes, o membro não voltava: o aviso no quadro ia só para ele, e o coordenador não era acordado.
 
-- O swarmfs inicia o processo de novo na mesma sessão (`--continue`), com as esperas de `resumeDelaysS` e os mesmos avisos de uma queda da API. O comportamento está em `docs/swarm-md.md`, seção "When a member's process ends".
+- O swarmfs inicia o processo de novo na mesma sessão (`--continue`), com as esperas de `resumeDelaysS` e os mesmos avisos de uma queda da API. O comportamento está em `docs/agents.md`, seção "When a member's process ends".
 - **No meio de um turno,** o turno continua, com um aviso para conferir o comando que estava rodando. Os posts que o membro tinha lido, e que a sessão dele não chegou a guardar, são entregues de novo.
 - **Entre turnos,** o processo só volta, sem pedido ao modelo.
 - **Se ele morre toda vez,** o coordenador é acordado, e uma menção ao membro dá mais uma tentativa.
@@ -712,7 +734,7 @@ Escolhas que fiz (dá para mudar):
 
 ## Revisão e conclusão como tarefas
 
-Feita em 24 de dezembro de 2026. É a peça 6 do plano das fases. Referência: [docs/files.md](docs/files.md#reviews) e [docs/swarm-md.md](docs/swarm-md.md#when-a-run-may-end).
+Feita em 24 de dezembro de 2026. É a peça 6 do plano das fases. Referência: [docs/files.md](docs/files.md#reviews) e [docs/agents.md](docs/agents.md#when-a-run-may-end).
 
 - **Uma revisão é uma tarefa.** Qualquer agente pede a outro que confira um trabalho, com um cabeçalho a mais no post. No pedido, `Review:` diz o que conferir: `all` (o trabalho da equipe), o número de uma tarefa ou um commit. Na resposta, diz o que foi achado: `good` ou `fault`.
 - **Só se revisa o que o dono abriu,** com uma cópia ou um espaço combinado ([a regra](#cada-agente-só-vê-o-próprio-trabalho)). Quem recebeu a cópia pode dar o parecer mesmo sem um pedido de revisão: responde com `good` ou `fault` e diz em `Ref:` de qual tarefa é. Quem tem a tarefa é avisado. Sem dizer de qual trabalho é, o post é recusado com a lista das tarefas: o swarmfs não adivinha, porque o modelo pode estar falando do próprio trabalho.
@@ -881,7 +903,7 @@ O usuário ainda decide:
 Feita em 23 de dezembro de 2026. Pedido: "permitir execução sem coordenador".
 
 - **Você escolhe ao começar.** Com o plano na tela, a opção "Run it without a coordinator" tira o coordenador, e "Coordinate it from this session" o põe de volta. Com `coordinator: false` na configuração, as execuções já começam sem ele. O `plan.json` guarda a escolha.
-- **Os briefs são seus,** assinados com a sua chave. Os membros sabem pelo prompt (a seção `no coordinator` do SWARM.md) que ninguém distribui trabalho, repassa recados nem diz quando acabou, e combinam entre si quem faz o quê.
+- **Os briefs são seus,** assinados com a sua chave. Os membros sabem pelo prompt (`withoutCoordinator`, em `src/teamwork.ts`) que ninguém distribui trabalho, repassa recados nem diz quando acabou, e combinam entre si quem faz o quê.
 - **A sua sessão fica livre.** O agente dela está no quadro com o próprio nome, mas não tem parte no trabalho ([o agente da sua sessão](#o-agente-da-sua-sessão)). O que os membros escrevem para `@user` aparece na sessão, e você fala com um deles com `@worker-1 …`.
 - **Termina sozinha.** O monitor olha a cada 30 segundos. Se ninguém está trabalhando, cada tarefa tem resultado e nada falta do que o `swarm_finish` exige, a execução termina como `done`, e a sessão mostra o que saiu de cada tarefa e qual branch juntar.
 - **Quando falta algo,** o swarmfs acorda quem pode fazer e diz o que é, no máximo duas vezes pela mesma coisa enquanto o trabalho não muda. A tarefa de um agente que sumiu de vez vai para outro worker. Se nem assim, termina como `stopped` e diz o que falta.
@@ -922,7 +944,7 @@ Testes: `test/mail.test.ts`, com 12 testes, e um com o Pi de verdade no `test/co
 
 ### O agente padrão e o template
 
-Feito em 23 de dezembro de 2026 (`src/default-agent.ts`, `src/template/`). Pedido: "Toda vez que aberto em diretório, ele deve copiar o template de agente padrão para lá." Referência: [docs/swarm-md.md](docs/swarm-md.md#the-default-agent-of-a-folder).
+Feito em 23 de dezembro de 2026 (`src/default-agent.ts`, `src/template/`). Pedido: "Toda vez que aberto em diretório, ele deve copiar o template de agente padrão para lá." Referência: [docs/agents.md](docs/agents.md#the-default-agent-of-a-folder).
 
 - **O agente padrão é o da sessão do Pi:** quem responde ao que o usuário digita sem `@`. Os outros agentes são do host, e ele é da pasta. O que ele anota num projeto fica naquele projeto.
 - **O template são três arquivos:** `AGENTS.md`, com títulos para preencher, e o `SOUL.md` e o `memory.md` do agente padrão, em `.pi/agents/default/`.
@@ -944,7 +966,7 @@ Testes: `test/default-agent.test.ts` e `test/extension.test.ts`, além de um Pi 
 
 ### O agente da sua sessão
 
-Feito em 24 de dezembro de 2026 (`src/session-agent.ts`). Pedidos: "O agente base que dá minha acessão também deve ter diretório igual outros agentes" e "Adicione uma flag no pi para permitir abrir o pi na perspectiva do outro agente além do base". Referências: [o agente padrão](docs/swarm-md.md#the-default-agent-of-a-folder) e [abrir o Pi como outro agente](docs/swarm-md.md#open-pi-as-another-agent).
+Feito em 24 de dezembro de 2026 (`src/session-agent.ts`). Pedidos: "O agente base que dá minha acessão também deve ter diretório igual outros agentes" e "Adicione uma flag no pi para permitir abrir o pi na perspectiva do outro agente além do base". Referências: [o agente padrão](docs/agents.md#the-default-agent-of-a-folder) e [abrir o Pi como outro agente](docs/agents.md#open-pi-as-another-agent).
 
 - **O agente base tem pasta no host,** `~/.pi/agent/agents/default/`, com chave, `pubkey` e contatos, desde que o Pi abre.
 - **Numa execução sem coordenador ele participa como `@default`.** Tem em `agents/default/` os mesmos arquivos de qualquer membro, assina os posts com a própria chave, e um post para ele começa um turno na sua sessão. Com coordenador, a sessão continua sendo o `@coordinator`.
@@ -966,10 +988,10 @@ Testes: `test/session-agent.test.ts`, `test/open-as.test.ts` (Pi de verdade com 
 
 ### Sem digitar `/swarm`
 
-Feito em 24 de dezembro de 2026 (`src/always.ts`). Pedido: "Não precisa do comando /swarm quando essa extensão está ativa ela considera que vai usar sempre". Referência: [docs/swarm-md.md](docs/swarm-md.md#no-command-is-needed).
+Feito em 24 de dezembro de 2026 (`src/always.ts`). Pedido: "Não precisa do comando /swarm quando essa extensão está ativa ela considera que vai usar sempre". Referência: [docs/agents.md](docs/agents.md#no-command-is-needed).
 
 - **Você pede o trabalho como em qualquer sessão do Pi.** Se ele cria ou muda arquivos do projeto, o agente da sessão propõe um enxame. Nada roda antes de você escolher Start.
-- **O resto o agente faz sozinho:** responder, ler, rever, rodar comandos e usar o git. Também escreve o que só diz como os agentes trabalham: `AGENTS.md`, `SWARM.md` e o que está em `.pi/`.
+- **O resto o agente faz sozinho:** responder, ler, rever, rodar comandos e usar o git. Também escreve o que só diz como os agentes trabalham: `AGENTS.md` e o que está em `.pi/`.
 - **Quando o plano aparece, dá para escolher "Do it in this session, without a swarm".** O agente faz ali aquele trabalho e o que você pedir dele depois, até propor outro plano.
 - **A regra não fica só no prompt.** O `write` e o `edit` nos arquivos do projeto são recusados até você escolher. Se o agente não planejar nem assim, ele recebe um lembrete e, depois, o Pi avisa você.
 

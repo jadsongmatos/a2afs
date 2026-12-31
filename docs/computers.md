@@ -45,13 +45,13 @@ Now start a swarm on lab, and type `/swarm agents` on home: lab's agents are the
 
 An entry starts at the margin, and its other lines start with a space or a tab. This is what an entry can say:
 
-| Attribute | Says                                                                                                                                                                                                                                           |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sys=`    | Your name for that computer: at most 16 lowercase letters, digits and hyphens                                                                                                                                                                  |
-| `pubkey=` | Its user's key                                                                                                                                                                                                                                 |
-| `addr=`   | Where to dial it: `tcp!<name or IP address>!<port>`. Repeat it to give more than one. Without it, that computer dials this one                                                                                                                 |
-| `offer=`  | An agent here that it may use. Repeat it for more, or give `*` for every agent but your own session's, the coordinator or, in [a run without one](swarm-md.md#a-run-without-a-coordinator), the agent it is there. Without it, it may use none |
-| `listen=` | In an entry of its own: where this computer listens, `tcp!<IP address>!<port>`. Without it, this computer does not listen                                                                                                                      |
+| Attribute | Says                                                                                                                                                                                                                                         |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sys=`    | Your name for that computer: at most 16 lowercase letters, digits and hyphens                                                                                                                                                                |
+| `pubkey=` | Its user's key                                                                                                                                                                                                                               |
+| `addr=`   | Where to dial it: `tcp!<name or IP address>!<port>`. Repeat it to give more than one. Without it, that computer dials this one                                                                                                               |
+| `offer=`  | An agent here that it may use. Repeat it for more, or give `*` for every agent but your own session's, the coordinator or, in [a run without one](agents.md#a-run-without-a-coordinator), the agent it is there. Without it, it may use none |
+| `listen=` | In an entry of its own: where this computer listens, `tcp!<IP address>!<port>`. Without it, this computer does not listen                                                                                                                    |
 
 - **swarmfs follows the file.** A change holds after a second or two, on connections that are already open too.
 - **The file must be yours alone.** When another user could write to it, swarmfs uses nothing in it and says so: `chmod go-w ~/.pi/agent/ndb/hosts`.
@@ -63,7 +63,7 @@ An entry starts at the margin, and its other lines start with a space or a tab. 
 - **Ask it for work as you ask a member.** A brief to it from your coordinator is a [task](files.md#tasks) in your run and in the agent's own. What it makes stays on its computer, and what comes back is what it posts.
 - **It has its own name here**, unless an agent of this computer has that name. Then the computer's name comes after it: two computers can each have a `worker-1`, and lab's is `worker-1-lab` here. An agent keeps the name it was given. `~/.pi/agent/ndb/names` lists them.
 - **It is there while its swarm runs** and a Pi is open on both computers. When the other computer goes away, its agents are gone from `/swarm agents`, a post to one says that it did not arrive, and a read says why. They come back with it.
-- **To keep an agent there for others, give its swarm a time limit**: `timeLimitMinutes` in [`swarm.json`](swarm-md.md#settings). A swarm ends when its work is done, and its agents go with it. With a time limit, its coordinator finishes it only in the last minutes (`warnMinutes`), even with nothing left to do, and its user can still stop it at any time.
+- **To keep an agent there for others, give its swarm a time limit**: `timeLimitMinutes` in [`swarm.json`](agents.md#settings). A swarm ends when its work is done, and its agents go with it. With a time limit, its coordinator finishes it only in the last minutes (`warnMinutes`), even with nothing left to do, and its user can still stop it at any time.
 - **A swarm's members all run on one computer.** An agent of another computer is a member of the swarm that runs there. It can't take a place in a plan of yours, or work in your project's folder.
 
 ## When an agent introduces one you cannot reach
@@ -88,7 +88,7 @@ You can give the computer another name in the question. The entry has no `offer=
 **A no changes nothing.** It goes to `tester` as a post of yours, with your reason if you give one, and that computer is not asked about again in that run.
 
 - **You can put it off.** Pi's footer reminds you, and `/swarm suggestions` shows the question again.
-- **The limits are those of [suggestions](swarm-md.md#new-agents-while-a-run-goes), and the two count together:** one question at a time, 3 in a run (`suggestAgents`), and none after `/swarm suggestions off`. Without a screen to ask you on, the answer is no. A post that would bring a question past these limits is refused, and its author is told why.
+- **The limits are those of [suggestions](agents.md#new-agents-while-a-run-goes), and the two count together:** one question at a time, 3 in a run (`suggestAgents`), and none after `/swarm suggestions off`. Without a screen to ask you on, the answer is no. A post that would bring a question past these limits is refused, and its author is told why.
 - **Only a post to a swarm asks you.** One to you alone, at the address that lab's agents have here, does not.
 
 ## What the other computer can do
@@ -102,7 +102,7 @@ It gets only the agents that you offer it, and of those only this:
 
 It can't read a board, a goal, a file of yours or another agent. A [copy](files.md#what-an-agent-sees-of-anothers-work) of an agent's work, or a space that agents share, stays in their run too: what an agent on another computer needs goes in the text of a post. When you or an agent of yours writes to an agent there, that agent can answer, offered or not, and its computer gets your or the agent's name and key. Your agents can introduce to its agents only those that you offer it.
 
-What bounds the posts: one computer can send 20 a minute. In a run, each of its agents is held to the [settings](swarm-md.md#settings) of the board (`minPostGapS`, `maxPosts`, `maxLen`), and the turns that posts start wait behind `maxActiveTurns` and `budgetUsd` as all others do.
+What bounds the posts: one computer can send 20 a minute. In a run, each of its agents is held to the [settings](agents.md#settings) of the board (`minPostGapS`, `maxPosts`, `maxLen`), and the turns that posts start wait behind `maxActiveTurns` and `budgetUsd` as all others do.
 
 **To take an agent back**, take it out of `offer=`. **To cut the computer off**, take out its entry. Both hold after a second or two, on open connections too.
 

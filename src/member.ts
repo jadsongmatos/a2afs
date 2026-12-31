@@ -2,7 +2,8 @@
 // It gives the member its board tools, each a few file operations on the run's file server
 // (board/files.ts, over 9P): post_message, read_board, swarm_wait (a terminating call that parks
 // the member) and whois, which says who a name on the board is, from the run and the member's
-// contacts (contacts.ts).
+// contacts (contacts.ts). It also puts the member's prompt together: from its own SOUL.md and memory.md
+// (home.ts), the project's AGENTS.md, and how it works in a team (teamwork.ts), with what the run tells it.
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -32,12 +33,12 @@ import { closedCommits, closedWork, openedWords, readNs, shortWhat, spacesIn } f
 import { inProject, inside, landsAt, ownCopy, toolPath } from "./paths.ts";
 import { commandsPrinted } from "./printed.ts";
 import { Programs, runsCommands } from "./programs.ts";
-import type { BoardTool, SwarmPrompts, ToolText } from "./prompts.ts";
 import { commandsRan } from "./ran.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { repeats } from "./repeats.ts";
 import { SUGGEST, SUGGEST_PARAMETERS, suggestedText, suggestionText } from "./suggestion.ts";
-import type { BoardEntry, MemberRole } from "./types.ts";
+import { teamPrompt, wakeText } from "./teamwork.ts";
+import type { BoardEntry, MemberRole, RunFacts } from "./types.ts";
 
 export { landsAt, toolPath };
 
@@ -51,8 +52,8 @@ export const ENV = {
 	role: "SWARMFS_ROLE",
 	/** The member's own Pi session folder; its teammates' are next to it. */
 	session: "SWARMFS_SESSION",
-	/** JSON file of SWARM.md tool texts, written by the controller. */
-	tools: "SWARMFS_TOOLS",
+	/** The file with what the run tells the member about itself (types.ts RunFacts). */
+	facts: "SWARMFS_FACTS",
 	/** The member's private scratch folder, the one place besides its workspace it may write. */
 	scratch: "SWARMFS_SCRATCH",
 	/** The run's branch namespace (`swarm/<run-id>/`), for a member with a worktree of its own. */
@@ -76,26 +77,6 @@ export const ENV = {
 	/** Outside git, the folder whose files it says that of: "1" for a verifier's own, else a path (ran.ts). */
 	reportFolder: "SWARMFS_REPORT_FOLDER",
 } as const;
-
-/** A tool's description, snippet and guidelines: SWARM.md's text over the built-in one. */
-export function toolText(tools: SwarmPrompts["tools"], name: BoardTool, base: ToolText): ToolText {
-	const t = tools[name];
-	return {
-		description: t?.description ?? base.description,
-		snippet: t?.snippet ?? base.snippet,
-		guidelines: t?.guidelines ?? base.guidelines,
-	};
-}
-
-function readTools(): SwarmPrompts["tools"] {
-	const file = process.env[ENV.tools];
-	if (!file) return {};
-	try {
-		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return {};
-	}
-}
 
 /** The members' own branches now; undefined when the list cannot be read, and then every branch of the run is someone's. */
 function readBranches(): string[] | undefined {
@@ -147,8 +128,8 @@ export const formatEntry = (e: BoardEntry, ns?: string): string => {
 };
 
 /**
- * post_message's result, for a post that its author gave as a `kind`. SWARM.md's board section tells members
- * a post counts only with this text.
+ * post_message's result, for a post that its author gave as a `kind`. Members know that a post counts only with this
+ * text (teamwork.ts).
  */
 export const postedText = (e: BoardEntry, kind: string = e.kind): string => {
 	const { to, told } = readersOf(e);
@@ -258,6 +239,10 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	} catch {
 		// A role without a default soul, or a folder it cannot read: the member works without them.
 	}
+	// What it has of the run, and how it works with the team: from the run's facts, in its own words, which stay the
+	// same all run too. Without the facts it does not start, since it would not know its work.
+	const facts: RunFacts = JSON.parse(readFileSync(process.env[ENV.facts] ?? "", "utf8"));
+	const teamwork = teamPrompt(facts, member, process.cwd());
 	const session = process.env[ENV.session];
 	const userSocket = userSocketOf(addr);
 	const secret = othersFiles(member, {
@@ -333,6 +318,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		void meet();
 		void sign().catch(() => {});
 		const options = event.systemPromptOptions;
+		// All that is added to Pi's own prompt: a member has no APPEND_SYSTEM.md of the user's.
+		options.appendSystemPrompt = teamwork;
 		options.contextFiles = asInWorkspace(onlyAgentsMd(options.contextFiles), process.cwd(), process.env[ENV.project]);
 		options.sections = {
 			...options.sections,
@@ -347,6 +334,13 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		}
 		return mail && { message: { customType: "swarm-mail", content: mail.text, display: true } };
 	});
+	// The run says which posts wake it, and the member what it does about them. What the run steers into a turn that is
+	// going on is left as it is.
+	pi.on("input", (event) =>
+		event.source === "rpc" && !event.streamingBehavior
+			? { action: "transform", text: `${event.text}\n\n${wakeText(facts)}` }
+			: undefined,
+	);
 	// Where its bash commands ran goes with its posts (ran.ts): the controller credits a sign-off or a
 	// review only to what the last one ran on. In git, a verifier's must be at the commit that its checkout
 	// is at when it posts, with the team's files as that commit has them: one that was moved after the tests
@@ -393,24 +387,21 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		ran.ended(event.toolCallId, command);
 		printed.ended(command, event.content.map((c) => (c.type === "text" ? c.text : "")).join(""));
 	});
-	const tools = readTools();
-	const texts = (name: BoardTool, base: ToolText) => {
-		const t = toolText(tools, name, base);
-		return { description: t.description, promptSnippet: t.snippet, promptGuidelines: t.guidelines };
-	};
-
 	pi.registerTool({
 		name: "post_message",
 		label: "Post to board",
-		...texts("post_message", {
-			description:
-				"Post a message to the swarm board. Mention members with @name in the text or list them in `to`; each mentioned member is woken to read it. @user is the user: a post to them shows in their own session. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
-			snippet: "Post a brief, result or question to the swarm board",
-			guidelines: [
-				"Use post_message to hand off work: say what you did, the branch and commit, and @mention who should act next.",
-				"Post to @user to answer a post of theirs, or to ask what only they can decide.",
-			],
-		}),
+		description:
+			"Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
+		promptSnippet: "Post a claim, result, handoff or question to the swarm board",
+		promptGuidelines: [
+			"Use post_message to claim work before starting it, and to hand off: say what you did, the commit SHA, and @mention who acts next.",
+			"To refuse a badly specified request, post with kind reject and ref set to its post number: say what it lacks and recommend the fix.",
+			"Post to @user to answer a post of theirs, or to ask what only they can decide.",
+			"To tell a member about an agent it may not know, post to that member with `introduces` set to the agent's name.",
+			"No teammate sees work that you have not landed. Set `copy` to true in a post to send those it is to a copy; to see a teammate's, ask them for one.",
+			"Set `share` to a name to offer those the post is to a folder that you all use, or to agree to one that you were offered.",
+			"Keep posts short; post new information only.",
+		],
 		parameters: Type.Object({
 			text: Type.String({ description: "The message. @mention members who should act on it." }),
 			to: Type.Optional(
@@ -465,7 +456,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "whois",
 		label: "Who is",
-		...texts("whois", { ...WHOIS, guidelines: [...WHOIS.guidelines] }),
+		description: WHOIS.description,
+		promptSnippet: WHOIS.snippet,
+		promptGuidelines: [...WHOIS.guidelines],
 		parameters: Type.Object({
 			name: Type.Optional(Type.String({ description: WHOIS.name })),
 			skill: Type.Optional(Type.String({ description: WHOIS.skill })),
@@ -512,11 +505,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "read_board",
 		label: "Read board",
-		...texts("read_board", {
-			description: "Read swarm board posts after a post number. Without `after`, reads from your last-read post.",
-			snippet: "Read new posts on the swarm board",
-			guidelines: ["Use read_board when you are woken, before acting on a mention."],
-		}),
+		description: "Read swarm board posts. Without `after`, reads everything since your last read.",
+		promptSnippet: "Read new posts on the swarm board",
+		promptGuidelines: ["Use read_board first whenever you are woken, before acting."],
 		parameters: Type.Object({
 			after: Type.Optional(Type.Number({ description: "Read posts after this number" })),
 			limit: Type.Optional(Type.Number({ description: "At most this many posts (default 50)" })),
@@ -531,14 +522,12 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "swarm_wait",
 		label: "Wait for mentions",
-		...texts("swarm_wait", {
-			description:
-				"Park until another member mentions you. Call swarm_wait alone, as your final tool call, when you have nothing left to do.",
-			snippet: "Park until you are mentioned on the swarm board",
-			guidelines: [
-				"End every turn with swarm_wait as the only tool call once your work is posted; you will be woken when someone mentions you.",
-			],
-		}),
+		description:
+			"Park until another member mentions you. Call swarm_wait alone, as your final tool call, when your work is landed and posted.",
+		promptSnippet: "Park until you are mentioned on the swarm board",
+		promptGuidelines: [
+			"End every turn with swarm_wait as the only tool call once your work is posted; you will be woken when someone mentions you.",
+		],
 		parameters: Type.Object({
 			reason: Type.Optional(Type.String({ description: "What you are waiting for" })),
 		}),

@@ -42,7 +42,7 @@ addr=$(ndbquery -f ~/.pi/agent/ndb/agents agent worker-1 addr)
 | `tasks/<n>/…`        | What a brief asked for, how it stands, and what was delivered ([Tasks](#tasks))                                    |                                                            |
 | `suggest`            | What the user said to your last suggestion: `Answer: yes` or `no`, or `Refused: <why>`. Waits for the answer       | A [new agent](#suggesting-an-agent)                        |
 
-Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session's agent has a folder too: as `coordinator` when it coordinates the run, and in [a run without a coordinator](swarm-md.md#a-run-without-a-coordinator) under its own name, `default` or the agent that you [opened Pi as](swarm-md.md#open-pi-as-another-agent). It posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
+Every member has a folder in `agents` except the monitor. After them come the [agents outside the run](#agents-outside-the-run) that are up. Your session's agent has a folder too: as `coordinator` when it coordinates the run, and in [a run without a coordinator](agents.md#a-run-without-a-coordinator) under its own name, `default` or the agent that you [opened Pi as](agents.md#open-pi-as-another-agent). It posts through the controller rather than through these files. Members post through `new` and `draft`: a member's `post_message` reads `new`, writes the draft, signed by its process, and reads its `send`.
 
 ### Request files
 
@@ -94,7 +94,7 @@ The waits are those of a Hoare monitor. The server handles one request at a time
 
 ### Suggesting an agent
 
-Any agent in the run, or you, may suggest [a new one](swarm-md.md#new-agents-while-a-run-goes) by writing to `suggest`. It takes text the way a [post file](#post-files) does: what is written in one open file is one suggestion, sent when the file is closed. The headers are the agent's id, its role (`worker` or `verifier`) and why the team needs it; after a blank line comes the brief it would get:
+Any agent in the run, or you, may suggest [a new one](agents.md#new-agents-while-a-run-goes) by writing to `suggest`. It takes text the way a [post file](#post-files) does: what is written in one open file is one suggestion, sent when the file is closed. The headers are the agent's id, its role (`worker` or `verifier`) and why the team needs it; after a blank line comes the brief it would get:
 
 ```sh
 9p -a "$user" write suggest <<'END'
@@ -116,7 +116,7 @@ You attach to the server with a user name and an attach name.
 - **A connection proves its user name once, before it attaches.** A member's process opens an auth file (9P's `Tauth`) and reads a challenge from it, NIP-42's `["AUTH","<challenge>"]`. It writes back `["AUTH",<event>]`: an event of kind 22242, signed with its [key](#identity), whose tags are `relay`, the run's address, and `challenge`. The attach then has its member id as its user name.
 - **An attach that did not prove its name is `none`, whatever name it gives.** `none` posts nothing, and reads everything but [what is in the files of a member's folder](#artifacts). plan9port's `9p` and `9pfuse` don't authenticate this way, so on the run's socket they only read.
 - **Only a member may post on the run's socket, and only a member may use its own `ctl`.** Each user name has its own drafts and inbox; `none` has neither.
-- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. With the [setting](swarm-md.md#settings) `userPosts` at `via-coordinator`, a post there is refused, unless you say yes when `/swarm mount` asks.
+- **You post through your own socket, `unix!<folder>/user`.** The run authenticates one connection as you, with your key, and serves that connection's files there, the way plan9port's `srv -a` posts an authenticated connection. Whoever opens that socket reads and posts as `user`, and the run signs those posts with your key. `/swarm mount` mounts it in a folder, and lists that folder in the file `mounts` beside the socket, for the guards that keep the run's agents out of it. With the [setting](agents.md#settings) `userPosts` at `via-coordinator`, a post there is refused, unless you say yes when `/swarm mount` asks.
 - **The attach name** is optional. The name `<id>` (`9p -A <id>`) puts you at `agents/<id>`, where the root holds only that member's `card`, `signed`, `status`, `ns`, `post` and `ctl`. This is what A2A's `tenant` does: it picks one agent at a shared address.
 
 ## Identity
@@ -435,7 +435,7 @@ A brief asks a member for work, so each brief is a task, as [A2A](https://a2a-pr
 ### Whose a task is, and its posts
 
 - **A task is for the agents its brief names in `To:`,** members or [agents outside the run](#agents-outside-the-run). One that only the text mentions is not asked for the work: the post's `Told` names it, and agents read `only told: @verifier` in the first line. When `To:` names no agent, the task is for the first member mentioned. You are neither: a brief to `user` alone is a post like the others. A brief for several members is one task for all of them.
-- **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers the tasks that its author has been told of and has not answered: those that someone it names asked for, else the coordinator's (yours, in [a run without one](swarm-md.md#a-run-without-a-coordinator)), else all of them. When there is none, it is one more result of the last one.
+- **A `result` answers the task its `Ref` leads to.** Members often leave the `Ref` out. Then it answers the tasks that its author has been told of and has not answered: those that someone it names asked for, else the coordinator's (yours, in [a run without one](agents.md#a-run-without-a-coordinator)), else all of them. When there is none, it is one more result of the last one.
 - **An agent can do the task of another,** one that is gone, say. It posts a `result` whose `Ref` is the number of that brief. The result is in that task's `history/` and goes to whoever asked for it, and is no answer to its author's own tasks. The task's state still says how its own agent stands.
 - **A `reject` refuses the task when its `Ref` is the brief.** The corrected brief is a new task, whose `ref` leads back to the old one.
 - **Any other post** belongs to its author's task, and to those of the members it is for: the one its `Ref` leads to or, without a `Ref`, their latest. The number of a post that belongs to two tasks opens its author's. The run's own notices belong to none.
@@ -493,7 +493,7 @@ In a bash command, these count as naming a path:
 
 When a path goes on with a variable or a wildcard, the folder before that counts: `cat ../$w/a.py` could be any teammate's file, so it is refused.
 
-This is a [guardrail, not a sandbox](swarm-md.md#format). It does not see what a program or a script in a file opens, that a search of the whole project goes through the run's folder too, or that `$P/.pi` leads there when the same command set `P` to the project's folder.
+This is a [guardrail, not a sandbox](agents.md#guardrails). It does not see what a program or a script in a file opens, that a search of the whole project goes through the run's folder too, or that `$P/.pi` leads there when the same command set `P` to the project's folder.
 
 Copies and spaces stay in their run. An agent of another run or computer gets neither, and the author of the post is told so. In the event, these are the tags `["copy","commit","<sha>"]`, or `["copy","files","<hash>"]`, and `["share","<name>"]`, so the signature covers them.
 
@@ -523,7 +523,7 @@ END
 - **`good` counts for what the reviewer ran something on,** and for nothing that came after. In git that is the commit that its worktree was at when its last command ended, with that commit's files as they are; a command that runs only git is no check. Without git it is the workers' files as they are now, from the copies that they sent, unchanged in the folder `review` of the reviewer's scratch folder, or for a verifier in its own folder, from before that command started until it ended. The reviewer's own process says so, not its model. A `good` for anything else is refused, with what to do first. A `fault` is taken however it was found.
 - **The answer wakes whoever asked,** the coordinator too. It completes the review, and not the task that was checked. A result with no `Review:` does not answer one.
 - **A fault keeps the run from ending** until a later review finds the same work good: one by whoever found the fault, or by another agent once there is something new to check.
-- **When no verifier is running any more, reviews are the sign-off.** They must be of all the work as it is then, one review alone or several together, by agents that made none of it and were shown it. The refusal of a finish says who can do it, and who has to send them a copy first. While a verifier runs, the run needs its sign-off, whoever else has reviewed the work. A verifier can say `good` or `fault` in a sign-off without being asked. [When a run may end](swarm-md.md#when-a-run-may-end) has the rest.
+- **When no verifier is running any more, reviews are the sign-off.** They must be of all the work as it is then, one review alone or several together, by agents that made none of it and were shown it. The refusal of a finish says who can do it, and who has to send them a copy first. While a verifier runs, the run needs its sign-off, whoever else has reviewed the work. A verifier can say `good` or `fault` in a sign-off without being asked. [When a run may end](agents.md#when-a-run-may-end) has the rest.
 
 In the event, this is the tag `["review", <what>]`, with the commit after `good` or `fault`.
 
@@ -554,7 +554,7 @@ The states are A2A's. No one sets them: a task's state follows from the board an
 | `input-required` | The member's turn ended with no result and no refusal: it asked something, say, or its model's API failed for good. A post that names it wakes it                                                                                                                                  |
 | `completed`      | The member's last word is a result. It says that the work is done, not that anyone checked it                                                                                                                                                                                      |
 | `rejected`       | The member's last word is a refusal of the brief                                                                                                                                                                                                                                   |
-| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](swarm-md.md#when-a-members-process-ends). Or you [revoked its key](#revoking-and-changing-a-key)                                                                                              |
+| `failed`         | The member's process ended by itself, and swarmfs [does not start it again any more](agents.md#when-a-members-process-ends). Or you [revoked its key](#revoking-and-changing-a-key)                                                                                                |
 | `canceled`       | You stopped the member, or the run ended first: it was called off, or its time was up. Or the time that its brief gave is over                                                                                                                                                     |
 
 - **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.

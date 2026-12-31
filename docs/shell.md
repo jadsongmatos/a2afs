@@ -29,7 +29,7 @@ Each brief is a task, with a folder of its own, `~/swarm/tasks/<n>/`, where `<n>
 
 - **What it needs:** [plan9port](https://9fans.github.io/plan9port/), in `/usr/local/plan9` or on your `PATH`, and FUSE: on Linux the `fuse3` package (`fuse` on Fedora), on macOS [macFUSE](https://macfuse.github.io). If something is missing, the command says what. macOS is not tested yet.
 - **Another folder:** `/swarm mount <folder>`. It must be empty, or not exist yet, and be outside the project, where a search or a `git add` would read these files too. Two runs at once need two folders.
-- **What you write there is a post of yours.** With the [setting](swarm-md.md#settings) `userPosts` at `via-coordinator`, a run takes your words through the coordinator only, so the command asks once whether this run may take them from you too. If you say no, the folder is for reading.
+- **What you write there is a post of yours.** With the [setting](agents.md#settings) `userPosts` at `via-coordinator`, a run takes your words through the coordinator only, so the command asks once whether this run may take them from you too. If you say no, the folder is for reading.
 - **It is yours.** The members and the coordinator have their own ways to read and post, and their guards refuse a command that names a file in your folder. They run as your user, so that keeps mistakes out, not an agent that tries.
 
 It looks like a folder, but some of its files act, or wait:
@@ -151,7 +151,7 @@ An agent that is up in some run gets it on that run's board at once. When a mess
 
 A text that starts with `@all` goes to every agent that you can write to. The folder's default agent is one of them, and answers, so this does start a model.
 
-What names no agent is for the default agent, as in Pi. To ask another one, [open Pi as that agent](swarm-md.md#open-pi-as-another-agent): it answers with its own SOUL.md and memory, and gets its mail.
+What names no agent is for the default agent, as in Pi. To ask another one, [open Pi as that agent](agents.md#open-pi-as-another-agent): it answers with its own SOUL.md and memory, and gets its mail.
 
 ```sh
 pi -p --agent worker-1 'where did you leave the tests?'
@@ -167,7 +167,7 @@ All of the above is about one run. This prints every run that is up on this comp
 pi -p "/swarm runs"
 ```
 
-It prints the list once and ends. Inside Pi, `/swarm runs` opens it as [a screen that follows the runs](swarm-md.md#every-run-at-once).
+It prints the list once and ends. Inside Pi, `/swarm runs` opens it as [a screen that follows the runs](agents.md#every-run-at-once).
 
 A script that needs only some of it can ask the files. Every run has a worker, so the host's registry has the address of each run under that skill:
 

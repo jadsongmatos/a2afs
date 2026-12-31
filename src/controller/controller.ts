@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import type { AgentCard } from "../a2a.ts";
 import { given, skillText } from "../asking.ts";
 import {
@@ -35,9 +35,7 @@ import { closedCommits, closedWork, nsFile, readNs } from "../ns.ts";
 import { shellPath } from "../paths.ts";
 import { isSession, leadOf, planMember, relativeBrief, sessionOf } from "../plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../policy.ts";
-import { loadPrompts, memberSystemPrompt, type SwarmPrompts, section, type Vars, withoutGit } from "../prompts.ts";
 import { agentDir, Registry } from "../registry.ts";
-import { requestText } from "../request.ts";
 import type { SwarmSource } from "../source.ts";
 import type { AgentAsk, Decision, Suggestion } from "../suggestion.ts";
 import {
@@ -49,6 +47,8 @@ import {
 	type MemberState,
 	type MemberView,
 	type PlanMember,
+	type RunFacts,
+	type SessionFacts,
 	type StallReport,
 	type SwarmPlan,
 	type SwarmSnapshot,
@@ -158,8 +158,6 @@ export interface ControllerOptions {
 	onEnd?: (results: RunResults) => void;
 	/** Every RPC event from a member's Pi, for measuring a run (counting tool calls, say). */
 	onMemberEvent?: (member: MemberId, e: RpcEvent) => void;
-	/** The SWARM.md prompt layer. Default: the bundled one with the project's SWARM.md over it. */
-	prompts?: SwarmPrompts;
 }
 
 export interface PiCommand {
@@ -273,7 +271,6 @@ export interface RunResults {
 	silent: MemberId[];
 	/** The team's shared branch and its last commit. */
 	branch: { name: string; commit?: string };
-	prompts: { sources: string[]; hash: string };
 	totals: Usage;
 	posts: number;
 	stalls: { member: MemberId; rules: string[]; at: string; alertSeq: number }[];
@@ -325,90 +322,7 @@ export const runIdFor = (plan: SwarmPlan, now: number): string => {
 };
 
 /**
- * Where a member works, for the {{workspace}} placeholder. `root` is the project folder; `branch`
- * the team branch, where a read-only member's checkout starts.
- */
-export function workspaceText(m: PlanMember, cwd: string, noGit = false, root = cwd, branch?: string): string {
-	if (noGit) {
-		if (m.workspace.kind === "folder")
-			return m.role === "verifier"
-				? `your own folder at ${cwd}, for your tests and notes. You may read the project folder at ${root}, but never change its files. The workers send you copies of theirs: to run those, copy them into your own folder.`
-				: `your own folder at ${cwd}. Write files only there. You may read the project folder at ${root}. When the run ends, every member's folder is copied into ${root}/swarm-output/.`;
-		return `this session, in the project folder at ${root}. It is not a git repository: each member works in a folder of its own, under ${join(root, ".pi", "swarms")}.`;
-	}
-	const team = branch ? `\`${branch}\`` : "the team branch";
-	const stay = `Run every command there and never cd out of it: the user's own checkout is not part of the run, and git works only on yours. Put temporary files in $TMPDIR, not /tmp. Never check out ${team} or a teammate's branch, because a branch checked out anywhere refuses everyone's pushes; to see another commit, use git show <sha>:<file> or git checkout --detach <sha>.`;
-	switch (m.workspace.kind) {
-		case "worktree":
-			return `your own git worktree at ${cwd}, on branch ${m.workspace.branch}. Stay on that branch. ${stay}`;
-		case "readonly":
-			return `your own checkout at ${cwd}, detached, without file-editing tools. Each time you are woken it is moved to the latest commit of ${team}, so you test what landed there. Never edit project files. ${stay}`;
-		case "session":
-			return `this Pi session, in the user's own checkout at ${cwd}. Leave it as it is: members work in worktrees of their own.`;
-		default:
-			return `the shared checkout at ${cwd}. Other workers edit it too, so keep to the files you claimed.`;
-	}
-}
-
-/**
- * Who adjusts a request a member refused ({{specs}}), said to member `id`: the members whose card
- * lists the skill of writing specs (card.ts), by default the coordinator, which writes the briefs.
- * Without one, whoever made the request fixes it.
- */
-export function specsText(id: MemberId, writers: readonly MemberId[]): string {
-	const others = writers.filter((w) => w !== id);
-	const all = others.map((w) => `@${w}`).join(" and ");
-	const any = others.map((w) => `@${w}`).join(" or ");
-	if (writers.includes(id))
-		return `You write the team's specs (your card lists the skill spec): when a member asks you to adjust a request that was refused, post the corrected request to whoever refused it, with ref set to the refusal.${others.length ? ` ${all} write specs too.` : ""}`;
-	if (!others.length)
-		return "No one on the team writes specs for the others (no card lists the skill spec): whoever made a refused request fixes it.";
-	return `${all} write${others.length > 1 ? "" : "s"} the team's specs (${others.length > 1 ? "their cards list" : "its card lists"} the skill spec). When you refuse a teammate's request, recommend that they have ${any} adjust it; when a request of yours is refused, fix it or ask ${any} to, with ref set to the refusal.`;
-}
-
-/**
- * Values for SWARM.md placeholders, for one member of a plan. `specWriters` are the members whose
- * card lists the skill of writing specs; by default the coordinator, as the cards made from the plan say.
- */
-export function promptVars(
-	plan: SwarmPlan,
-	m: PlanMember,
-	cwd: string,
-	branch: string,
-	noGit = false,
-	root = cwd,
-	specWriters?: readonly MemberId[],
-): Vars {
-	// The session's agent has no part of the work in a run without a coordinator, so it is no teammate.
-	const team = plan.members.filter((x) => x.role !== "monitor" && x.role !== "session");
-	const others = team.filter((x) => x.id !== m.id);
-	const ofRole = (r: PlanMember["role"]) => team.filter((x) => x.role === r).map((x) => x.id);
-	return {
-		id: m.id,
-		role: m.role,
-		n: team.length,
-		others: others.map((x) => `@${x.id} (${x.role})`).join(", "),
-		goal: plan.goal,
-		request: requestText(plan.request, m.role),
-		brief: m.brief,
-		workspace: workspaceText(m, cwd, noGit, root, branch),
-		branch,
-		own_branch: m.workspace.branch ?? branch,
-		example: others[0]?.id ?? m.id,
-		session: sessionOf(plan),
-		coordinator: ofRole("coordinator")[0] ?? leadOf(plan),
-		verifier: ofRole("verifier")[0] ?? leadOf(plan),
-		workers: ofRole("worker")
-			.map((id) => `@${id}`)
-			.join(", "),
-		finish: finishRule(ofRole("verifier"), noGit ? undefined : branch),
-		finish_now: finishNow(),
-		specs: specsText(m.id, specWriters ?? ofRole("coordinator")),
-	};
-}
-
-/**
- * The coordinator's one rule for swarm_finish ({{finish}}). Without a time limit: once the verifiers
+ * The coordinator's one rule for swarm_finish. Without a time limit: once the verifiers
  * have signed off (on a commit of the team branch; without git, on the workers' files as they are
  * now), or the coordinator itself without any. With one, while more than the warning time is left the
  * work is not done, so swarm_finish is refused unless a stated blocker stops all useful work.
@@ -432,8 +346,8 @@ export function finishRule(
 }
 
 /**
- * What the coordinator does on the verifier's sign-off ({{finish_now}}): finish, unless a timed run
- * is still before the window in which swarm_finish is accepted (the same check as finish()).
+ * What the coordinator does on the verifier's sign-off: finish, unless a timed run is still before the
+ * window in which swarm_finish is accepted (the same check as finish()).
  */
 export function finishNow(timed?: { leftMs: number; warnMinutes: number }): string {
 	if (!timed || timed.leftMs <= timed.warnMinutes * 60_000) return "call swarm_finish now";
@@ -441,6 +355,21 @@ export function finishNow(timed?: { leftMs: number; warnMinutes: number }): stri
 }
 
 const minutesOf = (ms: number) => Math.max(0, Math.round(ms / 60_000));
+
+// What the run says itself, of its own time and its end. `branch` is the team's, in a git repository.
+
+export const timeWarning = (leftMs: number, branch?: string): string =>
+	`About ${minutesOf(leftMs)} minutes remain. Wrap up now: ${
+		branch
+			? `land what works on \`${branch}\` so it builds and its tests pass, even if features are missing,`
+			: "leave the work in your folder in a state that runs, even if features are missing, send a copy to whoever checks it,"
+	} and post what is left undone. Then finish with swarm_wait.`;
+
+export const lastCall = (branch?: string): string =>
+	`The run is ending. Make sure everything you want counted is ${branch ? `committed and on \`${branch}\`, and that it builds` : "saved in your own folder and works"}. Then stop.`;
+
+export const keepGoing = (branch?: string): string =>
+	`There is still time left, so do not stop yet. Find more cases where the team's work ${branch ? `on \`${branch}\` ` : ""}does not yet do what the goal asks, hand them out or fix them, and ${branch ? "land" : "save"} the fixes.`;
 
 /**
  * Posts the coordinator may make in one turn with no member posting in between: members read them
@@ -465,28 +394,9 @@ export interface FinishRefusal {
 	endTurn?: boolean;
 }
 
-/** {{finish}} and {{finish_now}} in a run without a coordinator, which nobody has to finish. */
-const ENDS_ITSELF = {
-	finish: "This run ends by itself once every task has its result and the work is signed off.",
-	finish_now: "there is nothing to call: the run ends by itself",
-};
-
 /** What the coordinator's tool call returns once the run has ended because it could not go on. */
 const stuckNote = (text: string) =>
 	`${text}\n\nTell the user this in plain words, then end your turn. Do not call swarm tools again: the run is over.`;
-
-/** A member's appended system prompt, from the SWARM.md team and board sections. */
-export function memberPrompt(
-	plan: SwarmPlan,
-	m: PlanMember,
-	cwd: string,
-	prompts: SwarmPrompts,
-	branch: string,
-	noGit = false,
-): string {
-	const vars = promptVars(plan, m, cwd, branch, noGit);
-	return memberSystemPrompt(noGit ? withoutGit(prompts) : prompts, vars, plan.noCoordinator);
-}
 
 /** The user name the run's files show as their owner. */
 function ownerName(): string {
@@ -617,9 +527,6 @@ export class SwarmController implements SwarmSource {
 	private failures = new Map<MemberId, Failures>();
 	/** The coordinator's read cursor when its turn started: a failed turn's posts are unread again. */
 	private sessionCursor = 0;
-	/** The SWARM.md layer every prompt and tool description comes from. */
-	/** The SWARM.md prompts; without git, their `(no git)` variants (set by start). */
-	prompts: SwarmPrompts;
 	/**
 	 * Subfolder mode: the folder is not in a git repository (or the plan asked for folders), so
 	 * each member works in a folder of its own, with no team branch.
@@ -639,7 +546,6 @@ export class SwarmController implements SwarmSource {
 		this.startedAt = this.clock();
 		this.runId = runIdFor(opts.plan, this.startedAt);
 		this.runDir = join(opts.cwd, ".pi", "swarms", this.runId);
-		this.prompts = opts.prompts ?? loadPrompts(opts.cwd);
 		this.branch = `swarm/${this.runId}/main`;
 		this.plan = {
 			...opts.plan,
@@ -856,6 +762,11 @@ export class SwarmController implements SwarmSource {
 		return nsFile(this.runDir, this.self);
 	}
 
+	/** The team's branch, in a git repository: without one there is none. */
+	private get gitBranch(): string | undefined {
+		return this.noGit ? undefined : this.branch;
+	}
+
 	/** The branch that the members land their commits on, when they work on commits. */
 	get teamBranch(): string | undefined {
 		return this.landsCommits ? this.branch : undefined;
@@ -930,9 +841,9 @@ export class SwarmController implements SwarmSource {
 			? await git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}").catch(() => undefined)
 			: undefined;
 		// A repository with no commits yet: branch from a snapshot of the working tree instead. Only
-		// run files are left out: a project's own .pi/ (SWARM.md, settings) is in the snapshot, as it
-		// is in HEAD once committed. The user's checkout has no history to land work on, so buildPlan
-		// gave shared members worktrees.
+		// run files are left out: a project's own .pi/ (its settings) is in the snapshot, as it is in HEAD
+		// once committed. The user's checkout has no history to land work on, so buildPlan gave shared
+		// members worktrees.
 		if (root && !this.commit && !folders) {
 			if (plan.members.some((m) => m.workspace.kind === "shared"))
 				throw new Error("A shared checkout needs a commit to land on; give each editing member a worktree");
@@ -946,7 +857,6 @@ export class SwarmController implements SwarmSource {
 		// Outside a repository there is no team branch: members work in folders of their own
 		// (buildPlan gave them "folder" workspaces).
 		this.noGit = !this.commit || folders;
-		if (this.noGit) this.prompts = withoutGit(this.prompts);
 		if (root && this.commit) await git(root, "branch", this.branch, this.commit);
 		if (this.opts.policy.timeLimitMinutes) this.deadline = this.mono() + this.opts.policy.timeLimitMinutes * 60_000;
 		// Each agent of the plan gets its own folder (home.ts) if it has none: the user started the
@@ -981,7 +891,6 @@ export class SwarmController implements SwarmSource {
 			if (before) this.checkout = { root, before, changes: [] };
 		}
 		this.writePlan();
-		writeFileSync(join(this.runDir, "tools.json"), JSON.stringify(this.prompts.tools));
 		// Only this user may enter the folder, so only this user's processes reach the files.
 		this.serverDir = mkdtempSync(join(tmpdir(), "swarmfs-"));
 		this.addr = await this.server.announce(`unix!${join(this.serverDir, "swarm")}`);
@@ -1071,7 +980,6 @@ export class SwarmController implements SwarmSource {
 			commit: this.commit,
 			branch: this.branch,
 			policy: this.opts.policy,
-			prompts: { sources: this.prompts.sources, hash: this.prompts.hash },
 		});
 		if (this.noGit) return;
 		const file = join(this.runDir, "branches");
@@ -1233,7 +1141,7 @@ export class SwarmController implements SwarmSource {
 		if (existsSync(tree)) await tidy("worktree", "remove", "--force", tree);
 		// The branch, which git deletes only while nothing new is on it.
 		if (pm.workspace.branch && base) await tidy("update-ref", "-d", `refs/heads/${pm.workspace.branch}`, base);
-		for (const part of ["worktrees", "folders", "scratch", "sessions"])
+		for (const part of ["worktrees", "folders", "scratch", "sessions", "facts"])
 			rmSync(join(this.runDir, part, pm.id), { recursive: true, force: true });
 		this.sharing.forget(pm.id);
 	}
@@ -1325,7 +1233,7 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * Who adjusts a refused request ({{specs}}): the members whose card lists the skill of writing
+	 * Who adjusts a refused request: the members whose card lists the skill of writing
 	 * specs, in the plan's order. The coordinator's made card has it; a persistent card decides for
 	 * its own id. Looked up once per plan, since cards do not change during a run.
 	 */
@@ -1516,16 +1424,6 @@ export class SwarmController implements SwarmSource {
 			"--session-dir",
 			m.sessionDir,
 			...(again ? ["--continue"] : []),
-			"--append-system-prompt",
-			// {{finish}} is the run's live rule, timed or not, in every section the controller renders.
-			memberSystemPrompt(
-				this.prompts,
-				{
-					...promptVars(plan, m.plan, m.cwd, this.branch, this.noGit, this.root, this.specWriters(plan)),
-					...this.finishVars(),
-				},
-				plan.noCoordinator,
-			),
 			// Read-only members cannot edit files; their commands run in a scratch checkout.
 			...(m.plan.workspace.kind === "readonly" ? ["--exclude-tools", READONLY_EXCLUDED.join(",")] : []),
 		];
@@ -1533,6 +1431,10 @@ export class SwarmController implements SwarmSource {
 		const scratch = join(this.runDir, "scratch", m.plan.id);
 		mkdirSync(scratch, { recursive: true });
 		const work = this.workOf(m);
+		// What the run tells it about itself. The prompt that it makes of this is its own (../member.ts).
+		const facts = join(this.runDir, "facts", m.plan.id);
+		mkdirSync(dirname(facts), { recursive: true });
+		writeFileSync(facts, `${JSON.stringify(this.factsOf(plan), null, "\t")}\n`);
 		const child = new RpcChild({
 			command: pi.command,
 			args,
@@ -1547,7 +1449,7 @@ export class SwarmController implements SwarmSource {
 				// Its default soul is its role's; its session is its own, and its teammates' are private.
 				SWARMFS_ROLE: m.plan.role,
 				SWARMFS_SESSION: m.sessionDir,
-				SWARMFS_TOOLS: join(this.runDir, "tools.json"),
+				SWARMFS_FACTS: facts,
 				// A private temp folder: the member may write there and nowhere else outside its workspace.
 				SWARMFS_SCRATCH: scratch,
 				// The user's files, of which its workspace has a copy: where it names one there, it is told of its own.
@@ -1966,46 +1868,22 @@ export class SwarmController implements SwarmSource {
 		return skillText(skill, this.files.agents(), this.self);
 	}
 
-	/**
-	 * The coordinator's placeholder values, with the run's live finish rule. A section for the whole run
-	 * (keep-going, time-warning, final) has them too, with the `minutes` left, and in a run without a
-	 * coordinator the user is in its place. With `role` session, those of the session's agent in such a run.
-	 */
-	private runVars(minutes?: number, role: "coordinator" | "session" = "coordinator"): Vars {
-		const pm = this.plan.members.find((m) => m.role === role) ?? {
-			id: role === "session" ? this.self : this.lead,
-			role,
-			workspace: { kind: "session" as const },
-			brief: "",
-		};
-		const root = this.root || this.opts.cwd;
+	/** What this run tells an agent of `plan` about itself: the prompt that the agent makes of it is its own (../teamwork.ts). */
+	private factsOf(plan = this.plan): RunFacts {
 		return {
-			...promptVars(this.plan, pm, root, this.branch, this.noGit, this.root, this.specWriters()),
-			...this.finishVars(),
-			...(minutes !== undefined ? { minutes: Math.max(0, Math.round(minutes)) } : {}),
+			...plan,
+			noGit: this.noGit,
+			runId: this.runId,
+			root: this.root || this.opts.cwd,
+			branch: this.branch,
+			checker: this.verifiers()[0] ?? this.lead,
+			specWriters: this.specWriters(plan),
 		};
 	}
 
-	/**
-	 * What the user's session is told as the run starts, with swarm_plan's result. The coordinator has
-	 * SWARM.md's team and board, then the run's finish rule ({{finish}}), which no longer has a role
-	 * section to ride in; in a run without one, its agent has the section about the session. Its soul comes
-	 * apart.
-	 */
-	sessionPrompt(): string {
-		if (this.lead === USER) return section(this.prompts, "session", this.runVars(undefined, "session")) ?? "";
-		return [memberSystemPrompt(this.prompts, this.runVars()), this.finishRule()].filter(Boolean).join("\n\n");
-	}
-
-	/**
-	 * SWARM.md's `wake: coordinator`, sent with the board posts that wake the coordinator: the finish
-	 * rule and the next action; or `wake: session`, with those that wake the session's agent in a run
-	 * without one. Empty when a project switches the section off.
-	 */
-	sessionWake(): string {
-		return this.lead === USER
-			? (section(this.prompts, "wake: session", this.runVars(undefined, "session")) ?? "")
-			: (section(this.prompts, "wake: coordinator", this.runVars()) ?? "");
+	/** What it tells the agent of this session: as things are now, and when that agent may end the run. */
+	facts(): SessionFacts {
+		return { ...this.factsOf(), finish: this.finishRule(), finishNow: finishNow(this.timed()) };
 	}
 
 	/** Milliseconds left in a timed run; undefined without a time limit or before it starts. */
@@ -2024,16 +1902,9 @@ export class SwarmController implements SwarmSource {
 		const leftMs = this.timeLeftMs();
 		return finishRule(
 			this.verifiers(),
-			this.noGit ? undefined : this.branch,
+			this.gitBranch,
 			leftMs === undefined ? undefined : { leftMs, warnMinutes: this.opts.policy.warnMinutes },
 		);
-	}
-
-	/** {{finish}}, {{finish_now}} and who checks the work ({{verifier}}) for the run right now. */
-	private finishVars(): Vars {
-		const verifier = this.verifiers()[0] ?? this.lead;
-		if (this.lead === USER) return { verifier, ...ENDS_ITSELF };
-		return { verifier, finish: this.finishRule(), finish_now: finishNow(this.timed()) };
 	}
 
 	/**
@@ -2048,19 +1919,16 @@ export class SwarmController implements SwarmSource {
 	}
 
 	/**
-	 * The final round: post the SWARM.md final section to the team, the coordinator included, and stop
+	 * The final round: tell the team, the coordinator included, that the run is ending, and stop
 	 * nudging. The caller waits for the turns to settle, then stops the run. It is everyone's last
 	 * chance to land their work, so agents that were not being resumed any more get a fresh start:
 	 * a turn the model's API cuts short now resumes, if its wait ends before the grace period does.
 	 */
-	finalRound(): BoardEntry | undefined {
+	finalRound(): BoardEntry {
 		this.ending = true;
 		void this.suggestions.end("the run's time is up");
 		for (const [id, f] of [...this.failures]) if (!f.resume) this.failures.delete(id);
-		const text = section(this.prompts, "final", this.runVars());
-		if (!text) return undefined;
-		const to = this.team();
-		return this.board.postSync("system", { kind: "system", to, text });
+		return this.board.postSync("system", { kind: "system", to: this.team(), text: lastCall(this.gitBranch) });
 	}
 
 	/**
@@ -2472,16 +2340,15 @@ export class SwarmController implements SwarmSource {
 		}
 	}
 
-	/** What a wake tells a member; a resume (`resumed`, its note) names only posts it has not read. */
+	/**
+	 * What a wake tells a member: which posts are for it; a resume (`resumed`, its note) names only those that it has
+	 * not read. What it does about them, its own process adds (../member.ts).
+	 */
 	private wakeMessage(m: Member, latest?: Followed, resumed?: string): string {
 		const unread = this.board.unreadFor(m.plan.id);
 		const which = unread.length ? `#${unread.join(", #")}` : "the board";
 		const posts = !resumed || unread.length ? `New posts for you on the swarm board: ${which}.` : undefined;
-		const wake = section(this.prompts, "wake", {
-			...promptVars(this.plan, m.plan, m.cwd, this.branch, this.noGit, this.root, this.specWriters()),
-			...this.finishVars(),
-		});
-		return [resumed, posts, this.checkoutNote(latest), wake].filter(Boolean).join("\n\n");
+		return [resumed, posts, this.checkoutNote(latest)].filter(Boolean).join("\n\n");
 	}
 
 	/** Where a read-only member's checkout is after following the team branch, and what was kept. */
@@ -2973,11 +2840,9 @@ export class SwarmController implements SwarmSource {
 			return;
 		}
 		if (this.ending) return;
-		const to = this.team();
 		if (left !== undefined && !this.warned && left <= this.opts.policy.warnMinutes * 60_000) {
 			this.warned = true;
-			const text = section(this.prompts, "time-warning", this.runVars(left / 60_000));
-			if (text) this.board.postSync("system", { kind: "system", to, text });
+			this.board.postSync("system", { kind: "system", to: this.team(), text: timeWarning(left, this.gitBranch) });
 			return;
 		}
 		// A run without a coordinator goes on or ends by what is missing (endWhenDone).
@@ -2987,10 +2852,8 @@ export class SwarmController implements SwarmSource {
 		// Everyone parked for a full monitor interval: send the coordinator back to work.
 		const quietFor = Math.min(now - this.lastNudgeAt, now - (this.board.entries.at(-1)?.ts ?? now));
 		if (!this.idle() || quietFor < (this.opts.monitorIntervalMs ?? 30_000)) return;
-		const text = section(this.prompts, "keep-going", this.runVars(left !== undefined ? left / 60_000 : undefined));
-		if (!text) return;
 		this.lastNudgeAt = now;
-		this.board.postSync("system", { kind: "system", to: ["coordinator"], text });
+		this.board.postSync("system", { kind: "system", to: ["coordinator"], text: keepGoing(this.gitBranch) });
 	}
 
 	private clearStall(): void {
@@ -3192,9 +3055,6 @@ export class SwarmController implements SwarmSource {
 				].join("\n\n"),
 			};
 		}
-		const keep = () =>
-			section(this.prompts, "keep-going", this.runVars(left === undefined ? undefined : left / 60_000)) ??
-			"Keep improving the weakest results.";
 		const blockerHint =
 			"Only if a real blocker stops all useful work, call swarm_finish again with blocker set to the reason.";
 		if (!reason && (early || unmet.length)) {
@@ -3207,7 +3067,7 @@ export class SwarmController implements SwarmSource {
 					...(again ? { endTurn: true } : {}),
 					refused: [
 						`swarm_finish refused${again ? " again; your turn ends here" : ""}: about ${minutesOf(left)} of the run's ${this.opts.policy.timeLimitMinutes} minutes remain, and it is accepted only in the last ${this.opts.policy.warnMinutes}.`,
-						keep(),
+						keepGoing(this.gitBranch),
 						blockerHint,
 					].join("\n\n"),
 				};
@@ -3254,7 +3114,7 @@ export class SwarmController implements SwarmSource {
 				refused: [
 					"swarm_finish refused: the work is not done yet.",
 					unmet.map((u) => `- ${u}`).join("\n"),
-					keep(),
+					keepGoing(this.gitBranch),
 					"Ask the members on the board for what is missing, then end your turn: their posts wake you. Do not claim in the summary that work was done or verified unless it was.",
 					blockerHint,
 				].join("\n\n"),
@@ -3445,7 +3305,6 @@ export class SwarmController implements SwarmSource {
 			posts: this.board.entries.length,
 			silent,
 			branch: { name: this.branch, ...(this.branchHead ? { commit: this.branchHead } : {}) },
-			prompts: { sources: this.prompts.sources, hash: this.prompts.hash },
 			stalls: this.stalls,
 			...(this.output ? { output: this.output } : {}),
 			...(this.earlyFinish ? { earlyFinish: this.earlyFinish } : {}),

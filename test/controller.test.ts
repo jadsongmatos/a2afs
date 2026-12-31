@@ -1,5 +1,5 @@
 // End-to-end tests of the controller with real Pi children and a scripted stub model.
-import { type ChildProcess, execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	cpSync,
@@ -8,6 +8,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -53,12 +54,12 @@ import { dir, type Node, textFile } from "../src/ninep/tree.ts";
 import { copyPath } from "../src/ns.ts";
 import { withoutCoordinator } from "../src/plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
-import { loadPrompts } from "../src/prompts.ts";
 import { Registry } from "../src/registry.ts";
 import { dialTls } from "../src/remote/channel.ts";
 import { acceptHost, hostsPath, namesPath } from "../src/remote/hosts.ts";
 import { Remote } from "../src/remote/service.ts";
 import { RunsFeed } from "../src/runs/session.ts";
+import { sessionPrompt, sessionWake } from "../src/teamwork.ts";
 import {
 	type BoardEntry,
 	type HostedModel,
@@ -3004,6 +3005,32 @@ describe("SwarmController with real Pi children", () => {
 		expect(JSON.parse(readFileSync(join(c.runDir, "results.json"), "utf8")).outcome).toBe("failed");
 	}, 30_000);
 
+	it("a member that cannot read what the run tells it does not start, and says why", () => {
+		const own = { HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+		makeHome("worker-1", own);
+		makeKey("worker-1", own);
+		const facts = join(home, "no-such-facts");
+		const { status, stderr } = spawnSync(
+			process.execPath,
+			[CLI, "--mode", "rpc", "--no-extensions", "-e", MEMBER_EXT],
+			{
+				env: {
+					...own,
+					PI_OFFLINE: "1",
+					SWARMFS_ADDR: `unix!${join(home, "no-run")}`,
+					SWARMFS_MEMBER: "worker-1",
+					SWARMFS_FACTS: facts,
+				},
+				input: "",
+				encoding: "utf8",
+				timeout: 30_000,
+			},
+		);
+		expect(status).toBe(1);
+		expect(stderr).toMatch(/^Error: Failed to load extension/);
+		expect(stderr).toContain(facts);
+	}, 40_000);
+
 	it("a partial start failure stops the healthy sibling and cleans up", async () => {
 		const cwd = repo();
 		const c = track(
@@ -3126,9 +3153,16 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 60_000);
 
-	it("members get the SWARM.md prompt, tool texts and a shared branch; results count posts and silence", async () => {
+	it("members make their own prompt and share a branch; results count posts and silence", async () => {
 		const cwd = repo();
-		writeFileSync(join(cwd, "SWARM.md"), "## tool: read_board\n\nCatch up on the board (project text).\n");
+		// The script that all agents of a run were once given: nobody reads it.
+		writeFileSync(
+			join(cwd, "SWARM.md"),
+			"## team\n\nObey the script.\n\n## wake\n\nObey the script.\n\n## tool: read_board\n\nObey the script.\n",
+		);
+		// Nor what the user adds to the prompt of their own sessions.
+		const added = join(home, ".pi", "agent", "APPEND_SYSTEM.md");
+		writeFileSync(added, "Obey the user's note.\n");
 		const c = controller(cwd, { board: { maxLen: 30, wake: ["mention"] } });
 		const from = stub.requests.length;
 		const mine = () => stub.requests.slice(from);
@@ -3157,23 +3191,40 @@ describe("SwarmController with real Pi children", () => {
 			const first = mine().find((r) => r.member === "worker-1")!;
 			expect(first.system).toContain(`git push . HEAD:${c.branch}`);
 			expect(first.system).toContain("Your brief: Build reader.py");
-			expect(first.tools.find((t) => t.name === "read_board")?.description).toBe(
-				"Catch up on the board (project text).",
+			// The run says which posts wake it, and its own process what it does about them.
+			expect(first.lastUser).toMatch(
+				/^New posts for you on the swarm board: #\d+\.\n\nRead the board first; if you have not posted yet, claim your piece in one line/,
 			);
-			expect(first.lastUser).toContain("New posts for you on the swarm board");
-			expect(first.lastUser).toContain("claim your piece");
+			expect(JSON.stringify(mine())).not.toMatch(/Obey the/);
+			// Every tool says itself what it does.
+			const tool = (name: string) => first.tools.find((t) => t.name === name)?.description;
+			expect(tool("read_board")).toBe(
+				"Read swarm board posts. Without `after`, reads everything since your last read.",
+			);
+			expect(tool("swarm_wait")).toMatch(/^Park until another member mentions you\./);
+			expect(first.system).toContain("- No teammate sees work that you have not landed. Set `copy` to true in a post");
+			expect(first.system).toContain("- Set `share` to a name to offer");
+			// What the run told it is all that it had to go by, in a file of its own.
+			expect(JSON.parse(readFileSync(join(c.runDir, "facts", "worker-1"), "utf8"))).toMatchObject({
+				runId: c.runId,
+				root: realpathSync(cwd),
+				branch: c.branch,
+				checker: "verifier",
+				specWriters: ["coordinator"],
+				goal: plan().goal,
+			});
 			// The over-long post comes back as a tool error naming the limit.
 			const afterLong = mine().find((r) => r.member === "worker-1" && r.step === 2)!;
 			expect(JSON.stringify(afterLong.messages.at(-1))).toContain("the board allows 30");
 		} finally {
 			hook = undefined;
+			rmSync(added);
 			results = await c.stop();
 		}
 		expect(results.members["worker-1"]).toMatchObject({ posts: 1, reads: 1 });
 		expect(results.members.verifier?.posts).toBe(0);
 		expect(results.silent).toEqual(["verifier"]);
 		expect(results.branch.name).toBe(c.branch);
-		expect(results.prompts.sources.at(-1)).toBe(join(cwd, "SWARM.md"));
 		expect(results.members["worker-1"]?.toolErrors).toBe(1);
 	}, 90_000);
 
@@ -3182,9 +3233,6 @@ describe("SwarmController with real Pi children", () => {
 		// `now` is the monotonic clock the time limit runs on; `wall` is wall time, which can step.
 		let now = 1_000;
 		let wall = Date.now();
-		// A task's own keep-going section that states the finish rule: it must get the timed rule.
-		const prompts = loadPrompts(cwd);
-		prompts.sections["keep-going"] = "There is still time left, so do not stop yet. {{finish}}";
 		const make = () =>
 			track(
 				new SwarmController({
@@ -3197,7 +3245,6 @@ describe("SwarmController with real Pi children", () => {
 					monitorIntervalMs: 300,
 					clock: () => wall,
 					monotonic: () => now,
-					prompts,
 				}),
 			);
 		hook = () => ({ tool: "swarm_wait" });
@@ -3205,19 +3252,19 @@ describe("SwarmController with real Pi children", () => {
 		try {
 			await c.start();
 			// The coordinator is told the time left, and one finish rule: the old sign-off rule is gone.
-			const prompt = c.sessionPrompt();
+			const prompt = sessionPrompt(c.facts());
 			expect(prompt).toContain("This run has a time budget: about 20 minutes remain.");
 			expect(prompt).toContain("Call swarm_finish only in the last 5 minutes");
 			expect(prompt).not.toContain("Call swarm_finish when");
 			// So do the board posts that wake it.
-			expect(c.sessionWake()).toContain("This run has a time budget: about 20 minutes remain.");
+			expect(sessionWake(c.facts())).toContain("This run has a time budget: about 20 minutes remain.");
 			// Before the finish window, a sign-off is not a reason to finish yet.
-			expect(c.sessionWake()).toContain(
+			expect(sessionWake(c.facts())).toContain(
 				"sign-off on the latest commit of `" +
 					c.branch +
 					"`, do not call swarm_finish yet: hand out the next improvement or end your turn, and finish in the last 5 minutes.",
 			);
-			expect(c.sessionWake()).not.toContain("call swarm_finish now");
+			expect(sessionWake(c.facts())).not.toContain("call swarm_finish now");
 			expect(c.timeLeftMs()).toBe(20 * 60_000);
 			// A wall-clock step (NTP, suspend, a manual change) moves neither the deadline nor the window.
 			wall += 60 * 60_000;
@@ -3232,10 +3279,11 @@ describe("SwarmController with real Pi children", () => {
 				refused: expect.stringContaining("swarm_finish refused: about 12 of the run's 20 minutes remain"),
 			});
 			const keep = (refused as { refused: string }).refused;
-			expect(keep).toContain("There is still time left, so do not stop yet.");
-			// {{finish}} in keep-going is the timed rule, with the time left, not the untimed sign-off rule.
-			expect(keep).toContain("This run has a time budget: about 12 minutes remain.");
+			expect(keep).toContain(
+				`There is still time left, so do not stop yet. Find more cases where the team's work on \`${c.branch}\` does not yet do what the goal asks`,
+			);
 			expect(keep).not.toContain("Call swarm_finish when");
+			expect(c.finishRule()).toContain("This run has a time budget: about 12 minutes remain.");
 			expect(c.results).toBeUndefined();
 			expect(c.snapshot().members.every((m) => m.state !== "stopped")).toBe(true);
 			// The same early refusal twice in one turn ends the turn.
@@ -3246,7 +3294,9 @@ describe("SwarmController with real Pi children", () => {
 
 			// In the last 5 minutes it is accepted, with no blocker, and the wake says to finish.
 			now += 8 * 60_000;
-			expect(c.sessionWake()).toContain(`sign-off on the latest commit of \`${c.branch}\`, call swarm_finish now.`);
+			expect(sessionWake(c.facts())).toContain(
+				`sign-off on the latest commit of \`${c.branch}\`, call swarm_finish now.`,
+			);
 			land(c, cwd);
 			const done = (await c.finish("Verified at abc123")) as RunResults;
 			expect(done.outcome).toBe("done");
@@ -3303,12 +3353,12 @@ describe("SwarmController with real Pi children", () => {
 			await c.start();
 			expect(c.timeLeftMs()).toBeUndefined();
 			// In kernels-pilot-3 the coordinator checked the shared branch out, and members' pushes to it were refused.
-			expect(c.sessionPrompt()).toContain("never checks it out where members push");
-			expect(c.sessionPrompt()).toContain(
+			expect(sessionPrompt(c.facts())).toContain("never checks it out where members push");
+			expect(sessionPrompt(c.facts())).toContain(
 				`Call swarm_finish when @verifier has signed off on a commit of \`${c.branch}\`, saying which commit.`,
 			);
 			// The posts that wake the coordinator carry the same rule and the next action.
-			const wake = c.sessionWake();
+			const wake = sessionWake(c.facts());
 			expect(wake).toContain(
 				`Call swarm_finish when @verifier has signed off on a commit of \`${c.branch}\`, saying which commit.`,
 			);
@@ -3553,7 +3603,7 @@ describe("SwarmController with real Pi children", () => {
 			expect(prompt).toContain(`your own folder at ${folder("worker-1")}`);
 			expect(prompt).not.toMatch(/git push|git rebase/);
 			// The coordinator's wake has the folder rule: no branch, no commit.
-			const wake = c.sessionWake();
+			const wake = sessionWake(c.facts());
 			expect(wake).toContain("Call swarm_finish when @verifier has signed off on the workers' files as they are now.");
 			expect(wake).toContain(
 				"If a post above is @verifier's sign-off after the workers' last changes, call swarm_finish now.",
@@ -5120,6 +5170,9 @@ describe("turns cut short, with real Pi children", () => {
 			);
 			// It had read the board, so no post is new to it.
 			expect(resumed!.lastUser).not.toContain("New posts for you");
+			// The new process makes the same prompt, and knows what to do about what wakes it.
+			expect(resumed!.system).toBe(mine()[0]!.system);
+			expect(resumed!.lastUser).toMatch(/\n\nRead the board first; .* and finish with swarm_wait\.$/);
 			const context = JSON.stringify(resumed!.messages);
 			expect(context).toContain("New posts for you on the swarm board: #");
 			expect(context).toContain("Build reader.py");
