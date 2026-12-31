@@ -71,6 +71,47 @@ export function wholeOf(folders: readonly (readonly [member: string, dir: string
 	return files.length > 1 ? files.findLast(([, its]) => files.every(([, f]) => has(its, f)))?.[0] : undefined;
 }
 
+/** The project's folder is this many levels above a member's: <project>/.pi/swarms/<run>/folders/<id>. */
+const LEVELS_UP = 5;
+
+/**
+ * A way up from a file, as programs write one: `../..`, `"..", ".."`, `parents[2]`, `.parent.parent.parent`,
+ * `dirname(dirname(dirname(`. A row of dots is none.
+ */
+const WAY_UP =
+	/(?:(?<!\.)\.\.(?!\.)[\s"'`,/\\+]*)+|\bparents\[(\d+)\]|(?:\.parent\b\s*)+|(?:\bdirname\(\s*(?:\w+\.)*)+/g;
+
+/** Larger files are data, not programs. */
+const PROGRAM_BYTES = 1 << 20;
+
+/**
+ * The files of a member's folder `dir`, as `path:line`, that name the project's files by a path that does
+ * not hold where the run's end puts them: up through the run's folder, or by the full path of the project,
+ * which only this computer has. As far as their text shows it.
+ */
+export function boundToRun(dir: string, paths: Iterable<string>, project: string | undefined): string[] {
+	const full =
+		project && project !== sep && new RegExp(`(?<![\\w./-])${project.replace(/[^\w/]/g, "\\$&")}(?![\\w.-])`);
+	const found: string[] = [];
+	for (const path of paths) {
+		if (statSync(join(dir, path)).size > PROGRAM_BYTES) continue;
+		const text = readFileSync(join(dir, path), "utf8");
+		if (text.includes("\0")) continue;
+		const depth = path.split("/").length - 1;
+		const up = [...text.matchAll(WAY_UP)].find(([way, parents]) => {
+			// The first .parent or dirname() is only the file's own folder.
+			const levels = parents
+				? Number(parents)
+				: way.split(/\.\.|parent|dirname/).length - (way.startsWith("..") ? 1 : 2);
+			return levels >= LEVELS_UP && levels > depth;
+		});
+		const run = text.search(/\.pi[/\\]swarms[/\\]/);
+		const at = [up?.index ?? -1, run, full ? text.search(full) : -1].filter((i) => i >= 0);
+		if (at.length) found.push(`${path}:${text.slice(0, Math.min(...at)).split("\n").length}`);
+	}
+	return found;
+}
+
 /** One hash of a folder's files (folderFiles), by relative path and content, whatever folder holds them. */
 export function stateOf(files: ReadonlyMap<string, string>): string {
 	const hash = createHash("sha256");

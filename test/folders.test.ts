@@ -10,9 +10,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { collectFolder, folderFiles, folderState, wholeOf } from "../src/controller/folders.ts";
+import { boundToRun, collectFolder, folderFiles, folderState, wholeOf } from "../src/controller/folders.ts";
 
 const dir = (name: string) => realpathSync(mkdtempSync(join(tmpdir(), `swarm-${name}-`)));
 
@@ -25,6 +25,67 @@ function setup() {
 	const root = dir("project");
 	return { from, root, to: join(root, "swarm-output", "run", "worker-1") };
 }
+
+describe("paths that hold only while a member's files are in the run's folder", () => {
+	const PROJECT = "/home/u/vendas (2026)";
+	/** Where such a path is found in a file with this text, at `path` in a member's folder. */
+	const found = (text: string, path = "report.py", project = PROJECT) => {
+		const from = dir("bound");
+		mkdirSync(dirname(join(from, path)), { recursive: true });
+		writeFileSync(join(from, path), text);
+		return boundToRun(from, folderFiles(from).keys(), project);
+	};
+
+	it.each([
+		// As a small model wrote it. It ran in its folder and in the verifier's, and nowhere else.
+		"p = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..', '..', 'sales.csv')",
+		'open("../../../../../sales.csv")',
+		'const p = path.join(\n\t__dirname,\n\t"..",\n\t"..",\n\t"..",\n\t"..",\n\t"..",\n\t"sales.csv");',
+		'p = Path(__file__).resolve().parents[5] / "sales.csv"',
+		'p = Path(__file__).parent.parent.parent.parent.parent.parent / "sales.csv"',
+		"d = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))))",
+		'open("/home/u/vendas (2026)/sales.csv")',
+		"cd /home/u/vendas (2026) && python3 report.py",
+		'open(root + "/.pi/swarms/r1/folders/worker-1/table.csv")',
+	])("finds %s", (line) => {
+		const first = line.split("\n").findIndex((l) => l.includes(".."));
+		expect(found(`import os\n${line}\n`)).toEqual([`report.py:${2 + Math.max(first, 0)}`]);
+	});
+
+	it.each([
+		'open("sales.csv")',
+		'open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sales.csv"))',
+		// Up to the run's folder and no further, which is no way to the project: its author sees that it fails.
+		'open("../../../../sales.csv")',
+		'p = Path(__file__).parent.parent.parent.parent.parent / "sales.csv"',
+		"p = Path(__file__).parents[4]",
+		"d = os.path.dirname(os.path.dirname(__file__))",
+		'expect(normalize("../../a")).toBe("../../a")',
+		"Loading.............. done",
+		"const all = [...a, ...b, ...c, ...d, ...e, ...f]; for i in 0..1 { 2..3; 4..5; 6..7; 8..9 }",
+		'open("/home/u/vendas (2026)-old/sales.csv")',
+		'open("/home/u/vendas (2026).csv")',
+		'open("/srv/home/u/vendas (2026)/sales.csv")',
+		'open("/home/u/vendas 20265/sales.csv")',
+	])("does not find %s", (line) => {
+		expect(found(`import os\n${line}\n`)).toEqual([]);
+	});
+
+	it("takes a way up within the member's own folder for what it is", () => {
+		const up = (n: number) => `import x from "${"../".repeat(n)}lib/x.ts";\n`;
+		expect(found(up(5), "a/b/c/d/e/f.ts")).toEqual([]);
+		expect(found(up(6), "a/b/c/d/e/f.ts")).toEqual(["a/b/c/d/e/f.ts:1"]);
+		expect(found(up(5), "a/f.ts")).toEqual(["a/f.ts:1"]);
+	});
+
+	it("leaves out data, and a project that is the top of the disk", () => {
+		const line = 'open("/home/u/vendas (2026)/sales.csv")\n';
+		expect(found(`${line}\0`)).toEqual([]);
+		expect(found(line + "x".repeat(1 << 20))).toEqual([]);
+		expect(found("a = b / c\nopen('/ sales.csv')\n", "report.py", "/")).toEqual([]);
+		expect(found("open('../../../../../sales.csv')\n", "report.py", "/")).toEqual(["report.py:1"]);
+	});
+});
 
 describe("collecting member folders", () => {
 	it("copies every file and keeps what is already there", () => {

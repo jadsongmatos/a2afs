@@ -354,6 +354,17 @@ describe("the copy that a member sends", () => {
 		for (const none of ["", undefined])
 			await expect(copyNow(none, dir)).rejects.toThrow("Post not sent: you have no work of your own here");
 	});
+
+	it("says, without git, which of its paths do not hold once the files leave its folder", async () => {
+		const dir = tempDir();
+		save(join(dir, "a.py"), "open('data.csv')\n");
+		save(join(dir, "report.py"), "import os\nopen('../../../../../data.csv')\n");
+		save(join(dir, "test_report.py"), "open('/home/u/sales/data.csv')\n");
+		expect(await copyNow("files", dir, "/home/u/sales")).toEqual({
+			copy: `files ${filesState(dir)}`,
+			note: "The run's end takes your files out of this folder, into the user's project, and there these paths do not hold: report.py:2, test_report.py:1. Where a program or a test reads by one, name that file from the top of the project (data.csv), not by a way up or its full path, and send a new copy. To run a program as the user will, from the top of the project, put it and the project's files that it reads in one folder: mkdir -p $TMPDIR/try && cp -r . /home/u/sales/<file> $TMPDIR/try && cd $TMPDIR/try && <the command>.",
+		});
+	});
 });
 
 describe("what the agents of a run open to each other", { timeout: 60_000 }, () => {

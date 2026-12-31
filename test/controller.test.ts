@@ -3786,6 +3786,32 @@ describe("SwarmController with real Pi children", () => {
 		const idle = (r: Parameters<Script>[0]) => (r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" });
 		const everyoneParked = (c: SwarmController) => ["worker-1", "worker-2", "verifier"].every((id) => parked(c, id));
 
+		it("a worker hears that a path in the files that it sends holds only in the run's folder", async () => {
+			const cwd = mkdtempSync(join(tmpdir(), "swarm-norepo-"));
+			writeFileSync(join(cwd, "sales.csv"), "TOTAL-12\n");
+			const c = controller(cwd, {}, [], undefined, undefined, { plan: folderTeam() });
+			const program = `cat "$(dirname "$0")/../../../../../sales.csv"`;
+			hook = (r) => {
+				if (r.member === "worker-1" && r.step === 1)
+					return { tool: "bash", args: { command: `echo '${program}' > report.sh && bash report.sh` } };
+				if (r.member === "worker-1" && r.step === 2)
+					return { tool: "post_message", args: { text: "@verifier here it is", copy: true } };
+				return r.member === "coordinator" ? undefined : idle(r);
+			};
+			try {
+				await c.start();
+				await until(() => c.board.entries.some((e) => e.copy) && everyoneParked(c), 60_000, "the copy");
+				const seen = JSON.stringify(stub.requests.filter((r) => r.member === "worker-1").at(-1)!.messages);
+				// It did work in its folder.
+				expect(seen).toContain("TOTAL-12");
+				expect(seen).toContain("there these paths do not hold: report.sh:1.");
+				expect(seen).toContain(`cp -r . ${cwd}/<file> $TMPDIR/try`);
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 90_000);
+
 		it("a worker that hands off to another worker, as its brief says, does not hold up the finish", async () => {
 			// nogit trial 1: worker-1's brief said "then @mention @worker-2", so it never posted to the
 			// verifier, and the finish was refused for want of its handoff although the verifier had signed

@@ -1,7 +1,15 @@
 // The bash guardrail, on commands Qwen3.5-9B members ran in two real runs of the README's
 // word-count example (paths adapted), and on what each rule must still allow.
 import { execFileSync } from "node:child_process";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +17,7 @@ import { describe, expect, it, vi } from "vitest";
 import { bashRefusal, changesRefusal, type GuardContext, othersRefusal, parseBash } from "../src/guard.ts";
 import { othersFiles, usersFiles } from "../src/home.ts";
 import { closedWork, copyPath, emptyNs, nsFile, nsText } from "../src/ns.ts";
-import { landsAt } from "../src/paths.ts";
+import { asTheUserRuns, landsAt } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompts.ts";
 
 const root = mkdtempSync(join(tmpdir(), "swarm-guard-"));
@@ -86,7 +94,9 @@ describe("bashRefusal: what the recorded runs did", () => {
 	it("refuses leaving the workspace for the user's checkout", () => {
 		expect(refused(`cd ${root} && git checkout -b temp-main ce1af49`)).toMatch(/Refused: cd .* leaves your workspace/);
 		expect(refused(`cd ${root} && git switch --detach && git log --oneline -5`)).toMatch(/leaves your workspace/);
-		expect(refused(`cd ${root} && python3 -m unittest -v test_wordcount`)).toMatch(/leaves your workspace/);
+		expect(refused(`cd ${root} && python3 -m unittest -v test_wordcount`)).toMatch(
+			/leaves your workspace.*\(cat <path>\), and to see another commit use git show <sha>:<file> or git checkout --detach <sha> in your own workspace\.$/,
+		);
 		expect(refused(`cd ${root} && rm -f test_wordcount.py wordcount.py && git status`)).toMatch(/leaves/);
 		// Another member's worktree is not this member's either.
 		expect(refused(`cd ${join(runDir, "worktrees", "worker-1")} && git checkout --detach`)).toMatch(/leaves/);
@@ -699,6 +709,40 @@ describe("bashRefusal: the no-git verifier's flow, as its prompt describes it", 
 		// Not flattened to the top of the verifier's folder, and copied twice without nesting.
 		expect(existsSync(join(own, "wordcount"))).toBe(false);
 		expect(existsSync(join(own, "src", "wordcount", "wordcount"))).toBe(false);
+	});
+
+	it("the prompt's recipe runs a program as the user will, and a refused cd to the project gives it too", () => {
+		const project = realpathSync(mkdtempSync(join(tmpdir(), "swarm-nogit-try-")));
+		const itsRun = join(project, ".pi", "swarms", "r1");
+		const [own, tmp] = [join(itsRun, "folders", "worker-1"), join(itsRun, "scratch", "worker-1")];
+		for (const d of [own, tmp, join(project, "docs")]) mkdirSync(d, { recursive: true });
+		writeFileSync(join(project, "data.csv"), "12\n");
+		writeFileSync(join(own, "right.sh"), "cat data.csv\n");
+		writeFileSync(join(own, "climbs.sh"), `cat "$(dirname "$0")/../../../../../data.csv"\n`);
+		const env = { ...process.env, TMPDIR: tmp };
+		const folder: GuardContext = { cwd: own, scratch: tmp, env, project };
+		const bash = (command: string) =>
+			execFileSync("bash", ["-c", command], { cwd: own, env, encoding: "utf8", stdio: "pipe" });
+
+		const recipe = /`(mkdir -p \$TMPDIR\/try [^`]*)`/.exec(loadPrompts(project, {}).sections["team (no git)"]!)![1]!;
+		expect(asTheUserRuns("<the project folder>")).toContain(`: ${recipe}.`);
+		const as = (command: string) =>
+			recipe.replace("<the project folder>/<file>", join(project, "data.csv")).replace("<the command>", command);
+		for (const command of [as("bash right.sh"), as("bash climbs.sh")])
+			expect(refused(command, folder), command).toBeUndefined();
+		// Twice, since it is run again after each change.
+		for (const _ of [1, 2]) expect(bash(as("bash right.sh"))).toBe("12\n");
+		// The way up works where the program was made, which is why its author sent it, and not as the user runs it.
+		expect(bash("bash climbs.sh")).toBe("12\n");
+		expect(() => bash(as("bash climbs.sh"))).toThrow(/No such file/);
+
+		const leaves = (dir: string) =>
+			`Refused: cd ${dir} leaves your workspace (${own}) or your scratch folder ($TMPDIR, ${tmp}). Run every command there; to read files elsewhere, name them by path (cat <path>).`;
+		for (const dir of [project, join(project, "docs")])
+			expect(refused(`cd ${dir} && bash ${own}/right.sh`, folder)).toBe(`${leaves(dir)} ${asTheUserRuns(project)}`);
+		// Elsewhere there is nothing that the user will run it with, and without git there are no commits to look at.
+		for (const dir of ["/opt", join(itsRun, "copies", "worker-2", "0123")])
+			expect(refused(`cd ${dir} && ls`, folder)).toBe(leaves(dir));
 	});
 });
 

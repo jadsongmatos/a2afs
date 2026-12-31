@@ -444,7 +444,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			said.check(params);
 			const work = asked(params);
 			printed.check({ text: params.text, ...work });
-			const sent = params.copy ? await copyNow(process.env[ENV.copies]) : undefined;
+			const sent = params.copy
+				? await copyNow(process.env[ENV.copies], process.cwd(), process.env[ENV.project])
+				: undefined;
 			const { entry, note } = await board.post({
 				text: params.text,
 				...(params.to ? { to: params.to.flatMap(namesIn) } : {}),

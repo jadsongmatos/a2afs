@@ -121,6 +121,8 @@ Your brief: {{brief}}
 
 There are no branches or commits: each member's work is the files in its own folder, and a file counts once it is saved there. Write only in your own folder.
 
+Your folder does not have the project's own files, and your files leave it when the run ends: the user runs them from the top of the project. So in a program or a test, name the project's files from there (`data.csv`), never by a way up from your folder (`../..`) or by their full path. To run it as the user will, put it and what it reads together in your scratch folder: `mkdir -p $TMPDIR/try && cp -r . <the project folder>/<file> $TMPDIR/try && cd $TMPDIR/try && <the command>`.
+
 How each role works here:
 
 - A worker saves small working steps in its own folder often. When a piece is ready for checking, it posts to @{{verifier}} with `copy` true and names the files.

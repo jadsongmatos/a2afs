@@ -42,6 +42,10 @@ export function ownCopy(abs: string, cwd: string, root: string | undefined): str
 	return rel && `It is in the user's own copy of the project, not in yours: use ${join(cwd, rel)} instead.`;
 }
 
+/** Without git, how a member runs its files with those of the project, `root`, which its folder does not have. */
+export const asTheUserRuns = (root: string): string =>
+	`To run a program as the user will, from the top of the project, put it and the project's files that it reads in one folder: mkdir -p $TMPDIR/try && cp -r . ${root}/<file> $TMPDIR/try && cd $TMPDIR/try && <the command>.`;
+
 /** A path as a shell reads it, with ~ for the home folder. */
 export function shellPath(path: string, home = homedir()): string {
 	const short = inside(home, path) && path !== home ? `~${path.slice(home.length)}` : path;

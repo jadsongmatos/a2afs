@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { inside, landsAt, ownCopy } from "./paths.ts";
+import { asTheUserRuns, inProject, inside, landsAt, ownCopy } from "./paths.ts";
 
 export interface GuardContext {
 	/** The member's workspace: its worktree, or its own folder. */
@@ -789,10 +789,14 @@ export function bashRefusal(command: string, ctx: GuardContext): string | undefi
 	const sharedConfig = (what: string) =>
 		`Refused: ${what} writes the repository's config, which the user's checkout shares. Leave git's settings, remotes and upstreams as they are: land work with git push . HEAD:${team}, and if the push is refused, rebase and try again, or ask on the board.`;
 
-	const cdRefusal = (abs: string, w: Word | undefined): string | undefined =>
-		allowed(abs)
-			? undefined
-			: `Refused: cd ${w ? `${shown(w)} ` : ""}leaves ${where}. Run every command there; to read files elsewhere, name them by path (cat <path>), and to see another commit use git show <sha>:<file> or git checkout --detach <sha> in your own workspace.${latestHint()}`;
+	const cdRefusal = (abs: string, w: Word | undefined): string | undefined => {
+		if (allowed(abs)) return undefined;
+		const elsewhere = "Run every command there; to read files elsewhere, name them by path (cat <path>)";
+		const how = ctx.refs
+			? `${elsewhere}, and to see another commit use git show <sha>:<file> or git checkout --detach <sha> in your own workspace.${latestHint()}`
+			: `${elsewhere}.${ctx.project && (inProject(abs, ctx.project) || landsAt(abs) === landsAt(ctx.project)) ? ` ${asTheUserRuns(ctx.project)}` : ""}`;
+		return `Refused: cd ${w ? `${shown(w)} ` : ""}leaves ${where}. ${how}`;
+	};
 
 	const gitRefusal = (all: Word[]): string | undefined => {
 		const { dir, pins, to, words } = gitIn(all);
