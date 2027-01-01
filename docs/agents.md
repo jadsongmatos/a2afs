@@ -15,7 +15,7 @@ An agent makes its prompt when it starts, from these parts:
 | Its other projects                                     | The agent's own to look up, when it works [in several projects at once](#an-agent-in-several-projects): which they are, and each one's goal |
 
 - **A run only tells facts.** It writes them to a file for each member, `.pi/swarms/<run-id>/facts/<id>`, just before that member starts. A member that joins later, or starts again, gets them as they are then. A member that can't read them does not start.
-- **Its other projects are the one part that changes** while the agent works. It looks them up at the start of each turn, and is told when one starts or ends.
+- **Its other projects are the one part that changes** while the agent works. It looks them up at the start of each turn, and is told when one starts or ends. In the middle of a turn, what it reads on the board says so.
 - **When a post wakes an agent,** the run says which posts are new. What to do about them, the agent adds itself.
 - **Each board tool says itself what it does.**
 - **The run speaks for itself only about its time and its end:** that the team should look for more to do (`keepGoing`), that the time is nearly up, and that the run is ending.
@@ -103,8 +103,8 @@ Your session is then `@worker-1`, in whatever folder you open Pi, and Pi's foote
 
 An agent can work in several projects at the same time, each in a Pi of its own. The `worker-1` of a run in `~/site` and the `worker-1` of a run in `~/docs` are one agent, with one SOUL.md, memory.md, key and mailbox. Each run has a process of its own for it, whose cost counts in that run alone.
 
-- **It knows which projects it works in.** Each of its processes looks at the start of every turn for the agent's other runs on this computer, and has them in its prompt, each by its folder and its goal. So it can tell you where else it works, and it is told to do in each project only what is asked for there. When one of those runs starts or ends, it knows at its next turn.
-- **It can look up how it stands there.** When it asks `whois` for its own name, it gets what it is doing in each of its other projects now, and its open tasks there.
+- **It knows which projects it works in.** Each of its processes looks at the start of every turn for the agent's other runs on this computer, and has them in its prompt, each by its folder and its goal. So it can tell you where else it works, and it is told to do in each project only what is asked for there. When one of those runs starts or ends, it knows at its next turn, or once it reads the board in the one that is going on.
+- **It can look up how it stands there.** When it asks `whois` for its own name, it gets what it is doing in each of its other projects now, and its open tasks there, or that it is in no other.
 - **It does not see there what it does here.** Each process has a conversation of its own. Only its notes go along, and its process reads them when it starts: a note that it keeps in `~/site` is in its prompt in `~/docs` from the next run on. Each note says which project it is from, as in `- 2027-01-01 in ~/site: The tests need Docker`.
 - **Nothing that it keeps is lost** when both processes write at once. Notes are added at the end of memory.md, and the key and the contacts change under a lock, `<file>.lock`.
 - **What you type to it, `@worker-1 …`, goes to its run in the folder Pi is open in.** When it has none there, and is in several others, Pi asks which one you mean, with the one you said last first. If you say none, nothing is sent, and the text is back where you type. A shell cannot be asked: `pi -p` sends nothing then, and says in which folders the agent is.

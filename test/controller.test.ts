@@ -2193,24 +2193,32 @@ describe("SwarmController with real Pi children", () => {
 			startRun({ dir, env, registry: Registry.forAgentDir(dir), remove() {} }, ["worker-1"], { project, goal });
 		const docs = await beside("/home/me/docs", "Document the registry");
 		let notes: Awaited<ReturnType<typeof beside>> | undefined;
+		let later: ReturnType<typeof beside> | undefined;
 		const from = stub.requests.length;
 		hook = (r) => {
 			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
 			if (r.member !== "worker-1") return undefined;
+			if (r.turn === 3 && (r.step === 0 || r.step === 2)) {
+				// A run with it starts while its turn goes on, and ends in the same turn.
+				if (r.step === 0) later = beside("/home/me/later", "Sort the rest");
+				else void later!.then((run) => run.end());
+				const up = `${r.step ? "! " : ""}grep -q /home/me/later ${join(dir, "ndb", "presence")}`;
+				return { tool: "bash", args: { command: `for i in $(seq 100); do ${up} && exit; sleep 0.1; done; exit 1` } };
+			}
+			// What comes before it parks is handed to it in place of that.
+			if (r.turn === 3 && r.step === 3) c.post({ to: ["worker-1"], text: "One more thing" });
 			if (r.step === 0) return { tool: "whois", args: { name: "@worker-1" } };
 			return r.step === 1 ? { tool: "read_board" } : { tool: "swarm_wait" };
 		};
 		const c = controller(cwd);
-		/** What worker-1 is told at the start of its turn `n`: the other projects, and what its whois answers. */
+		/** What worker-1 is told in its turn `n`: the other projects at its start, and what its tools answer, in their order. */
 		const turn = async (n: number) => {
-			const at = (step: number) =>
-				stub.requests.slice(from).find((r) => r.member === "worker-1" && r.turn === n && r.step === step);
-			await until(() => at(1) !== undefined, 30_000, `worker-1's turn ${n}`);
+			const steps = () => stub.requests.slice(from).filter((r) => r.member === "worker-1" && r.turn === n);
+			await until(() => steps().length > 2, 30_000, `worker-1's turn ${n}`);
 			await until(() => parked(c, "worker-1"), 20_000, "parked");
-			return {
-				told: /<projects>\n(.*?)\n<\/projects>/s.exec(at(0)!.system)?.[1],
-				whois: JSON.stringify(at(1)!.messages.at(-1)!.content),
-			};
+			const [first, ...more] = steps();
+			const answers = more.map((r) => JSON.stringify(r.messages.at(-1)!.content));
+			return { told: /<projects>\n(.*?)\n<\/projects>/s.exec(first!.system)?.[1], whois: answers[0]!, answers };
 		};
 		try {
 			await c.start();
@@ -2236,7 +2244,19 @@ describe("SwarmController with real Pi children", () => {
 			c.post({ to: ["worker-1"], text: "And now?" });
 			const third = await turn(2);
 			expect(third.told).toBeUndefined();
-			expect(third.whois).not.toContain("at work in");
+			expect(third.whois).toContain("You are at work in no other project now.");
+			// A turn keeps the prompt that it began with. What it reads on the board says what has changed since.
+			c.post({ to: ["worker-1"], text: "In which projects do you work now?" });
+			const fourth = await turn(3);
+			expect(fourth.told).toBeUndefined();
+			expect(fourth.answers[1]).toMatch(
+				/In which projects do you work now\?.*Your other projects have changed since this turn began\. You are at work in another project .*- \/home\/me\/later: Sort the rest/,
+			);
+			expect(fourth.answers[3]).toMatch(
+				/so you are not parked:.*One more thing.*Your other projects have changed since this turn began\. You are at work in no other project now\./,
+			);
+			const others = [first, second, third].flatMap((t) => t.answers);
+			expect(others.filter((a) => a.includes("Your other projects have changed"))).toEqual([]);
 			// Nobody else works elsewhere, and is told nothing of it.
 			expect(stub.requests.slice(from).some((r) => r.member !== "worker-1" && r.system.includes("<projects>"))).toBe(
 				false,
@@ -2246,6 +2266,7 @@ describe("SwarmController with real Pi children", () => {
 			await c.stop();
 			await docs.end();
 			await notes?.end();
+			await (await later)?.end();
 		}
 	}, 120_000);
 

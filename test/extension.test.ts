@@ -2828,6 +2828,16 @@ describe("what the user types, and the user's mail", () => {
 			/^who is @coordinator\n\nYou are at work in other projects too, in other processes of yours:\n\n- \/home\/me\/site: now waiting/,
 		);
 		expect(await whois("worker-1")).toBe("who is worker-1");
+		// A run with it that starts while its turn goes on is told with the board, once.
+		const board = async () => (await f.tool("read_board", {})).content[0]!.text;
+		expect(await board()).not.toContain("Your other projects have changed");
+		const h = { dir: agentFolder, env: { ...process.env, ...host }, registry: Registry.forAgentDir(agentFolder) };
+		const later = await startRun({ ...h, remove() {} }, ["ana"], { project: "/home/me/later" });
+		onTestFinished(() => later.end());
+		expect(await board()).toMatch(
+			/Your other projects have changed since this turn began\. .*- \/home\/me\/later, as @ana/s,
+		);
+		expect(await board()).not.toContain("Your other projects have changed");
 	});
 
 	it("is for the project that the user says, when the agent is in the runs of several", async () => {

@@ -469,6 +469,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const self = sessionAgent(pi);
 		/** The other projects that it works in at the same time, as a member or as another session's coordinator. */
 		const projects = new OtherProjects();
+		/** What those go by: its names here, in the run that it coordinates too, and where it is. */
+		const asHere = (ctx: ExtensionContext): Parameters<OtherProjects["section"]> => {
+			const swarm = running();
+			return [
+				[...new Set([self.id, ...(swarm ? [sessionOf(swarm.snapshot().plan)] : [])])],
+				{ ...(swarm ? { run: swarm.runId } : {}), folder: ctx.cwd },
+			];
+		};
 		const startedCards = new Set<string>();
 		let trayHidden = false;
 		let trayTui: TUI | undefined;
@@ -1471,9 +1479,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				options.sections.swarm = alwaysPrompt({ git, coordinator: policy.coordinator, ...self.forPlan(), here });
 			}
 			// Last, since it is what changes: a model then has the rest of the prompt in its cache.
-			const swarm = running();
-			const ids = [...new Set([self.id, ...(swarm ? [sessionOf(swarm.snapshot().plan)] : [])])];
-			const elsewhere = await projects.section(ids, { ...(swarm ? { run: swarm.runId } : {}), folder: ctx.cwd });
+			const elsewhere = await projects.section(...asHere(ctx));
 			if (elsewhere) options.sections.projects = elsewhere;
 			const content = self.mail(running() !== undefined);
 			if (content) return { message: { customType: "swarm-mail", content, display: true } };
@@ -1555,7 +1561,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			defaultActive: false,
 			parameters: Type.Object({ after: Type.Optional(Type.Number()), limit: Type.Optional(Type.Number()) }),
 			executionMode: "sequential",
-			async execute(_id, params) {
+			async execute(_id, params, _signal, _update, ctx) {
 				const page = needLive().read(params.after, params.limit);
 				// Every page is returned whole. It is a wait when it is empty, or when this turn already read
 				// the same position and nothing newer has been posted since: polling. Paging through
@@ -1564,7 +1570,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				const last = page.entries.at(-1)?.seq ?? 0;
 				const polled = pagesThisTurn.has(at) && pagesThisTurn.get(at)! >= last;
 				pagesThisTurn.set(at, last);
-				const shown = formatPage(page, live?.ns);
+				const news = await projects.news(...asHere(ctx));
+				const shown = [formatPage(page, live?.ns), ...(news ? [news] : [])].join("\n\n");
 				if (page.entries.length && !polled) return { content: text(shown), details: {} };
 				const w = waited(
 					page.entries.length

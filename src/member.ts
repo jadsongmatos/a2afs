@@ -188,12 +188,13 @@ export const INTRODUCES =
 /** The whois tool's texts, for members and the coordinator. */
 export const WHOIS = {
 	description:
-		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it.",
+		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it. With your own name, it says in which other projects you are at work now, and how you stand there.",
 	snippet: "Look up who a name on the board is",
 	guidelines: [
 		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
+		"Use whois with your own name before you say in which projects you work now: your notes do not know.",
 	],
-	name: "The name, such as worker-1 or @user",
+	name: "The name, such as worker-1 or @user, or your own",
 	neither: "Give a name to look up, or a skill.",
 	skill: "In place of a name: a skill, such as worker, for the agents that have it, in this run and outside it",
 } as const;
@@ -311,6 +312,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 	};
 	// It may be in the runs of other projects at the same time, each with a process of its own for it (projects.ts).
 	const projects = new OtherProjects();
+	/** Posts as it reads them in the middle of a turn: with what has changed in its other projects meanwhile. */
+	const withNews = async (posts: string, note?: string) =>
+		withNote(withNote(posts, note), await projects.news([member], { run: runId }));
 	pi.on("before_agent_start", async (event) => {
 		void meet();
 		void sign().catch(() => {});
@@ -519,7 +523,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		async execute(_id, params) {
 			const { page, note } = await board.read(params.after, params.limit);
 			await learn(page.entries);
-			return { content: text(withNote(formatPage(page, ns), note)), details: { last: page.last } };
+			return { content: text(await withNews(formatPage(page, ns), note)), details: { last: page.last } };
 		},
 	});
 
@@ -545,7 +549,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				// A mention landed while we were finishing: hand it over instead of parking.
 				return {
 					content: text(
-						withNote(
+						await withNews(
 							`New posts for you, so you are not parked:\n\n${reply.unread.map((e) => formatEntry(e, ns)).join("\n\n")}`,
 							reply.note,
 						),

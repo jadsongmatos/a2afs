@@ -73,6 +73,43 @@ Other processes of yours do that work, each in a conversation of its own: you do
 		expect(await mine.section(["worker-1"], here)).toBeUndefined();
 	});
 
+	it("are told in the middle of a turn too, once, when they have changed since it began", async () => {
+		const h = host();
+		const site = await run(h, ["worker-1", "helper"], SITE, "Put up the page");
+		const mine = new OtherProjects(h.env);
+		const here = { run: idOf(site) };
+		const news = () => mine.news(["worker-1"], here);
+		expect(await news()).toBeUndefined();
+		// Its turn begins while it is nowhere else. Then a run with it starts, and after that ends.
+		expect(await mine.section(["worker-1"], here)).toBeUndefined();
+		const docs = await run(h, ["worker-1"], DOCS, "Document the registry");
+		expect(await news()).toMatch(
+			new RegExp(
+				`^Your other projects have changed since this turn began\\. You are at work in another project at the same time as here:\n\n- ${DOCS}: Document the registry\n\nAnother process`,
+			),
+		);
+		expect(await news()).toBeUndefined();
+		await docs.end();
+		expect(await news()).toBe(
+			"Your other projects have changed since this turn began. You are at work in no other project now.",
+		);
+		expect(await news()).toBeUndefined();
+		// What it has in its prompt is no news, nor is another order of the same runs.
+		const notes = await run(h, ["worker-1"], "/home/ana/notes", "Sort them");
+		const talk = await run(h, ["worker-1"], "/home/ana/talk", "Write it");
+		expect(await mine.section(["worker-1"], here)).toContain(
+			"- /home/ana/notes: Sort them\n- /home/ana/talk: Write it\n",
+		);
+		const card = memberCard({ id: "worker-1", role: "worker", brief: "" }, { version: "0.1.0", addr: notes.addr });
+		const pubkey = makeKey("worker-1", h.env);
+		await h.registry.register(idOf(notes), [{ id: "worker-1", card: { ...card, pubkey } }], "/home/ana/notes");
+		expect(await news()).toBeUndefined();
+		await talk.end();
+		expect(await news()).toContain(
+			"You are at work in another project at the same time as here:\n\n- /home/ana/notes: ",
+		);
+	});
+
 	it("are told by both names to who coordinates and is a member elsewhere too", async () => {
 		const h = host();
 		const site = await run(h, ["coordinator", "helper"], SITE, "Put up the page");
@@ -113,7 +150,7 @@ Other processes of yours do that work, each in a conversation of its own: you do
 		await run(h, ["default"], DOCS, "Document the registry");
 		const mine = new OtherProjects(h.env);
 		expect(await mine.section(["default"], { folder: SITE })).toBeUndefined();
-		expect(await mine.standing("default", { folder: SITE })).toBeUndefined();
+		expect(await mine.standing("default", { folder: SITE })).toBe("You are at work in no other project now.");
 
 		const pubkey = makeKey("far-1", h.env);
 		const card = memberCard({ id: "far-1", role: "worker", brief: "" }, { version: "0.1.0", addr: "unix!/tmp/none" });
@@ -169,7 +206,7 @@ describe("whois of one's own name", () => {
 		const site = await run(h, ["worker-1", "helper"], SITE, "Put up the page");
 		const mine = new OtherProjects(h.env);
 		const here = { run: idOf(site) };
-		expect(await mine.standing("worker-1", here)).toBeUndefined();
+		expect(await mine.standing("worker-1", here)).toBe("You are at work in no other project now.");
 
 		let state: MemberState = "waiting";
 		const docs = await run(h, ["coordinator", "worker-1", "friend"], DOCS, "Document the registry.", {

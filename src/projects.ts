@@ -3,7 +3,9 @@
 // are there, its process looks at the start of each turn for its name among the runs that are up on this computer
 // (registry.ts), and asks each what it is for, by its file `goal` (board/files.ts). The agent has them in its
 // prompt, in a section of their own. That changes only when one of those runs starts or ends, and Pi tells the
-// model then. How the agent stands in each is for its whois to say, when it looks up its own name.
+// model then. A turn can be long, and its prompt stays as it was when it began: what the agent reads on the board
+// in the middle of one comes with what has changed since. How the agent stands in each is for its whois to say,
+// when it looks up its own name.
 //
 // A folder's default agent is that folder's alone, with the SOUL.md and notes that it has in there
 // (default-agent.ts). It is in no other project, whatever default agents are up elsewhere.
@@ -59,6 +61,13 @@ const goalIn = async (c: Client): Promise<string> => {
 	return goal.length > GOAL_MAX ? `${goal.slice(0, GOAL_MAX).trimEnd()}…` : goal;
 };
 
+/** Which runs these are, to see whether one has come or gone. Their order is none: a run that gets a member more goes last. */
+const named = (others: readonly Other[]): string =>
+	others
+		.map((o) => `${o.id} ${o.addr}`)
+		.sort()
+		.join("\n");
+
 /** The other runs as the start of a sentence has them, and a line for each. */
 const atWork = (others: readonly Other[], when: string, lines: readonly string[]): string => {
 	const what = others.some((o) => o.same) ? "run" : "project";
@@ -66,10 +75,15 @@ const atWork = (others: readonly Other[], when: string, lines: readonly string[]
 	return `You are at work in ${which} ${when}:\n\n${lines.map((l) => `- ${l}`).join("\n")}`;
 };
 
+/** What an agent is told when it is in no other run. */
+const NOWHERE = "You are at work in no other project now.";
+
 /** What an agent's process knows of the other runs that the agent is in. */
 export class OtherProjects {
 	/** What each run is for, by its address: asked once, since it stays the same. */
 	private readonly goals = new Map<string, string>();
+	/** Those that the agent was last told of. */
+	private told = "";
 
 	constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
 
@@ -109,6 +123,7 @@ export class OtherProjects {
 	 */
 	async section(ids: readonly MemberId[], here: Here): Promise<string | undefined> {
 		const others = this.others(ids, here);
+		this.told = named(others);
 		if (!others.length) return undefined;
 		const lines = await Promise.all(
 			others.map(async ({ id, addr, where }) => {
@@ -126,10 +141,16 @@ export class OtherProjects {
 		return `${atWork(others, "at the same time as here", lines)}\n\n${theirs} Do only the work here that is asked for here. ${look}`;
 	}
 
-	/** How the agent `id` stands in its other runs now, for its whois of its own name, or undefined when it is in none. */
-	async standing(id: MemberId, here: Here): Promise<string | undefined> {
+	/** What has changed since the agent was last told of its other projects, for what it reads in the middle of a turn, or undefined when nothing has. */
+	async news(ids: readonly MemberId[], here: Here): Promise<string | undefined> {
+		if (named(this.others(ids, here)) === this.told) return undefined;
+		return `Your other projects have changed since this turn began. ${(await this.section(ids, here)) ?? NOWHERE}`;
+	}
+
+	/** How the agent `id` stands in its other runs now, for its whois of its own name. */
+	async standing(id: MemberId, here: Here): Promise<string> {
 		const others = this.others([id], here);
-		if (!others.length) return undefined;
+		if (!others.length) return NOWHERE;
 		const lines = others.map(async ({ addr, where }) => {
 			const said = await asked(addr, async (c) => {
 				const [goal, status, ndb] = await Promise.all([
