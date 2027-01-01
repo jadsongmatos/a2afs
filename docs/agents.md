@@ -26,6 +26,7 @@ To change how agents work:
 
 - **all agents of a project:** write it in the project's `AGENTS.md`;
 - **one agent, in every project:** write it in that agent's [SOUL.md](#soulmd-and-memorymd);
+- **one agent, in one project:** [clone it](#an-agent-for-one-project-only), and write it in the clone's SOUL.md;
 - **limits,** such as time, cost and posts: use the [settings](#settings).
 
 Earlier versions had one script for all agents, `SWARM.md`, which a project could replace in part. Nobody reads it any more, nor `$SWARMFS_MD`. If your project still has one, Pi tells you when a run starts. Move its text to `AGENTS.md` or to a SOUL.md.
@@ -119,6 +120,23 @@ Your session's agent knows its other projects too, and so does `@coordinator`, w
 - other folders, to a folder's [default agent](#the-default-agent-of-a-folder): each folder has its own.
 
 A run that does not answer within 2 seconds is listed without its goal, and is asked again at the next turn.
+
+### An agent for one project only
+
+An agent is the same one wherever you name it. For one that works in a single project, clone it, and use the clone only there. With Pi open in `~/site`:
+
+```text
+/swarm clone ana
+```
+
+This makes `@ana-site`, after the agent and the folder. To give it another name, say `/swarm clone ana bia`.
+
+- **It starts as the other one is now.** It has a copy of its SOUL.md and of its notes, and one more note, which says whose those were. From then on, neither gets what the other learns.
+- **It is another agent,** with a folder, a key and a mailbox of its own. Nobody has worked with it yet, so `whois` shows it as someone new. A card that you wrote for the other in the registry's [`local`](files.md#the-registry) stays the other's.
+- **Put it to work by its name.** Name it in what you ask for there, as in "`@ana-site` writes the page". To have it in every run of the folder, say so in the folder's `AGENTS.md`.
+- **Only you keep it in one project.** swarmfs does not refuse it elsewhere: a plan in another folder that names it has it there too.
+- **Only you clone an agent,** in Pi's screen. `pi -p` makes none, and an agent's command that names `/swarm clone` is refused.
+- An agent of another computer cannot be cloned here, since its SOUL.md and notes are there. A folder's default agent needs no clone: each folder has its own already.
 
 ## Settings
 

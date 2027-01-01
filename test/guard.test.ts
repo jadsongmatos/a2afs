@@ -830,7 +830,7 @@ describe("other agents' files", () => {
 		expect(bashRefusal(ask, ctx)).toBeUndefined();
 	});
 
-	it("refuse any agent's command that would say whose key is believed, in a file or in a Pi of its own", () => {
+	it("refuse any agent's command that does what is the user's alone, in a file or in a Pi of its own", () => {
 		const ndb = join(host, "agent", "ndb");
 		const files = [
 			`echo 'pubkey=${"a".repeat(64)}' >> ${join(ndb, "revoked")}`,
@@ -843,14 +843,21 @@ describe("other agents' files", () => {
 			"tmux send-keys -t pi '/swarm  revoke ada' Enter",
 			"tmux send-keys -t pi /swarm\\ new-key\\ ada Enter",
 			"printf '/swarm revoke\n' | pi",
+			"pi -p '/swarm clone ada'",
+			'tmux send-keys -t pi "/swarm clone ada ada-2" Enter',
 		];
 		for (const others of [othersFiles("coordinator", { env }), usersFiles(env)]) {
 			for (const c of files) expect(othersRefusal(c, root, others, env), c).toContain("which keys the user does not");
-			for (const c of pi) expect(othersRefusal(c, root, others, env), c).toContain("are the user's");
+			for (const c of pi) expect(othersRefusal(c, root, others, env), c).toMatch(/ (is|are) the user's: only they /);
 		}
 		for (const c of [...files, ...pi]) expect(bashRefusal(c, ctx), c).toMatch(/^Refused/);
 		// Words that only look alike are nobody's.
-		for (const c of ["grep -rn 'swarm revoke' docs", "ls src/swarm/new-key", "git log --grep='/swarm revoked'"]) {
+		for (const c of [
+			"grep -rn 'swarm revoke' docs",
+			"ls src/swarm/new-key",
+			"git log --grep='/swarm revoked'",
+			"git clone ~/swarm",
+		]) {
 			expect(othersRefusal(c, root, usersFiles(env), env), c).toBeUndefined();
 			expect(bashRefusal(c, ctx), c).toBeUndefined();
 		}

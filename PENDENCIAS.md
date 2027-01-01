@@ -32,7 +32,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - [Sem digitar `/swarm`](#sem-digitar-swarm): o agente da sessão propõe um enxame para o trabalho que você pede.
 - O [agente da sua sessão](#o-agente-da-sua-sessão) com pasta como a dos outros, e `pi --agent <nome>` para abrir o Pi como outro agente.
 - O [painel de todas as execuções](#painel-de-todas-as-execuções) e a [execução sem coordenador](#execução-sem-coordenador).
-- [Um agente em vários projetos ao mesmo tempo](#um-agente-em-vários-projetos): ele sabe quais são.
+- [Um agente em vários projetos ao mesmo tempo](#um-agente-em-vários-projetos): ele sabe quais são. Para um agente de um projeto só, [`/swarm clone`](#um-agente-de-um-projeto-só).
 - [Nada continua rodando quando o Pi fecha](#fechar-o-pi).
 
 ### Falta fazer
@@ -1074,6 +1074,20 @@ Pedido, no mesmo dia: "O agente deve saber quais projetos ele está trabalhando 
 Não aparecem: uma pasta em que o Pi só está aberto como o agente, sem execução; as execuções de outro computador; e, para o agente padrão de uma pasta, as outras pastas, porque cada uma tem o seu. Uma execução que não responde em 2 segundos aparece sem o objetivo, e é perguntada de novo no turno seguinte.
 
 Testes: `test/projects.test.ts`, `test/controller.test.ts`, com membros de verdade, e `test/extension.test.ts`.
+
+#### Um agente de um projeto só
+
+Pedido, no mesmo dia: "Se eu quiser um agente exclusivo devo clonar agente e rodar em apenas um projeto". Código: `src/clone.ts`. Referência: [docs/agents.md](docs/agents.md#an-agent-for-one-project-only).
+
+`/swarm clone ana`, com o Pi aberto em `~/site`, faz o `@ana-site`: uma cópia do SOUL.md e das notas de `@ana`, com nome, chave, contatos e caixa postal próprios. A última nota dele diz de quem ele é clone e que o trabalho das notas acima não foi dele. `/swarm clone ana bia` dá outro nome.
+
+Escolhas que dá para mudar:
+
+- **Quem mantém o clone num projeto só é você.** O swarmfs não o recusa em outra pasta: ele está onde você o puser, pelo pedido ou pelo `AGENTS.md` da pasta. A alternativa é prender o clone à pasta e recusar o nome dele nas outras.
+- **Só você clona.** Um agente não clona outro, e o `pi -p` também não.
+- **O cartão escrito à mão no `local` do registro não é copiado,** porque é um arquivo seu.
+
+Não dá para clonar um agente de outro computador, cujo SOUL.md está lá, nem o agente padrão de uma pasta, porque cada pasta já tem o seu.
 
 ### Fechar o Pi
 

@@ -10,7 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
 	type AutocompleteProvider,
 	CombinedAutocompleteProvider,
@@ -30,7 +30,7 @@ import { makeKey, postTemplate, publicKeyOf, signerOf } from "../src/identity.ts
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
 import { MAILBOX_MAX, waiting } from "../src/mail/maildir.ts";
 import { Client } from "../src/ninep/client.ts";
-import { planMember } from "../src/plan.ts";
+import { planMember, slug } from "../src/plan.ts";
 import type { SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
 import { Remote } from "../src/remote/service.ts";
@@ -2576,6 +2576,59 @@ describe("/swarm revoke and /swarm new-key", () => {
 			expect(f.userMessages.at(-1)).toContain(goal);
 		}
 		expect(f.titles).toEqual([]);
+	});
+});
+
+describe("/swarm clone", () => {
+	const agents = join(agentFolder, "agents");
+	afterEach(() => rmSync(agents, { recursive: true, force: true }));
+	const swarm = (f: ReturnType<typeof fakePi>, args: string, ctx = f.ctx) =>
+		f.commands.get("swarm")!.handler(args, ctx);
+
+	it("makes an agent as another one is, when the user says so in Pi", async () => {
+		const f = fakePi();
+		makeHome("ada");
+		writeFileSync(join(agents, "ada", "SOUL.md"), "You are Ada.\n");
+		const folder = basename(f.ctx.cwd).toLowerCase();
+		await swarm(f, "clone @ada");
+		expect(f.notes.at(-1)).toMatch(
+			/^Made @ada-[a-z0-9-]+, a clone of @ada, with a copy of its SOUL\.md\. .*name it in no other project\.$/s,
+		);
+		const made = readdirSync(agents).find((id) => id.startsWith("ada-"))!;
+		expect(made).toBe(slug(`ada-${folder}`));
+		expect(readFileSync(join(agents, made, "SOUL.md"), "utf8")).toBe("You are Ada.\n");
+		expect(readFileSync(join(agents, made, "memory.md"), "utf8")).toContain("You were made here as a clone of @ada");
+		await swarm(f, "clone ada ada-2");
+		expect(f.notes.at(-1)).toMatch(/^Made @ada-2, a clone of @ada, /);
+		await swarm(f, "clone ada ada-2");
+		expect(f.notes.at(-1)).toBe("No clone was made: there is an agent @ada-2 on this computer already.");
+		await swarm(f, "clone");
+		expect(f.notes.at(-1)).toMatch(/^Usage: \/swarm clone <agent> \[<new name>\]/);
+		// More words than that are a goal.
+		await swarm(f, "clone the repository to the server");
+		expect(f.userMessages.at(-1)).toContain("clone the repository to the server");
+		expect(f.userMessages).toHaveLength(1);
+	});
+
+	it("makes none in a Pi without its screen, nor by a command of an agent's", async () => {
+		const f = fakePi();
+		makeHome("ada");
+		const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		onTestFinished(() => {
+			said.mockRestore();
+			process.exitCode = undefined;
+		});
+		await swarm(f, "clone ada", { ...f.ctx, hasUI: false, mode: "print" } as typeof f.ctx);
+		expect(said.mock.calls).toEqual([
+			["/swarm clone needs Pi's screen, so that it is you who makes the agent: none was made.\n"],
+		]);
+		expect(process.exitCode).toBe(1);
+		expect(readdirSync(agents)).toEqual(["ada"]);
+		const call = f.handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "pi -p '/swarm clone ada'" } },
+			f.ctx,
+		) as unknown as { reason?: string } | undefined;
+		expect(call?.reason).toMatch(/^Refused: \/swarm clone is the user's: only they make a new agent of another/);
 	});
 });
 
