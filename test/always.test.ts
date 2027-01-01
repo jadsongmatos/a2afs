@@ -121,6 +121,7 @@ describe("what the user asks for without /swarm, in real Pi", () => {
 			await until("the answer", () => settled() === 1);
 			const first = stub.requests[0]!;
 			expect(first.system).toContain("The user works with swarms");
+			expect(first.system).toContain("You can write to other agents only while a swarm runs.");
 			expect(first.tools.map((t) => t.name)).toContain("swarm_plan");
 			expect(asked).toEqual([]);
 

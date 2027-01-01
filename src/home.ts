@@ -309,7 +309,7 @@ export function othersFiles(
 				return `${abs} holds a default agent's own folder, which only that agent reads. Name the file you need in it.`;
 		}
 		if (inside(mail, p) && !boxes.some((box) => inside(box, p)))
-			return `${abs} is not your mailbox, which is ${boxes.join(" or ")}: only its owner reads it. To write to an agent, post to it.`;
+			return `${abs} is not your mailbox, which is ${boxes.join(" or ")}: only its owner reads it. To write to an agent, post to it on the board of a run.`;
 		if (keys.some((key) => p === key || p === `${key}.new`))
 			return `${abs} is your secret key: your process signs your posts with it, and no tool reads or changes it.`;
 		if (sessions && inside(sessions.root, p) && !(sessions.own && inside(sessions.own, p)))

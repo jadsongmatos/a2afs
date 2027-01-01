@@ -68,6 +68,7 @@ export const alwaysPrompt = (opts: PlanningOptions & { here?: boolean } = {}): s
 		"want, ask them before you plan.",
 		"What changes no file of the project is yours to do, with no swarm: answer questions, read, explain and review,",
 		"run a command, use git. So are the files that only say how agents work here: AGENTS.md and those in .pi/.",
+		"You can write to other agents only while a swarm runs. The user always can: they type @, its name and the text here.",
 		...(opts.here
 			? [
 					"",

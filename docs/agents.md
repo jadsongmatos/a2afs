@@ -183,6 +183,7 @@ While swarmfs is on, you ask for work as in any Pi session, and your session's a
 
 - **What goes to a swarm:** work that makes or changes files of the project, however small. The agent looks around in a few calls, then proposes the members and their briefs. Nothing runs until you choose **Start**.
 - **What the agent does itself:** it answers questions, reads and reviews, runs commands and uses git. It also writes the files that only say how agents work here: `AGENTS.md` and those in `.pi/`.
+- **It writes to other agents only while a swarm runs.** What you want it to ask one before the work starts, it asks on the swarm's board once that runs, or a member does, and whoever needs the answer waits for it. You can write to any agent at any time: type `@worker-1` and your text.
 - **You can have the work done in your session.** When Pi shows the plan, choose **Do it in this session, without a swarm**. The agent then does it, and what you ask of it later, until it proposes another plan.
 - **The agent is held to this.** Until you choose that, its `write` and `edit` are refused for the project's files, and it is told to plan. If it plans nothing even so, it is reminded once, and then Pi tells you. Once it has been told, a command that by its own words writes such a file (`cat > a.py`, `sed -i`) is refused too. Before that it is not, so that you can ask for what the shell does, such as deleting a folder.
 - **`/swarm <goal>` plans a swarm for anything,** also for what the agent would do itself, such as a review.
