@@ -44,7 +44,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 
 ### Nunca testado
 
-- Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 a 31 de dezembro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria. Os pedidos entre eles eram de uma cópia ou de uma revisão, ou só um aviso.
+- Com um modelo de verdade, um agente dividir ou encaminhar uma tarefa, sugerir um agente ou apresentar outro. Nas [execuções de 24 de dezembro a 1º de janeiro](#execução-com-modelo-de-verdade), nenhum fez isso por conta própria. Os pedidos entre eles eram de uma cópia ou de uma revisão, ou só um aviso.
 - Entre duas máquinas de verdade, e no macOS.
 
 ### Decisões suas
@@ -141,7 +141,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1188 testes. Na última suíte completa, em 1º de janeiro de 2027, no Node 26 e no Pi 1.12.0, 1185 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. Um falhou por erro do próprio teste, que não esperava o aviso certo com a máquina ocupada. Corrigido, o arquivo dele passou 16 vezes, oito ao mesmo tempo. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1199 testes. Na última suíte completa, em 1º de janeiro de 2027, no Node 26 e no Pi 1.12.0, 1197 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -504,6 +504,27 @@ Defeitos que apareceram, já consertados:
 - Uma worktree que só tinha arquivos gerados, como `__pycache__`, ficava para trás no fim.
 - Sem git, o fim da execução falava de branches. Agora diz onde estão os arquivos, e em qual pasta está tudo junto.
 
+Em 1º de janeiro de 2027, o teste foi [um agente em vários projetos](#um-agente-em-vários-projetos). Uma pessoa só abriu três Pis ao mesmo tempo, um em cada projeto de uma padaria: a página, o guia de quem começa e a lista de preços. A `@ana` trabalhou na página e no guia. A lista ficou com um clone dela, feito com `/swarm clone`, e o coordenador de lá teve de perguntar a ela como se escreve um preço. Faltavam um telefone e um nome, que só a pessoa sabia.
+
+Os modelos foram dois pequenos, da API da NVIDIA. Cada rodada usou a versão com os consertos do que a anterior mostrou:
+
+| Rodada                                                          | Modelo maior                                                   | Modelo menor                              |
+| --------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------- |
+| Primeira                                                        | Não rodou                                                      | 18 de 18 conferências, em 6 min           |
+| Com [quatro consertos](#de-uma-execução-do-agente-para-a-outra) | 12 de 20, em 40 min: a lista nunca começou                     | Parei no meio                             |
+| Com um texto novo para quem planeja                             | 22 de 22, em 5 min                                             | Parei no meio: a lista não tinha começado |
+| Com a regra dos posts e a espera pelo usuário                   | 18 de 22, em 4 min: a `@ana` entrou na equipe da lista         | 20 de 22, em 7 min: o clone ficou de fora |
+| Com o texto final para quem planeja                             | 22 de 22, em 6 min                                             | 22 de 22, em 6 min                        |
+| Com o `to` decidindo para quem é o post                         | 21 de 22, em 4 min: a `@ana` disse que estava em um projeto só | Não rodou                                 |
+| Com o aviso no meio do turno                                    | 23 de 23, em 4 min                                             | 23 de 23, em 7 min                        |
+
+- **A `@ana` esteve nas duas execuções ao mesmo tempo** e respondeu a cada um no quadro certo. Nenhum arquivo foi parar no projeto errado.
+- **O clone só trabalhou na lista,** com as notas dela e uma chave própria.
+- **O preço saiu no formato da `@ana` em 8 das 9 listas.** Na outra, da última rodada, o modelo menor não olhou a nota dela, que estava no prompt, e disse que não tinha formato nenhum.
+- **Assinaturas:** os 515 posts das rodadas que terminaram conferem com a chave de quem os escreveu.
+- **O plano sai com o agente certo.** Com o texto final, os dois modelos fizeram nove planos à parte, e os nove puseram o clone na equipe e deixaram a `@ana` fora. Antes, em 16 planos, dois davam a lista a um `worker-1` e dois punham a `@ana` na equipe só para responder.
+- **O que faltava corrigir** está em [o que só os modelos de verdade mostraram](#o-que-só-os-modelos-de-verdade-mostraram).
+
 ## Agentes: SOUL.md e memory.md
 
 Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/agents/<id>/`. O roteiro que a execução dava a todos, o SWARM.md, [não existe mais](#sem-swarmmd).
@@ -839,7 +860,7 @@ Limites:
 - Um resultado não segue para um terceiro computador.
 - Os commits feitos depois de receber uma parte contam para ela pelo horário.
 - O resultado de um verificador numa tarefa encaminhada também chega ao coordenador e pode contar como aval.
-- Falta testar entre duas máquinas e com um modelo de verdade: nas [execuções de 24 a 31 de dezembro](#execução-com-modelo-de-verdade), nenhum agente dividiu nem encaminhou uma tarefa.
+- Falta testar entre duas máquinas e com um modelo de verdade: nas [execuções de 24 de dezembro a 1º de janeiro](#execução-com-modelo-de-verdade), nenhum agente dividiu nem encaminhou uma tarefa.
 
 ## Um agente apresenta outro
 
@@ -1064,8 +1085,8 @@ Testes: `test/outside.test.ts`, `test/typed.test.ts`, `test/extension.test.ts`, 
 
 Pedido, no mesmo dia: "O agente deve saber quais projetos ele está trabalhando ao mesmo tempo". Código: `src/projects.ts`.
 
-- **Está no prompt dele.** No começo de cada turno, o processo do agente procura no registro as outras execuções em que ele está neste computador, e pergunta o objetivo a cada uma, pelo arquivo `goal` dela. O prompt diz a pasta e o objetivo de cada projeto, e que ali ele só faz o que for pedido ali. Quando uma execução começa ou acaba, ele fica sabendo no turno seguinte.
-- **O `whois` do próprio nome diz como ele está lá agora:** o que está fazendo e as tarefas abertas dele.
+- **Está no prompt dele.** No começo de cada turno, o processo do agente procura no registro as outras execuções em que ele está neste computador, e pergunta o objetivo a cada uma, pelo arquivo `goal` dela. O prompt diz a pasta e o objetivo de cada projeto, e que ali ele só faz o que for pedido ali. Quando uma execução começa ou acaba, ele fica sabendo no turno seguinte, ou quando lê o quadro no turno em que está.
+- **O `whois` do próprio nome diz como ele está lá agora:** o que está fazendo e as tarefas abertas dele, ou que não está em nenhum outro.
 - **Vale para todos:** os membros, o agente da sua sessão e o `@coordinator`, que é o mesmo em toda execução que tem um.
 - **Ele não vê a conversa do outro processo.** Só as notas vão de um projeto ao outro, na execução seguinte.
 
@@ -1104,6 +1125,21 @@ Limites:
 - O `@coordinator` não tem caixa postal. O que se responde a uma execução dele que já acabou não chega, e quem escreveu é avisado.
 
 Testes: `test/outside.test.ts`, `test/tasks.test.ts`, `test/ending.test.ts`, `test/introductions.test.ts`, `test/extension.test.ts` e, com membros de verdade, `test/controller.test.ts` e `test/no-coordinator.test.ts`.
+
+#### O que só os modelos de verdade mostraram
+
+Com os consertos acima, o [teste com modelos de verdade](#execução-com-modelo-de-verdade) foi repetido e mostrou quatro fraquezas, já corrigidas. Nenhum teste com o modelo falso as tinha mostrado.
+
+- **Um modelo não planejava quando tinha de perguntar algo a outro agente antes.** Ele procurava a ferramenta de escrever, que só aparece com o enxame, e repetia o mesmo comando sem parar. Agora o prompt diz que o plano vem primeiro e que a pergunta vai pelo quadro. Antes, dois modelos passaram de 200 s sem plano. Com o texto final, nove planos em nove saíram em até 22 s. Ele diz também que o agente só perguntado fica fora da equipe, e que quem você ou o AGENTS.md escolheu para o trabalho entra nela com o próprio nome.
+- **Um agente era acordado em outro projeto por posts que só falavam dele.** Numa das execuções, seis dos sete posts que acordaram a `@ana` eram assim, e cada um custou um turno. Agora um post só vai a um agente de fora quando o nome está em `to`, ou no começo do texto de um post sem `to`. Quem só falou dele é avisado, com o jeito de mandar. A parte do `to` veio depois: um coordenador repassou à equipe dele "`@ana` answered: …", o post foi também à `@ana`, ela o tomou como ordem e recusou. Os membros da execução continuam sendo chamados em qualquer lugar do texto. Referência: [docs/files.md](docs/files.md#agents-outside-the-run).
+- **O agente não sabia de um projeto que começou no meio do turno dele.** Ele só procurava os outros projetos no começo de cada turno. Em duas de sete cenas, o segundo projeto começou 1 ou 2 s depois do primeiro, e a `@ana`, perguntada nesse turno, só falou de um. Agora o que ele lê no quadro no meio de um turno diz o que mudou. E o `whois` do próprio nome diz também quando ele não está em nenhum outro. Referência: [docs/agents.md](docs/agents.md#an-agent-in-several-projects).
+- **A execução acabava antes de você responder.** O coordenador pediu a você o telefone que faltava e, 43 s depois, encerrou a execução porque não o tinha. Agora só você encerra uma execução incompleta: o Pi diz por que ela quer parar e o que falta, e ela espera, sem gastar nada. Referência: [docs/agents.md](docs/agents.md#the-run-does-not-end-unfinished-without-you).
+
+Escolha que dá para mudar: a execução espera por você sem prazo. A alternativa é um prazo para a resposta, e depois dele ela se encerra sozinha, como antes. O `timeLimitMinutes` já é um prazo para a execução inteira.
+
+Limite: um programa que dirige o Pi por RPC conta como você. Se ele não responde, a execução espera até o prazo dela, se tiver um.
+
+Testes: `test/outside.test.ts`, `test/typed.test.ts`, `test/projects.test.ts`, `test/extension.test.ts`, `test/prompts.test.ts` e, com membros de verdade, `test/controller.test.ts` e `test/no-coordinator.test.ts`.
 
 ### Fechar o Pi
 
