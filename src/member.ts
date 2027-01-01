@@ -203,7 +203,7 @@ export const hostCards = (name: string): string[] => registryCards(Registry.forA
 /** The remember tool's description, for members and the coordinator. */
 export const REMEMBER = {
 	description:
-		"Keep a note in your memory.md, for later: each run or session of yours starts with your notes. Keep only what will help you then, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. Not how far the work is now: in a run, that goes on the board.",
+		"Keep a note in your memory.md, for later: each run or session of yours starts with your notes. Keep only what will help you then, such as a lesson you learned, how the user likes work done, or a fact about a project you keep working on. The day is added to it and, where your notes go with you to other projects, the project you are in. Not how far the work is now: in a run, that goes on the board.",
 	snippet: "Keep a note in your memory.md for later",
 	note: "One note, in a sentence or two",
 } as const;
@@ -477,7 +477,10 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		promptSnippet: REMEMBER.snippet,
 		parameters: Type.Object({ note: Type.String({ description: REMEMBER.note }) }),
 		async execute(_id, params) {
-			return { content: text(`Kept in your memory.md: ${remember(member, params.note)}`), details: {} };
+			return {
+				content: text(`Kept in your memory.md: ${remember(member, params.note, process.env[ENV.project])}`),
+				details: {},
+			};
 		},
 	});
 

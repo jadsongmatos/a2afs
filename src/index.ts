@@ -38,6 +38,8 @@ import {
 	TEAM_WORK,
 } from "./always.ts";
 import { ASK_FIELDS, asked, given, userDraft } from "./asking.ts";
+import { parseMentions } from "./board/mentions.ts";
+import { placesUp } from "./board/outside.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { fewPaths, hasCommit, repoRoot, uncommitted } from "./controller/git.ts";
@@ -51,7 +53,7 @@ import { hasHome, loadMemory, loadSoul, type Memory, othersFiles, type Soul } fr
 import { keyCommands } from "./keys/session.ts";
 import { waiting } from "./mail/maildir.ts";
 import { userMail } from "./mail/session.ts";
-import { addressees, reachable, type Sent, sendTyped } from "./mail/typed.ts";
+import { addressees, type Places, placesFor, reachable, type Sent, sendTyped, whichRuns } from "./mail/typed.ts";
 import { formatEntry, formatPage, INTRODUCES, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { namesIn } from "./message.ts";
 import { foldersOf } from "./mount.ts";
@@ -211,6 +213,8 @@ export interface LiveSwarm extends SwarmSource {
 	closed?(): { work(abs: string): string | undefined; commits(words: readonly string[]): string | undefined };
 	/** Looks now at which keys the user has revoked (controller/revoked.ts). */
 	readonly revoked?: { look(): void };
+	/** Which run of an agent outside this one the user writes to, by its address. */
+	writeTo?(id: MemberId, addr: string): void;
 	/** Whether the user posts in this run without the coordinator; takeUserPosts lets them from now on. */
 	readonly takesUserPosts?: boolean;
 	takeUserPosts?(): void;
@@ -756,7 +760,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					? [...agents.keys()]
 					: named.filter((id) => id !== self.id);
 			if (!to.length) return;
-			const { notes, failed } = await sendToAgents(event.text, to, ctx);
+			const { notes, failed } = await sendToAgents(event.text, to, ctx, named.includes(ALL));
 			if (event.images?.length) notes.push("Its images were not sent: a post is text.");
 			const note = notes.join("\n");
 			if (!ctx.hasUI) {
@@ -1047,10 +1051,45 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			names.delete(self.id);
 			return names;
 		};
-		const sendToAgents = async (typed: string, to: string[], ctx: ExtensionContext): Promise<Sent> => {
+		/** The run that the user last said they write to, of each agent that was in several: its address. */
+		const wroteTo = new Map<string, string>();
+		/** Ask the user to which run of an agent's they write, of those in several and in none of this folder (mail/typed.ts). */
+		const runsOf = (places: Places, ctx: ExtensionContext) =>
+			whichRuns(places, wroteTo, ctx.hasUI ? (question, runs) => ctx.ui.select(question, runs) : undefined);
+		/**
+		 * The user writes, in this run, to agents that are not in it: each has it in its run in this folder, or
+		 * in the one that the user says. Why it is not sent, in words, when they say none.
+		 */
+		const writeOutside = async (
+			swarm: LiveSwarm,
+			ids: string[],
+			ctx: ExtensionContext,
+		): Promise<string | undefined> => {
+			const members = new Set<string>([ALL, ...swarm.snapshot().members.map((m) => m.id)]);
+			const far = ids.filter((id) => !members.has(id));
+			if (!far.length) return undefined;
+			const at = await runsOf(placesFor(far, Registry.forAgentDir(agentDir()), ctx.cwd), ctx);
+			if (typeof at === "string") return at;
+			for (const [id, [a]] of at) swarm.writeTo?.(id, a!.addr);
+			return undefined;
+		};
+		/** `everyone` is @all without a run: no run is asked for, since each one has it in all that it is in. */
+		const sendToAgents = async (
+			typed: string,
+			to: string[],
+			ctx: ExtensionContext,
+			everyone = false,
+		): Promise<Sent> => {
 			const swarm = running();
-			if (!swarm) return sendTyped(typed, to, { registry: Registry.forAgentDir(agentDir()), folder: ctx.cwd });
+			if (!swarm) {
+				const registry = Registry.forAgentDir(agentDir());
+				const up = everyone ? placesUp(registry) : await runsOf(placesFor(to, registry, ctx.cwd), ctx);
+				if (typeof up === "string") return { notes: [up], failed: to };
+				return sendTyped(typed, to, { registry, folder: ctx.cwd, up });
+			}
 			try {
+				const why = await writeOutside(swarm, to, ctx);
+				if (why) return { notes: [why], failed: to };
 				const post = swarm.postAsUser(typed, to);
 				const note = swarm.noteOn?.(post.seq);
 				const all = to.includes(ALL) ? `, for ${post.to.map((id) => `@${id}`).join(", ")}` : "";
@@ -1601,6 +1640,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				);
 				if (!msg?.trim()) return;
 				if (swarm) {
+					const why = await writeOutside(swarm, parseMentions(msg, [...agentNames().keys()]), ctx);
+					if (why) return ctx.ui.notify(why, "warning");
 					const { seq } = swarm.postAsUser(msg);
 					ctx.ui.notify([`Posted #${seq}`, swarm.noteOn?.(seq)].filter(Boolean).join(". "), "info");
 				} else ctx.ui.notify("Fixture mode: nothing is posted.", "info");

@@ -21,6 +21,11 @@
 //
 //	{"id":"5c83…","pubkey":"3bf0…","kind":4871,…}
 //
+// An agent may be in several runs at once, in a project each, so it is up in several places: one agent, by its
+// name and key. A post to it goes on where the two wrote to each other: to the run that the post it answers
+// came from or went to, or else to the last one. One that goes on with nothing goes to the agent's run in
+// this project, if it has one, or else to the first that the registry lists, and its author is told which.
+//
 // An agent of this host that is not up has a mailbox (../mail/maildir.ts): a post that names it in To
 // waits there until it is in a run again, whatever became of this one. A brief does not: it asks for work
 // in a run that is going on.
@@ -44,6 +49,7 @@ import { splitMessage } from "../message.ts";
 import { attrValue } from "../ndb.ts";
 import { Client, Refusal } from "../ninep/client.ts";
 import { NONE } from "../ninep/server.ts";
+import { shownPath } from "../paths.ts";
 import type { Registry } from "../registry.ts";
 import { type BoardEntry, type PostKind, USER } from "../types.ts";
 import { authFor } from "./files.ts";
@@ -67,39 +73,55 @@ export interface AgentUp {
 	tenant: string;
 	pubkey: string;
 	card: AgentCard;
+	/** The run it is in there, and the folder that the run's Pi is open in, its project. */
+	run?: string;
+	folder?: string;
 	/** The computer it is on, as this user calls it, when that is another (remote/hosts.ts). */
 	sys?: string;
 	/** It is the agent of a user's own Pi session: a run's coordinator or, in a run without one, whoever Pi is open as. */
 	session?: true;
 }
 
-/** The agents up on this host, each name once: the first place the registry has for it. */
-export function agentsUp(registry: Registry): AgentUp[] {
-	const out = new Map<string, AgentUp>();
+/** Where the agents of this host are up, by name, in the registry's order: one in the runs of several projects has a place in each. */
+export function placesUp(registry: Registry): Map<string, AgentUp[]> {
+	const out = new Map<string, AgentUp[]>();
 	for (const e of registry.entries()) {
 		const id = attrValue(e, "agent")!;
 		const at = e.find((l) => l.some((p) => p.attr === "addr") && !l.some((p) => p.attr === "skill"));
 		const addr = at?.find((p) => p.attr === "addr")?.val;
 		const pubkey = attrValue(e, "pubkey");
-		if (out.has(id) || !addr?.startsWith("unix!") || !pubkey || !KEY.test(pubkey)) continue;
+		if (!addr?.startsWith("unix!") || !pubkey || !KEY.test(pubkey)) continue;
 		try {
 			const tenant = at?.find((p) => p.attr === "tenant")?.val ?? id;
-			const sys = attrValue(e, "sys");
+			const [run, folder, sys] = ["run", "folder", "sys"].map((attr) => attrValue(e, attr));
 			const session = attrValue(e, "session") === "yes";
-			out.set(id, {
+			const place: AgentUp = {
 				id,
 				addr,
 				tenant,
 				pubkey,
 				card: cardFromNdb(e).card,
+				...(run ? { run } : {}),
+				...(folder ? { folder } : {}),
 				...(sys ? { sys } : {}),
 				...(session ? { session } : {}),
-			});
+			};
+			out.set(id, [...(out.get(id) ?? []), place]);
 		} catch {
 			// An entry that is not a card, written by hand.
 		}
 	}
-	return [...out.values()];
+	return out;
+}
+
+/** The agents up on this host, each name once: the first place the registry has for it. */
+export const agentsUp = (registry: Registry): AgentUp[] => [...placesUp(registry).values()].map(([first]) => first!);
+
+/** Which of its places (`among`) an agent is in, in words: its project's folder, and the run too when it has two there. */
+export function placeName(a: AgentUp, among: readonly AgentUp[] = [a]): string {
+	if (!a.folder) return `the run ${a.run ?? a.addr}`;
+	const twice = among.some((x) => x.addr !== a.addr && x.folder === a.folder);
+	return `${shownPath(a.folder)}${twice ? `, in the run ${a.run}` : ""}`;
 }
 
 /** One of an agent's files, from where it answers. */
@@ -235,6 +257,8 @@ export interface OutsideOpts {
 	registry: Registry;
 	/** The run's own address, once it serves. */
 	addr(): string;
+	/** The folder that the run's Pi is open in, its project, as the registry has it. */
+	folder?: string;
 	/** The public key of one of the run's own authors: a member, or the user. */
 	keyOf(id: string): string | undefined;
 	/** The user's signer, which signs in to other boards. */
@@ -265,6 +289,12 @@ export class Outside implements OutsideNames {
 	private missed = new Map<string, string>();
 	/** The agents that have a post in their mailboxes, by its number. */
 	private mailed = new Map<number, string[]>();
+	/** The boards that a post came from or went to, by its number: the address of each, by the name of an agent there. */
+	private went = new Map<number, Map<string, string>>();
+	/** The run of an agent's that the user writes to, when they have said which: its address, by the agent's name. */
+	private chosen = new Map<string, string>();
+	/** Which run the first post to an agent that is in several is for, in words for its author, by the post's number. */
+	private whichRun = new Map<number, string>();
 	private ending = false;
 	private ended = false;
 	private changes: KeyChanges;
@@ -278,14 +308,59 @@ export class Outside implements OutsideNames {
 		return new Map([...this.wrote].map(([id, key]) => [id, this.changes.latest(key)]));
 	}
 
-	/** The agents outside the run that are up. One of a member's name is that member, in another run. */
-	list(): AgentUp[] {
+	/** Where the agents outside the run are up, by name. One of a member's name is that member, in another run. */
+	private places(): Map<string, AgentUp[]> {
 		const { board, registry } = this.o;
 		const [own, guests] = [this.o.addr(), this.guests];
-		return agentsUp(registry).filter(
-			(a) =>
-				a.addr !== own && !board.roster.includes(a.id) && (guests.get(a.id) ?? a.pubkey) === a.pubkey && a.id !== USER,
+		const out = new Map<string, AgentUp[]>();
+		for (const [id, all] of placesUp(registry)) {
+			if (id === USER || board.roster.includes(id)) continue;
+			const at = all.filter((a) => a.addr !== own && (guests.get(id) ?? a.pubkey) === a.pubkey);
+			if (at.length) out.set(id, at);
+		}
+		return out;
+	}
+
+	/** The agents outside the run that are up, each in the place that a post to it goes to when it goes on with no other. */
+	list(): AgentUp[] {
+		return [...this.places().values()].map((at) => this.placeFor(at));
+	}
+
+	/**
+	 * In which of the places that an agent is in (`at`) a post of `by`'s is for it: where the post that it
+	 * answers came from or went to, or the one before that. When it answers none: where the user said, for
+	 * theirs; where `by` and the agent last wrote to each other, or anyone here and the agent; in its run
+	 * in this project; or else in the first that the registry has.
+	 */
+	private placeFor(at: AgentUp[], by?: string, ref = 0): AgentUp {
+		const { id } = at[0]!;
+		if (at.length === 1) return at[0]!;
+		const { entries } = this.o.board;
+		const on = (addr: string | undefined) => at.find((a) => a.addr === addr);
+		for (let e = entries[ref - 1]; e; e = entries[(e.ref ?? 0) - 1]) {
+			const went = this.went.get(e.seq);
+			const place = went && [went.get(id), ...went.values()].map(on).find(Boolean);
+			if (place) return place;
+		}
+		const wrote = entries.filter((e) => on(this.went.get(e.seq)?.get(id)));
+		const last = wrote.findLast((e) => by && [e.from, ...e.to].includes(by)) ?? wrote.at(-1);
+		return (
+			(by === USER ? on(this.chosen.get(id)) : undefined) ??
+			on(last && this.went.get(last.seq)?.get(id)) ??
+			at.find((a) => a.folder !== undefined && a.folder === this.o.folder) ??
+			at[0]!
 		);
+	}
+
+	/** The folders of the projects that an agent outside is up in, where a post to it goes first. */
+	folders(id: string): string[] {
+		const at = this.places().get(id);
+		return at ? [...new Set([this.placeFor(at), ...at].flatMap((a) => a.folder ?? []))] : [];
+	}
+
+	/** The user says to which run of an agent's they write, by its address: one that is in several. */
+	choose(id: string, addr: string): void {
+		this.chosen.set(id, addr);
 	}
 
 	names(): string[] {
@@ -321,13 +396,18 @@ export class Outside implements OutsideNames {
 
 	nameOf(key: string): string | undefined {
 		const now = this.changes.latest(key);
-		return [...this.guests].find(([, k]) => k === now)?.[0] ?? this.list().find((a) => a.pubkey === now)?.id;
+		return [...this.guests].find(([, k]) => k === now)?.[0] ?? this.upWith(now);
+	}
+
+	/** The name of the agent outside that is up with this key. */
+	private upWith(key: string): string | undefined {
+		return [...this.places()].find(([, at]) => at.some((a) => a.pubkey === key))?.[0];
 	}
 
 	private find(id: string): AgentUp {
-		const a = this.list().find((x) => x.id === id);
-		if (!a) throw new Error(`${id} is not up now`);
-		return a;
+		const at = this.places().get(id);
+		if (!at) throw new Error(`${id} is not up now`);
+		return this.placeFor(at);
 	}
 
 	async status(id: string): Promise<string> {
@@ -342,7 +422,7 @@ export class Outside implements OutsideNames {
 	take(text: string): string {
 		const { board } = this.o;
 		if (this.ending) throw new Error(ENDING);
-		const { event, to: keys } = parseLetter(text);
+		const { event, to: keys, replyTo } = parseLetter(text);
 		const why = postRefused(event, this.o.registry.revoked.why, USER_THERE);
 		if (why) throw new Error(why);
 		const had = board.entries.find((e) => e.nostr?.id === event.id);
@@ -350,7 +430,7 @@ export class Outside implements OutsideNames {
 		const of = (key: string) => [...board.roster, USER].find((id) => this.o.keyOf(id) === key);
 		const own = of(event.pubkey);
 		if (own && own !== USER) throw new Error(`${own} is a member of that run: it posts there itself`);
-		const from = own ?? this.list().find((a) => a.pubkey === event.pubkey)?.id;
+		const from = own ?? this.upWith(event.pubkey);
 		if (!from) throw new Error("this host knows no agent with the post's key");
 		const to = keys.map(of).filter((id) => id !== undefined);
 		if (!to.length) throw new Error("the post is for no one in that run");
@@ -360,6 +440,8 @@ export class Outside implements OutsideNames {
 		const met = who && this.met(who, from, of);
 		if (!own) this.wrote.set(from, event.pubkey);
 		const entry = board.take(from, event, to, met?.name);
+		// It may have gone on from here already, to others.
+		if (replyTo && !own) this.went.set(entry.seq, new Map([...(this.went.get(entry.seq) ?? []), [from, replyTo]]));
 		met?.posted?.(entry);
 		return letterAnswer(entry.seq);
 	}
@@ -377,18 +459,34 @@ export class Outside implements OutsideNames {
 		const event = eventOf(e);
 		const user = this.o.user();
 		if (!far.length || !event || !user || this.ended) return;
-		const up = new Map(this.list().map((a) => [a.id, a]));
+		const up = this.places();
 		const at = new Map<string, AgentUp[]>();
+		const went = new Map<string, string>();
 		// A post from outside goes on from here when it is about work that someone else outside asked for.
-		const from = board.roster.includes(e.from) || e.from === USER ? undefined : up.get(e.from);
+		const from = board.roster.includes(e.from) || e.from === USER ? undefined : up.get(e.from)?.[0];
 		for (const id of far) {
-			const a = up.get(id);
+			const places = up.get(id);
+			const a = places && this.placeFor(places, e.from, e.ref);
 			if (!a) this.leave(e, [id], "it is not up now");
 			// Only from its author's own computer does it go to another: to one there, it went at once.
 			else if (from && a.sys) {
 				if (a.sys !== from.sys) this.lost(e, [id], "only its author's own computer can send it there");
-			} else at.set(a.addr, [...(at.get(a.addr) ?? []), a]);
+			} else {
+				at.set(a.addr, [...(at.get(a.addr) ?? []), a]);
+				if (places.length > 1 && ![...this.went.values()].some((w) => w.has(id)))
+					this.whichRun.set(
+						e.seq,
+						[
+							this.whichRun.get(e.seq),
+							`@${id} is in ${places.length} runs now: #${e.seq} is for the one in ${placeName(a, places)}.`,
+						]
+							.filter(Boolean)
+							.join("\n"),
+					);
+				went.set(id, a.addr);
+			}
 		}
+		if (went.size) this.went.set(e.seq, went);
 		for (const [addr, agents] of at) {
 			const letter = { event, to: agents.map((a) => a.pubkey), replyTo: this.o.addr() };
 			const job = (this.sending.get(addr) ?? Promise.resolve())
@@ -399,7 +497,7 @@ export class Outside implements OutsideNames {
 						const ids = agents.map((a) => a.id);
 						if (!noOneUp(err)) return this.lost(e, ids, plainReason(err));
 						const left = this.leave(e, ids, unreached(err));
-						if (left.length) this.tell(e, this.note(e.seq, left)!);
+						if (left.length) this.tell(e, this.waits(e.seq, left)!);
 					},
 				);
 			this.sending.set(addr, job);
@@ -432,8 +530,13 @@ export class Outside implements OutsideNames {
 		return left;
 	}
 
+	/** What the author of the post `seq` is told of those outside that it is for: which run of one in several, and who is not up. */
+	note(seq: number): string | undefined {
+		return [this.whichRun.get(seq), this.waits(seq)].filter(Boolean).join("\n\n") || undefined;
+	}
+
 	/** What the author of the post `seq` is told when it waits in the mailboxes of `ids`. */
-	note(seq: number, ids = this.mailed.get(seq)): string | undefined {
+	private waits(seq: number, ids = this.mailed.get(seq)): string | undefined {
 		if (!ids?.length) return undefined;
 		const [are, their, they] =
 			ids.length === 1 ? ["is", "its mailbox", "it next joins"] : ["are", "their mailboxes", "they next join"];

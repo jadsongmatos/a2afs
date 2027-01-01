@@ -47,7 +47,7 @@ export type Run = Awaited<ReturnType<typeof startRun>>;
 /**
  * Start a run of `ids` on `host`. `rules` are its board's, `userPosts` whether it takes the user's own
  * posts, and `ask` how the user answers about the computer of an agent that was introduced, if there is a
- * screen to ask them on; `most` is how often they may be asked.
+ * screen to ask them on; `most` is how often they may be asked. `project` is the folder its Pi is open in.
  */
 export async function startRun(
 	host: Host,
@@ -58,6 +58,7 @@ export async function startRun(
 		status?: (id: string) => string;
 		ask?: IntroductionsHost["ask"];
 		most?: number;
+		project?: string;
 	} = {},
 ) {
 	const { env, registry } = host;
@@ -105,6 +106,7 @@ export async function startRun(
 		mayPost,
 		mail: mailboxes(folder, env),
 		introduced: (who, by) => introductions.met(who, by),
+		...(opts.project ? { folder: opts.project } : {}),
 	});
 	board.outside = outside;
 	const refused = registry.revoked.why;
@@ -199,6 +201,7 @@ export async function startRun(
 	await registry.register(
 		id,
 		ids.map((x) => ({ id: x, card: cardOf(x)! })),
+		opts.project,
 	);
 	// Each member's process signs its card as it starts (src/member.ts).
 	for (const who of ids.filter((x) => !signers.has(x))) {

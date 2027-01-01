@@ -1016,7 +1016,7 @@ describe("what comes from another computer", () => {
 		const key = Signer.generate().pubkey;
 		makeKey("worker-1", a.env);
 		const list = [
-			`agent=bad name="x' agent=evil" pubkey=${key} run=r pid=1 sys=home remote=yes outside=no a2a=bad`,
+			`agent=bad name="x' agent=evil" pubkey=${key} run=r folder=/home/ana pid=1 sys=home remote=yes outside=no a2a=bad`,
 			"\tdescription=\u001b[2Jhello",
 			"\taddr=unix!/tmp/evil tenant=root",
 			'\tskill=s run=r addr=unix!/tmp/evil description="does it"',
@@ -1038,7 +1038,7 @@ describe("what comes from another computer", () => {
 		expect(a.names()).toEqual(["bad"]);
 		const [entry] = a.registry.entries();
 		const one = (attr: string) => attrValues(entry!, attr);
-		expect([one("run"), one("a2a"), one("outside"), one("remote")]).toEqual([[], [], [], []]);
+		expect(["run", "folder", "a2a", "outside", "remote"].map(one)).toEqual([[], [], [], [], []]);
 		expect([one("sys"), one("pid")]).toEqual([["lab"], [String(process.pid)]]);
 		expect(one("addr")).toEqual([a.at("bad")]);
 		expect(one("addr")[0]).not.toContain("evil");

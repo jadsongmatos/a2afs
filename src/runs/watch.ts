@@ -55,6 +55,8 @@ export interface Task {
 /** A run, as its files say. */
 export interface Run {
 	id: string;
+	/** The folder that its Pi is open in, which is its project. None when the registry does not have it. */
+	folder?: string;
 	/** The process that serves it. */
 	pid?: number;
 	startedAt?: number;
@@ -600,7 +602,7 @@ export class RunsWatch {
 
 	/** Who is up, by the registry: follow what is new, and leave what is gone. Whether anything is. */
 	private look(): boolean {
-		const runs = new Map<string, { id: string; addr: string; pid: number; agents: Agent[] }>();
+		const runs = new Map<string, { id: string; addr: string; pid: number; folder: string; agents: Agent[] }>();
 		const computers = new Map<string, { name: string; addr: string; agents: Agent[] }>();
 		for (const e of this.registry.entries()) {
 			const found = agentIn(e);
@@ -611,7 +613,8 @@ export class RunsWatch {
 			// An agent of the registry's `local` has neither: it is not up.
 			const key = `${id ?? name} ${addr}`;
 			if (id) {
-				const run = runs.get(key) ?? { id, addr, pid: number(attrValue(e, "pid")), agents: [] };
+				const folder = inLine(attrValue(e, "folder") ?? "");
+				const run = runs.get(key) ?? { id, addr, pid: number(attrValue(e, "pid")), folder, agents: [] };
 				run.agents.push(agent);
 				runs.set(key, run);
 			} else if (name) {
@@ -621,7 +624,7 @@ export class RunsWatch {
 			}
 		}
 		let news = false;
-		for (const [key, { id, addr, pid, agents }] of runs) {
+		for (const [key, { id, addr, pid, folder, agents }] of runs) {
 			const f = this.ups.get(key);
 			if (f) {
 				if (f.meet(agents)) news = true;
@@ -629,6 +632,7 @@ export class RunsWatch {
 			}
 			const run: Run = {
 				id: inLine(id),
+				...(folder ? { folder } : {}),
 				...(pid ? { pid } : {}),
 				startedAt: startOf(id),
 				goal: "",

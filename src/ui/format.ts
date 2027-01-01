@@ -41,6 +41,15 @@ export const lpad = (s: string, n: number): string => " ".repeat(Math.max(0, n -
 /** Truncate then pad, so a column never pushes the next one. */
 export const cell = (s: string, n: number): string => pad(clip(s, n), n);
 
+/** A path in `w` columns. Of one that is too long there is the end, which says more than its start. */
+export function clipPath(path: string, w: number): string {
+	if (visibleWidth(path) <= w) return path;
+	const names = path.split("/");
+	let end = `/${names.pop()}`;
+	while (names.length && visibleWidth(`…/${names.at(-1)}${end}`) <= w) end = `/${names.pop()}${end}`;
+	return clip(`…${end}`, w);
+}
+
 /** Left and right parts on one line; the left side is truncated to make room. */
 export function spread(left: string, right: string, width: number): string {
 	const rw = visibleWidth(right);

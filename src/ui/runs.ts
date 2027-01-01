@@ -1,15 +1,17 @@
-// /swarm runs: the runs that are up on this host, the agents of other computers and the finished runs of
-// this project in one list, and one run up close. It is for reading: none of its keys acts on a run, and
-// the line above the keys says where one can.
-import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+// /swarm runs: the runs that are up on this host, by project, the agents of other computers and the
+// finished runs of this project in one list, and one run up close. It is for reading: none of its
+// keys acts on a run, and the line above the keys says where one can.
+import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { isTaskState, isTerminal } from "../a2a.ts";
-import type { FinishedMember, FinishedRun, Leftover, Outcome } from "../runs/finished.ts";
+import { shownPath } from "../paths.ts";
+import { type FinishedMember, type FinishedRun, isUsers, type Leftover, type Outcome } from "../runs/finished.ts";
 import { type Agent, type Computer, LATEST, type Run, type Standing, type Task } from "../runs/watch.ts";
 import { type BoardEntry, DEFAULT_AGENT, type MemberState } from "../types.ts";
 import {
 	ago,
 	cell,
 	clip,
+	clipPath,
 	defaultClock,
 	dot,
 	duration,
@@ -30,6 +32,8 @@ import {
 /** What there is to show, as the last looks found it. */
 export interface RunsNow {
 	now: number;
+	/** The folder that this Pi is open in, which is this project, as Run.folder has those of the runs. */
+	project: string;
 	/** Up on this host, and those that ended a moment ago. */
 	runs: readonly Run[];
 	computers: readonly Computer[];
@@ -141,6 +145,8 @@ type Entry =
 
 interface Section {
 	title: string;
+	/** The folder that the title ends with. */
+	folder?: string;
 	facts: string;
 	/** The facts are a trouble. */
 	bad?: boolean;
@@ -151,17 +157,34 @@ interface Section {
 
 const stillUp = (runs: readonly Run[]): number => runs.filter((r) => r.endedAt === undefined).length;
 
+/** The runs up, by project: first those of this one, then the others', each in the place of its newest run. */
+function projects(runs: readonly Run[], here: string): Section[] {
+	if (!runs.length) return [{ title: "Up on this host", facts: "none now: /swarm <goal> plans one", entries: [] }];
+	const folders = [...new Set(runs.map((r) => r.folder))].sort((a, b) => Number(b === here) - Number(a === here));
+	return folders.map((folder) => {
+		const own = runs.filter((r) => r.folder === folder);
+		return {
+			...(folder === here
+				? { title: "Up in this project" }
+				: folder
+					? { title: "Up in", folder: shownPath(folder) }
+					: { title: "Up on this host, project not known" }),
+			facts: stillUp(own) ? many(stillUp(own), "run") : "none now",
+			entries: own.map((run) => ({ key: `run ${run.id}`, run })),
+		};
+	});
+}
+
 /** The runs up, then the agents of each other computer, then the finished runs. */
-function sections({ runs, computers, finished, older, problem }: RunsNow): Section[] {
+function sections({ runs, project, computers, finished, older, problem }: RunsNow): Section[] {
 	// A run that has just ended stays among the runs up until its results are there.
 	const over = new Set(finished.map((f) => f.id));
 	const total = finished.length + older;
 	return [
-		{
-			title: "Up on this host",
-			facts: stillUp(runs) ? many(stillUp(runs), "run") : "none now: /swarm <goal> plans one",
-			entries: runs.filter((r) => !over.has(r.id)).map((run) => ({ key: `run ${run.id}`, run })),
-		},
+		...projects(
+			runs.filter((r) => !over.has(r.id)),
+			project,
+		),
 		...computers.map((computer) => ({
 			title: `On ${computer.name}`,
 			facts: computer.down ? `not answering: ${computer.down}` : many(computer.agents.length, "agent"),
@@ -257,22 +280,49 @@ export function runsText(kit: RenderKit, all: RunsNow): string {
 		return [`  ${sign} ${said.join(" · ")}`, ...(about ? [`    ${about}`] : [])];
 	};
 	return sections(all)
-		.map((s) => [`${s.title} · ${s.facts}`, ...s.entries.flatMap(entry), ...(s.more ? [`  ${s.more}`] : [])].join("\n"))
+		.map(({ title, folder, facts, entries, more }) =>
+			[
+				`${title}${folder ? ` ${folder}` : ""} · ${facts}`,
+				...entries.flatMap(entry),
+				...(more ? [`  ${more}`] : []),
+			].join("\n"),
+		)
 		.join("\n\n");
 }
 
 /** Where a run can be acted on, which is not here. */
 function whereToAct(run: Run, pid: number): string {
-	if (run.endedAt !== undefined) return `${run.id} · it has ended`;
-	if (run.pid === pid) return `${run.id} · this Pi's run: act in it with /swarm board (alt+s)`;
-	return `${run.id} · act in it from its own Pi${run.pid ? `, process ${run.pid}` : ""}`;
+	if (run.endedAt !== undefined) return "it has ended";
+	if (run.pid === pid) return "this Pi's run: act in it with /swarm board (alt+s)";
+	return `act in it from its own Pi${run.pid ? `, process ${run.pid}` : ""}`;
+}
+
+/** The same on the screen of one run alone, which says the project when that is another one, and the id where there is room. */
+function whereItIs({ W }: Look, run: Run, pid: number, here: string): string {
+	const act = whereToAct(run, pid);
+	if (!run.folder || run.folder === here) return `${run.id} · ${act}`;
+	const folder = shownPath(run.folder);
+	const all = `${folder} · ${act} · ${run.id}`;
+	if (visibleWidth(all) < W) return all;
+	return [clipPath(folder, W - visibleWidth(act) - 4), act].filter(Boolean).join(" · ");
+}
+
+/** The other runs that an agent of `run` is up in too, by their projects. Every run has an agent of the user's session. */
+function elsewhere(id: string, run: Run, { runs, project }: RunsNow): string[] {
+	if (isUsers(id)) return [];
+	return runs
+		.filter((r) => r.id !== run.id && r.endedAt === undefined && r.agents.some((a) => a.id === id))
+		.map(({ id, folder }) => {
+			const at = folder === project ? "this project, in " : folder ? `${shownPath(folder)}, in ` : "";
+			return `Also up in ${at}the run ${nameOf(id)}`;
+		});
 }
 
 const itsFiles = (id: string): string => `Its files are in .pi/swarms/${id}/`;
 
 function whereTo(e: Entry | undefined, pid: number): string {
 	if (!e) return "Nothing to read yet";
-	if ("run" in e) return whereToAct(e.run, pid);
+	if ("run" in e) return `${e.run.id} · ${whereToAct(e.run, pid)}`;
 	if ("finished" in e) return itsFiles(e.finished.id);
 	const { id } = e.agent;
 	return `${id} at ${e.computer.name} · members of a run here can write to @${id} · see /swarm hosts`;
@@ -462,7 +512,7 @@ export class RunsView {
 		const left = ended && this.all.leftover;
 		return [
 			...(ended ? [endingPane(ended)] : []),
-			...(ended ? [finishedMembersPane(ended.members, left)] : run ? [membersPane(run)] : []),
+			...(ended ? [finishedMembersPane(ended.members, left)] : run ? [membersPane(run, this.all)] : []),
 			// Of a finished run that kept no tasks, there are those it had if it was open when it ended.
 			...(left?.tasks
 				? [tasksPane(left.tasks, left.briefs, ended?.outcome)]
@@ -502,7 +552,9 @@ export class RunsView {
 		for (const s of parts) {
 			if (lines.length) lines.push("");
 			const start = lines.length;
-			lines.push(` ${t.bold(s.title)}${t.fg(s.bad ? "error" : "muted", ` · ${s.facts}`)}`);
+			const facts = ` · ${s.facts}`;
+			const folder = s.folder && ` ${clipPath(s.folder, W - 2 - visibleWidth(s.title + facts))}`;
+			lines.push(` ${t.bold(s.title + (folder ?? ""))}${t.fg(s.bad ? "error" : "muted", facts)}`);
 			for (const x of s.entries) {
 				const selected = x === e;
 				if (selected) from = x === s.entries[0] ? start : lines.length;
@@ -557,7 +609,7 @@ export class RunsView {
 		const pane = this.active(panes);
 		const roomy = rows >= 36;
 		const head = [this.runTitle(l, id), rule(l)];
-		const where = ended || !run ? itsFiles(id) : whereToAct(run, this.pid);
+		const where = ended || !run ? itsFiles(id) : whereItIs(l, run, this.pid, this.all.project);
 		const footer = [rule(l), ` ${t.fg("muted", where)}`, ` ${hints(t, this.keys(panes, pane))}`];
 
 		const at = this.cursor(pane);
@@ -618,7 +670,8 @@ export class RunsView {
 const wrapped = (text: string, W: number): string[] =>
 	text ? wrapTextWithAnsi(text, Math.max(10, W - 6)).map((line) => `   ${line}`) : [];
 
-function membersPane({ agents: all, endedAt }: Run): Pane {
+function membersPane(run: Run, now: RunsNow): Pane {
+	const { agents: all, endedAt } = run;
 	// The run's end is the end of its members, whatever they were doing when their files last said.
 	const agents = all.map((a): Agent => {
 		if (endedAt === undefined || !a.standing) return a;
@@ -648,6 +701,7 @@ function membersPane({ agents: all, endedAt }: Run): Pane {
 				],
 				body: [
 					...wrapped(down ? `no status: ${down}` : s ? doing(s) : "", W),
+					...elsewhere(id, run, now).flatMap((text) => wrapped(text, W)),
 					...(about ? ["", ...wrapped(about, W)] : []),
 				],
 			};

@@ -110,7 +110,7 @@ const view = (id: string, role: MemberView["role"], brief: string): MemberView =
 });
 
 /** A run that has only its files, in the registry of `h`. */
-async function upRun(h: Host, id: string, goal: string, others = ["worker-1", "verifier"]) {
+async function upRun(h: Host, id: string, goal: string, others = ["worker-1", "verifier"], project?: string) {
 	const folder = socketFolder();
 	const inner = join(folder, "inner");
 	const path = join(folder, "swarm");
@@ -141,7 +141,7 @@ async function upRun(h: Host, id: string, goal: string, others = ["worker-1", "v
 	await server.announce(`unix!${inner}`);
 	const wire = await tap(path, inner);
 	const cards = () => views.map((v) => ({ id: v.id, card: memberCard(v, { version: "0.1.0", addr }) }));
-	await h.registry.register(id, cards());
+	await h.registry.register(id, cards(), project);
 	let ended = false;
 	const run = {
 		id,
@@ -159,7 +159,7 @@ async function upRun(h: Host, id: string, goal: string, others = ["worker-1", "v
 			board.postSync(from, { to: ["coordinator"], kind: "result", ref, text }).seq,
 		async join(who: string) {
 			views.push(view(who, "worker", `the brief of ${who}`));
-			await h.registry.register(id, cards());
+			await h.registry.register(id, cards(), project);
 		},
 		/** End as a run does: its files first, then the registry, then its server. */
 		async end() {
@@ -316,6 +316,24 @@ describe("the runs that are up", () => {
 		await w.tried();
 		expect(run("stuck-20261223-110000-0000")).toMatchObject({ read: false, down: "no answer in 1.5 seconds" });
 		expect(run(SITE)!.down).toBeUndefined();
+	});
+
+	it("knows the project of each run that the registry has one for, and keeps it as an agent joins", async () => {
+		const h = host();
+		const site = await upRun(h, SITE, "Rewrite the site", ["worker-1"], "/home/me/my  site");
+		await upRun(h, DOCS, "Document the registry", ["worker-1"]);
+		const { w, run } = watch(h);
+		await w.tried();
+		const folders = () => w.runs.map((r) => [r.id, r.folder]);
+		// It is for the user's screen, in one line.
+		const found = [
+			[SITE, "/home/me/my site"],
+			[DOCS, undefined],
+		];
+		expect(folders()).toEqual(found);
+		await site.join("tester");
+		await until(() => run(SITE)!.agents.length === 3);
+		expect(folders()).toEqual(found);
 	});
 
 	it("shows a post, a task that completes and a new member without being asked again", async () => {
@@ -736,7 +754,7 @@ const agentOf = (id: string, role: string, state: string, activity: string, cost
 	standing: { state, activity, cost, tokens, lastPost: 4 },
 });
 
-/** Two runs up and one that hangs, two agents of another computer, and three finished runs. */
+/** Two runs up, in a project each, and one that hangs and whose project is not known, two agents of another computer, and three finished runs. */
 function picture(): RunsNow & { runs: Run[]; finished: FinishedRun[] } {
 	const post = (
 		seq: number,
@@ -750,10 +768,12 @@ function picture(): RunsNow & { runs: Run[]; finished: FinishedRun[] } {
 	const over = { dir: "/project/.pi/swarms/x", members: [], startedAt: at(8, 15) };
 	return {
 		now: at(10, 27, 3),
+		project: "/home/me/site",
 		runs: [
 			{
 				...up,
 				id: SITE,
+				folder: "/home/me/site",
 				pid: 1,
 				startedAt: at(10, 15),
 				goal: "Rewrite the site in plain HTML, with no script, and keep every address it has now as it is",
@@ -800,6 +820,7 @@ function picture(): RunsNow & { runs: Run[]; finished: FinishedRun[] } {
 			{
 				...up,
 				id: DOCS,
+				folder: "/home/me/docs",
 				pid: 4711,
 				startedAt: at(9, 42),
 				goal: "Document the registry",
@@ -888,14 +909,18 @@ function screen(now: RunsNow = picture()) {
 
 describe("the screen of the runs", () => {
 	it("lists the runs up, the agents of other computers and the finished runs at 80 columns", () => {
-		expect(screen().lines(80, 27)).toEqual([
+		expect(screen().lines(80, 31)).toEqual([
 			" Swarm runs · 3 up · 2 agents on other computers · 2 finished         read only",
 			"─".repeat(80),
-			" Up on this host · 3 runs",
+			" Up in this project · 1 run",
 			" > ● site              12m 3s  1 working · 2 waiting   1 task open    $0.350",
 			"     Rewrite the site in plain HTML, with no script, and keep every address it …",
+			"",
+			" Up in /home/me/docs · 1 run",
 			"   ● docs              45m 3s  1 working               no tasks open  $0.200",
 			"     Document the registry",
+			"",
+			" Up on this host, project not known · 1 run",
 			"   ✕ a-plan-with-a-lo… 1h 27m  not answering: no answer in 5 seconds",
 			"",
 			" On lab · 2 agents",
@@ -1008,7 +1033,7 @@ describe("the screen of the runs", () => {
 		]);
 		s.keys(..."kkkkkkkkk");
 		expect(s.lines(80, 12).slice(2, 4)).toEqual([
-			" Up on this host · 3 runs",
+			" Up in this project · 1 run",
 			" > ● site              12m 3s  1 working · 2 waiting   1 task open    $0.350",
 		]);
 	});
@@ -1065,6 +1090,74 @@ describe("the screen of the runs", () => {
 		expect(s.lines()).toContain(" Finished in this project · none yet");
 		expect(s.lines().at(-2)).toBe(" Nothing to read yet");
 		expect(s.keys(ENTER)).toBeUndefined();
+	});
+
+	it("has the runs by project: this one's first, and the others' by their newest run", () => {
+		const now = picture();
+		const [site, docs] = now.runs as [Run, Run, Run];
+		const run = (id: string, folder: string, more: Partial<Run> = {}): Run => ({ ...docs, id, folder, ...more });
+		const s = screen(now);
+		s.update({
+			computers: [],
+			finished: [],
+			runs: [
+				run("c-20261223-102000-0001", "/home/me/docs"),
+				run("b-20261223-101900-0001", "/srv/b"),
+				site,
+				docs,
+				run("a-20261223-090000-0001", "/home/me/site"),
+			],
+		});
+		const heads = s.lines(80, 60).filter((l) => /^ Up|^ [ >] ● /.test(l));
+		expect(heads.map((l) => l.replace(/ {2,}\d.*/, ""))).toEqual([
+			" Up in this project · 2 runs",
+			" > ● site",
+			"   ● a",
+			" Up in /home/me/docs · 2 runs",
+			"   ● c",
+			"   ● docs",
+			" Up in /srv/b · 1 run",
+			"   ● b",
+		]);
+		// One that has just ended is there still, and its project has none up.
+		s.update({ runs: [site, { ...docs, endedAt: now.now - 3000 }], finished: [] });
+		expect(s.lines(80, 60)).toContain(" Up in /home/me/docs · none now");
+	});
+
+	it("shows of a long folder the end, and in a run of another project where that is", () => {
+		const now = picture();
+		const folder = "/home/me/projects/of/the/whole/company/that/we/all/work/for/documentation-of-the-site";
+		const runs = now.runs.map((r) => (r.id === DOCS ? { ...r, folder } : r));
+		const s = screen({ ...now, runs });
+		expect(s.lines(80, 30)).toContain(" Up in …/whole/company/that/we/all/work/for/documentation-of-the-site · 1 run");
+		expect(s.lines(40, 30)).toContain(" Up in …/documentation-of-the-s… · 1 run");
+		s.keys(DOWN, ENTER);
+		expect(s.lines(80).at(-2)).toBe(" …/work/for/documentation-of-the-site · act in it from its own Pi, process 4711");
+		expect(s.lines(170).at(-2)).toBe(` ${folder} · act in it from its own Pi, process 4711 · ${DOCS}`);
+		// This project's run says no folder, but which it is.
+		s.keys(ESC, UP, ENTER);
+		expect(s.lines(80).at(-2)).toBe(` ${SITE} · this Pi's run: act in it with /swarm board (alt+s)`);
+	});
+
+	it("says of a member in which other projects it is up too", () => {
+		const now = picture();
+		const also = agentOf("worker-1", "worker", "working", "writing the page on the registry", 0.1);
+		const old = { ...now.runs[1]!, id: "old-20261223-093000-0000", agents: [also], endedAt: now.now - 1000 };
+		const more = { ...now.runs[1]!, id: "site-2-20261223-093000-0000", folder: now.project, agents: [also] };
+		const runs = [...now.runs.map((r) => (r.id === DOCS ? { ...r, agents: [...r.agents, also] } : r)), old, more];
+		const s = screen({ ...now, runs });
+		s.keys(ENTER, TAB, DOWN);
+		const below = s.lines(80, 40);
+		expect(below.slice(below.findIndex((l) => l.startsWith(" worker-1 · worker")))).toEqual(
+			expect.arrayContaining([
+				"   Also up in /home/me/docs, in the run docs",
+				"   Also up in this project, in the run site-2",
+			]),
+		);
+		expect(below.join("\n").match(/Also up/g)).toHaveLength(2);
+		// Every project has a coordinator, and each is the agent of its own session.
+		s.keys(UP);
+		expect(s.lines(80, 40).join("\n")).not.toContain("Also up");
 	});
 
 	it("follows the newest post, holds still for a reader, and stops following when asked", () => {
@@ -1260,16 +1353,20 @@ describe("the screen of the runs", () => {
 		expect(lines[3]).toBe(
 			" > ● site                      12m 3s  1 working · 2 waiting         1 task open    $0.350   Rewrite the site in plain HTML, with no script, and ke…",
 		);
-		expect(lines[4]).toMatch(/^ {3}● docs .* Document the registry$/);
+		expect(lines[6]).toMatch(/^ {3}● docs .* Document the registry$/);
 	});
 
 	it("is the same list as text, with whole ids and nothing cut, for a Pi without a screen", () => {
 		expect(runsText(plainKit, { ...picture(), older: 3 })).toBe(
-			`Up on this host · 3 runs
+			`Up in this project · 1 run
   ● ${SITE} · 12m 3s · 1 working · 2 waiting · 1 task open · $0.350
     Rewrite the site in plain HTML, with no script, and keep every address it has now as it is
+
+Up in /home/me/docs · 1 run
   ● ${DOCS} · 45m 3s · 1 working · no tasks open · $0.200
     Document the registry
+
+Up on this host, project not known · 1 run
   ✕ a-plan-with-a-long-name-20261223-090000-0000 · 1h 27m · not answering: no answer in 5 seconds
 
 On lab · 2 agents
@@ -1420,13 +1517,19 @@ describe("/swarm runs in a Pi session", () => {
 	it("is an entry with the list in it for a program that has a Pi of its own", async () => {
 		const [h, p] = [host(), project()];
 		p.run(OLD);
-		const site = await upRun(h, SITE, "Rewrite the site in plain HTML, with no script and no tracking at all");
+		const site = await upRun(
+			h,
+			SITE,
+			"Rewrite the site in plain HTML, with no script and no tracking at all",
+			undefined,
+			p.dir,
+		);
 		for (const mode of ["rpc", "json"]) {
 			const s = session(h, p.dir, mode);
 			await s.show();
 			const [title, ...lines] = s.entry();
 			expect(title).toBe("runs");
-			expect(lines[0]).toBe("Up on this host · 1 run");
+			expect(lines[0]).toBe("Up in this project · 1 run");
 			expect(lines.join(" ").replace(/\s+/g, " ")).toContain(
 				"3 waiting · no tasks open · $0 Rewrite the site in plain HTML, with no script and no tracking at all",
 			);

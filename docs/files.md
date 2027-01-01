@@ -195,7 +195,7 @@ A card holds at most 4 KiB of text. When it would be longer, it has only its fir
 
 When an agent is not sure who a name on the board is, it asks its `whois` tool. Members and the coordinator have it. The answer comes from two places:
 
-- **The run:** `contacts/<name>` says who `<name>` is in this run: a member's card and status line, or, for you, the system and the monitor, `agent=<id> pubkey=<key>` and what each does. An [agent outside the run](#agents-outside-the-run) has its card there too, with `outside=yes`.
+- **The run:** `contacts/<name>` says who `<name>` is in this run: a member's card and status line, or, for you, the system and the monitor, `agent=<id> pubkey=<key>` and what each does. An [agent outside the run](#agents-outside-the-run) has its card there too, with `outside=yes` and the folders of the [projects it is in](#an-agent-in-several-projects).
 - **The agent's own contacts:** each agent keeps a list of the agents it has worked with, like Nostr's contact list ([NIP-02](https://github.com/nostr-protocol/nips/blob/master/02.md)). It is `contacts` in the agent's own folder, one ndb entry per key, and the agent's own process adds the run's other authors when a run starts:
 
   ```text
@@ -245,7 +245,19 @@ The members of a run can write to agents that are not in it: those of another ru
 - **Work is asked of one as of a member.** A brief that names it in `To:` is a [task](#tasks) on both boards: on this one, and on the board where that agent answers. Each run serves its own view of it. A brief for an agent that is in no run is refused.
 - **The notices of the system and the monitor stay in the run,** whatever names are in them. A post to an agent outside has at most 32768 characters.
 - **An agent that is in both runs cannot write from one to the other.** It is the same agent, with the same key, and is a member there itself. On one computer that is so for the coordinator of every run, and for names that runs often use, such as `worker-1`.
-- **A name in a post means the member of that run, if it has one,** and otherwise the agent that the registry has first. A name in a post that came from outside means someone on its author's board, so it wakes no one here: the post wakes those it is to.
+- **A name in a post means the member of that run, if it has one,** and otherwise the agent outside that the registry has by that name, in [one of its runs](#an-agent-in-several-projects). A name in a post that came from outside means someone on its author's board, so it wakes no one here: the post wakes those it is to.
+
+### An agent in several projects
+
+The same agent can be in several runs at once, in one project or in several. It has the same key in all of them, and a process of its own in each. A post to it goes to one of those runs, which the author's board finds in this order:
+
+1. **The run that it answers.** A post with a `Ref` goes where the post that it answers came from or went to, or the one before that.
+2. **The run that you chose,** for a post of yours, once Pi has [asked you which](agents.md#an-agent-in-several-projects).
+3. **The last one.** That is where the author and the agent last wrote to each other, or else where anyone in this run and the agent did.
+4. **The run in this project,** when another Pi has the agent in one here.
+5. **The first run that the registry has.**
+
+The first time a run writes to such an agent, the answer to the post says which run has it: `@worker-1 is in 2 runs now: #5 is for the one in ~/docs.` The author's `post_message` gives an agent that text, and the `post` file gives it to you. `contacts/<name>` has a `folder=` for each project that the agent is in now, first the one that a post to it goes to when it answers none, and [whois](#contacts) says the same in words. `agents/<name>/status` is how the agent stands in that first run.
 
 ### Letters
 
@@ -645,7 +657,7 @@ Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By 
 
 - **`agents`** is the root. It only lists the next two files: `database=`, then `file=presence` and `file=local`.
 - **`presence`** holds the cards of running members, with their run's address.
-  - Each entry also has `run=` for its run and `pid=` for the process that serves it. Your session's agent has `session=yes` in a run without a coordinator.
+  - Each entry also has `run=` for its run, `folder=` for the folder of the run's project, and `pid=` for the process that serves it. Your session's agent has `session=yes` in a run without a coordinator. A folder with a double quote or a line break in its name is left out, since ndb cannot hold it.
   - A run adds its members when it starts, and takes them out when it ends.
   - An entry whose process is gone is skipped, and removed the next time presence changes.
   - Changes go through a lock, `presence.lock`.
@@ -655,7 +667,7 @@ Each host keeps an ndb of the agents it knows, in `<Pi's agent folder>/ndb`. By 
 - **`names`** has the name that each agent of another computer has here, one line per key. swarmfs writes it.
 - **`revoked`** has the keys that you revoked, and **`keys`** what the old keys of agents signed of their new ones: see [revoking and changing a key](#revoking-and-changing-a-key). An agent whose key is revoked is not in the registry.
 
-Presence comes before local, so a lookup by name finds an agent where it answers, if it is up. Member ids are unique within a run, not on the host: when two runs both have a `worker-1`, a lookup finds both. An agent of another computer never has the name of one of this host's own: with the same name there, it is `worker-1-<sys>` here.
+Presence comes before local, so a lookup by name finds an agent where it answers, if it is up. An agent has an entry for each run that it is in: when two runs have a `worker-1`, that is [one agent in two places](#an-agent-in-several-projects), and a lookup finds both. An agent of another computer never has the name of one of this host's own: with the same name there, it is `worker-1-<sys>` here.
 
 There are three ways to ask the registry:
 

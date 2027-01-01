@@ -83,7 +83,7 @@ function ending(r: Fields): Pick<FinishedRun, "outcome" | "why" | "summary"> {
 }
 
 /** Whether a member is known by its name alone as the agent of the user's own session. */
-const isUsers = (id: string): boolean => id === "coordinator" || id === DEFAULT_AGENT;
+export const isUsers = (id: string): boolean => id === "coordinator" || id === DEFAULT_AGENT;
 
 function finished(id: string, dir: string, r: Fields): FinishedRun {
 	return known({

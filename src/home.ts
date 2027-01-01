@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 import { isAgentId } from "./a2a.ts";
 import { changesPath, revokedPath } from "./keys/revoked.ts";
 import { foldersOf } from "./mount.ts";
-import { inside, landsAt } from "./paths.ts";
+import { inside, landsAt, shownPath } from "./paths.ts";
 import { AUTHORS } from "./plan.ts";
 import { agentDir } from "./registry.ts";
 import { hostsPath, namesPath } from "./remote/hosts.ts";
@@ -87,7 +87,8 @@ export function makeHome(id: MemberId, env: NodeJS.ProcessEnv = process.env): st
 	const home = homeOf(id, env);
 	mkdirSync(home, { recursive: true, mode: 0o700 });
 	const memory = join(home, MEMORY_FILE);
-	if (!existsSync(memory)) writeFileSync(memory, "", { mode: 0o600, flag: "wx" });
+	// Another process may make it now too, for a run of another project, and have a note in it: this adds nothing.
+	if (!existsSync(memory)) writeFileSync(memory, "", { mode: 0o600, flag: "a" });
 	return home;
 }
 
@@ -153,14 +154,20 @@ export function memoryIn(home: string): Memory | undefined {
 }
 
 /**
- * Add a note to the agent's memory.md, as `- <date>: <note>` on one line. Throws when the agent has
+ * Add a note to the agent's memory.md, as `- <date> in <project>: <note>` on one line: its notes go with
+ * it to every project it works in, and what one says may hold in its own alone. Throws when the agent has
  * no folder, which is made only once the user starts a plan that names it.
  */
-export const remember = (id: MemberId, note: string, env: NodeJS.ProcessEnv = process.env, now = new Date()): string =>
-	rememberIn(homeOf(id, env), note, now);
+export const remember = (
+	id: MemberId,
+	note: string,
+	project?: string,
+	env: NodeJS.ProcessEnv = process.env,
+	now = new Date(),
+): string => rememberIn(homeOf(id, env), note, project, now);
 
-/** Add a note to the memory.md in an agent's own folder `home`, as remember does. */
-export function rememberIn(home: string, note: string, now = new Date()): string {
+/** Add a note to the memory.md in an agent's own folder `home`, as remember does. One in a project itself needs no `project`. */
+export function rememberIn(home: string, note: string, project?: string, now = new Date()): string {
 	const one = note.replace(/\s+/g, " ").trim();
 	if (!one) throw new Error("remember needs a note");
 	if (one.length > NOTE_MAX)
@@ -169,11 +176,12 @@ export function rememberIn(home: string, note: string, now = new Date()): string
 		);
 	if (!existsSync(home)) throw new Error(`You have no folder at ${home} yet, so there is nowhere to keep the note.`);
 	const file = join(home, MEMORY_FILE);
-	// Models at times keep the same note again: it is there once, with its first date.
+	const said = `${project ? ` in ${shownPath(project)}` : ""}: ${one}`.replace(/\s+/g, " ");
+	// Models at times keep the same note again: it is there once of a project, with its first date.
 	const kept = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
-	const same = kept.find((l) => l.replace(/^- \d{4}-\d\d-\d\d: /, "") === one);
+	const same = kept.find((l) => [said, `: ${one}`].includes(l.replace(/^- \d{4}-\d\d-\d\d/, "")));
 	if (same) return same;
-	const line = `- ${now.toISOString().slice(0, 10)}: ${one}`;
+	const line = `- ${now.toISOString().slice(0, 10)}${said}`;
 	appendFileSync(file, `${line}\n`, { mode: 0o600 });
 	return line;
 }
@@ -188,7 +196,10 @@ export function soulSection(soul: Soul): string {
 
 /** The memory as the system prompt's `memory` section. `from`: what the notes in it were kept in. */
 export function memorySection(memory: Memory, from = "runs"): string {
-	const head = `This is your memory.md, at ${memory.path}: notes you kept in earlier ${from}, oldest first. It is yours alone: no other agent reads it. To keep a note for later, use the remember tool.`;
+	const places = /^- \d{4}-\d\d-\d\d in /m.test(memory.text)
+		? " Each says in which project you kept it: what it says of that one may not hold in another."
+		: "";
+	const head = `This is your memory.md, at ${memory.path}: notes you kept in earlier ${from}, oldest first.${places} It is yours alone: no other agent reads it. To keep a note for later, use the remember tool.`;
 	if (!memory.text) return `${head}\n\nNo notes yet.`;
 	return `${head}${memory.cut ? " Older notes are left out here; read the file for them." : ""}\n\n${memory.text}`;
 }

@@ -56,11 +56,32 @@ describe("Registry", () => {
 		await a.register("run-c", [{ ...card("ana", "run-c"), session: true }, card("bruno", "run-c")]);
 		expect(a.search("session", "yes").map((m) => attrValue(m.entry, "agent"))).toEqual(["ana"]);
 		await a.unregister("run-c");
+		// So is the project, by its folder, unless ndb has no way to write that.
+		const folderOf = async (folder: string) => {
+			await a.register("run-c", [card("ana", "run-c")], folder);
+			return attrValue(a.search("run", "run-c")[0]!.entry, "folder");
+		};
+		expect(await folderOf("/home/ana/my site")).toBe("/home/ana/my site");
+		expect(await folderOf('/home/ana/"site"')).toBeUndefined();
+		await a.unregister("run-c");
 		await a.unregister("run-a");
 		expect(() => a.resolve("a2a!graficos")).toThrow(/no such agent is up/);
 		expect(a.resolve("a2a!worker-1")).toEqual(["unix!/tmp/run-b/swarm worker-1"]);
 		await a.register("run-b", [card("worker-2", "run-b")]);
 		expect(a.entries().map((e) => attrValue(e, "agent"))).toEqual(["worker-2"]);
+	});
+
+	it("has an agent once for each run that it is in", async () => {
+		const a = registry();
+		for (const run of ["site", "docs"]) await a.register(run, [card("worker-1", run)], `/home/ana/${run}`);
+		const at = () =>
+			a.search("agent", "worker-1").map(({ entry }) => [attrValue(entry, "run"), attrValue(entry, "folder")]);
+		expect(at()).toEqual([
+			["site", "/home/ana/site"],
+			["docs", "/home/ana/docs"],
+		]);
+		await a.unregister("site");
+		expect(at()).toEqual([["docs", "/home/ana/docs"]]);
 	});
 
 	it("skips the agents of a process that is gone, and prunes them at the next change", async () => {

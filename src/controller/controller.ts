@@ -601,6 +601,7 @@ export class SwarmController implements SwarmSource {
 				user: () => this.board.keys?.signer("user"),
 				mayPost: (author) => this.mayPost(author),
 				mail: mailboxes(opts.cwd, this.env),
+				folder: opts.cwd,
 			});
 		this.board.outside = this.outside;
 		this.sharing = new Sharing({
@@ -1256,7 +1257,7 @@ export class SwarmController implements SwarmSource {
 			return card ? [{ id: m.id, card, session: isSession(m) }] : [];
 		});
 		try {
-			await this.registry.register(this.runId, cards);
+			await this.registry.register(this.runId, cards, this.opts.cwd);
 		} catch (err) {
 			this.board.postSync("system", {
 				kind: "system",
@@ -1646,6 +1647,11 @@ export class SwarmController implements SwarmSource {
 		await this.reviews.check(author, draft);
 		await this.sharing.check(author, draft);
 		return withCard(draft, (id) => this.files.signed(id));
+	}
+
+	/** Which run of an agent outside this one the user writes to, by its address (board/outside.ts). */
+	writeTo(id: MemberId, addr: string): void {
+		this.outside?.choose(id, addr);
 	}
 
 	/**

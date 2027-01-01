@@ -194,6 +194,9 @@ function fakeFactory(
 				const entries = posts.filter((e) => e.seq > after).slice(0, limit);
 				return { entries, last: entries.at(-1)?.seq ?? after };
 			},
+			writeTo: (id, addr) => {
+				log.push(`@${id} has the user's posts at ${addr}`);
+			},
 			postAsUser: (t, to) => {
 				log.push(`the user posts${to ? ` to ${to.join(", ")}` : ""}`);
 				const team = opts.plan.members.filter((m) => m.role !== "monitor").map((m) => m.id);
@@ -2703,6 +2706,109 @@ describe("what the user types, and the user's mail", () => {
 		expect(await type(f, "@all one more")).toBeUndefined();
 		expect(f.notes.at(-1)).toMatch(/^@ana did not get it: its mailbox is full.*\n@bruno did not get it: /);
 		expect(f.editor()).toBe("");
+	});
+
+	/** An agent that is up in the runs of two projects, neither of them the folder where the tests' Pi is open. */
+	const inTwo = async (id: string) => {
+		const h = {
+			dir: agentFolder,
+			env: { ...process.env, ...host },
+			registry: Registry.forAgentDir(agentFolder),
+			remove() {},
+		};
+		const runs = [
+			await startRun(h, [id], { project: "/home/me/site" }),
+			await startRun(h, [id, `${id}-2`], { project: "/home/me/docs" }),
+		] as const;
+		onTestFinished(async () => {
+			for (const r of runs) await r.end();
+			for (const x of [id, `${id}-2`]) rmSync(homeOf(x, host), { recursive: true, force: true });
+		});
+		return { runs, texts: () => runs.map((r) => r.board.entries.map((e) => e.text)) };
+	};
+	const WHICH = "@ana is in 2 runs now. Which one is this for?";
+
+	it("is for the project that the user says, when the agent is in the runs of several", async () => {
+		const { texts } = await inTwo("ana");
+		const f = fakePi();
+		f.answer((runs) => runs[1]);
+		expect(await type(f, "@ana use tabs")).toBe("handled");
+		expect([f.titles, f.selects]).toEqual([[WHICH], [["/home/me/site", "/home/me/docs"]]]);
+		expect(texts()).toEqual([[], ["@ana use tabs"]]);
+		expect(f.drawEntry("swarm-typed")).toEqual([
+			"you → @ana",
+			"@ana use tabs",
+			"@ana has it on the board of its run in /home/me/docs.",
+		]);
+		// Esc sends nothing, and what was typed is there to send again. The run they said last is the first one.
+		f.answer(() => undefined);
+		expect(await type(f, "@ana one more")).toBe("handled");
+		expect(f.selects.at(-1)).toEqual(["/home/me/docs", "/home/me/site"]);
+		expect([f.notes.at(-1), f.editor()]).toEqual([
+			"Not sent: @ana is in 2 runs now, and you did not say which one it is for.",
+			"@ana one more",
+		]);
+		// @all is for each of them, wherever it is.
+		expect(await type(f, "@all stop")).toBeUndefined();
+		expect(f.titles).toHaveLength(2);
+		expect(texts()).toEqual([["@all stop"], ["@ana use tabs", "@all stop"]]);
+	});
+
+	it("is not sent by `pi -p` to an agent in several projects, which says where to send it from", async () => {
+		const { texts } = await inTwo("ana");
+		const f = fakePi();
+		const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		onTestFinished(() => {
+			said.mockRestore();
+			process.exitCode = undefined;
+		});
+		expect(await type(f, "@ana use tabs", {}, { ...f.ctx, hasUI: false, mode: "print" })).toBe("handled");
+		expect(process.exitCode).toBe(1);
+		expect(said.mock.calls).toEqual([
+			[
+				"Not sent: @ana is in 2 runs now, in /home/me/site and in /home/me/docs. Write from the folder of the run you mean, or in its own Pi.\n",
+			],
+		]);
+		expect(texts()).toEqual([[], []]);
+	});
+
+	it("goes from a run to the project that the user says too, in the editor and on the board's screen", async () => {
+		const { runs } = await inTwo("ana");
+		// A member of this run is the one here, wherever else it is.
+		await inTwo("worker-1");
+		const f = fakePi();
+		await f.swarmPlan();
+		const asked = f.titles.length;
+		f.log.length = 0;
+		f.answer((at) => at[1]);
+		expect(await type(f, "@worker-1 @ana use tabs")).toBe("handled");
+		// What is for the run's own members alone asks nothing.
+		await type(f, "@worker-1 @ana-2 @all go on");
+		await type(f, "@worker-1 go on");
+		expect(f.titles.slice(asked)).toEqual([WHICH]);
+		expect(f.log.filter((l) => !l.startsWith("post "))).toEqual([
+			`@ana has the user's posts at ${runs[1].addr}`,
+			"the user posts to worker-1, ana",
+			`@ana-2 has the user's posts at ${runs[1].addr}`,
+			"the user posts to worker-1, ana-2, all",
+			"the user posts to worker-1",
+		]);
+
+		f.ctx.ui.custom = async () => ({ type: "post" });
+		f.ctx.ui.input = async () => "tabs, please, @ana";
+		f.log.length = 0;
+		await f.commands.get("swarm")!.handler("board", f.ctx);
+		expect(f.titles.slice(asked)).toEqual([WHICH, WHICH]);
+		expect(f.log).toEqual([
+			`@ana has the user's posts at ${runs[0].addr}`,
+			"the user posts",
+			"post tabs, please, @ana",
+		]);
+		f.log.length = 0;
+		f.answer(() => undefined);
+		await f.commands.get("swarm")!.handler("board", f.ctx);
+		expect(f.log).toEqual([]);
+		expect(f.notes.at(-1)).toMatch(/^Not sent: /);
 	});
 
 	it("goes through the coordinator when the user has set that", async () => {

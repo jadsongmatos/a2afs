@@ -8,7 +8,7 @@ import { plainKit } from "../ui/plain.ts";
 import { print } from "../ui/print.ts";
 import { type RunsNow, RunsView, runsText } from "../ui/runs.ts";
 import { type FinishedRun, FinishedRuns, type Leftover, leftover } from "./finished.ts";
-import { RunsWatch, TIMING, type Timing } from "./watch.ts";
+import { inLine, RunsWatch, TIMING, type Timing } from "./watch.ts";
 
 const ENTRY = "swarm-runs";
 
@@ -16,6 +16,7 @@ const ENTRY = "swarm-runs";
 export class RunsFeed {
 	private readonly watch: RunsWatch;
 	private readonly past: FinishedRuns;
+	private readonly project: string;
 	private readonly changed: () => void;
 	private readonly every: number;
 	/** The first look at the finished runs, and all the looks until `close`. */
@@ -29,6 +30,7 @@ export class RunsFeed {
 
 	/** `changed` is called after each change and each second, and never before the constructor returns. */
 	constructor(registry: Registry, project: string, changed: () => void, timing: Partial<Timing> = {}) {
+		this.project = inLine(project);
 		this.changed = changed;
 		this.every = timing.look ?? TIMING.look;
 		this.watch = new RunsWatch(registry, changed, timing);
@@ -41,6 +43,7 @@ export class RunsFeed {
 		const { list, older, problem } = this.past;
 		return {
 			now: Date.now(),
+			project: this.project,
 			runs: this.watch.runs,
 			computers: this.watch.computers,
 			finished: list,

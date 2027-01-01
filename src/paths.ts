@@ -45,6 +45,10 @@ export function ownCopy(abs: string, cwd: string, root: string | undefined): str
 export const asTheUserRuns = (root: string): string =>
 	`To run a program as the user will, from the top of the project, put it and the project's files that it reads in one folder: mkdir -p $TMPDIR/try && cp -r . ${root}/<file> $TMPDIR/try && cd $TMPDIR/try && <the command>.`;
 
+/** A path as the user is shown it, with ~ for the home folder. */
+export const shownPath = (path: string, home = homedir()): string =>
+	inside(home, path) ? `~${path.slice(home.length)}` : path;
+
 /** A path as a shell reads it, with ~ for the home folder. */
 export function shellPath(path: string, home = homedir()): string {
 	const short = inside(home, path) && path !== home ? `~${path.slice(home.length)}` : path;
