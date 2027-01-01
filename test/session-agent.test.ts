@@ -136,7 +136,9 @@ describe("the agent of the user's own session", () => {
 		expect(publicKeyOf("worker-1", env)).toMatch(/^[0-9a-f]{64}$/);
 		const { self } = await open({ flag: "worker-1" });
 		self.remember("Ask before a new dependency");
-		expect(readFileSync(join(home, "memory.md"), "utf8")).toMatch(/use tabs\n- \S+: Ask before a new dependency\n$/);
+		// Its notes go with it to other folders, so each says which one it is of.
+		const [, note] = readFileSync(join(home, "memory.md"), "utf8").trim().split("\n");
+		expect(note!.replace(/^- \d{4}-\d\d-\d\d/, "")).toBe(` in ${cwd}: Ask before a new dependency`);
 		expect(readFileSync(join(defaultHome(cwd), "memory.md"), "utf8")).toBe("");
 	});
 
@@ -149,6 +151,10 @@ describe("the agent of the user's own session", () => {
 		expect([notes, existsSync(join(cwd, ".pi"))]).toEqual([[], false]);
 		const plain = await open({ trusted: false });
 		expect([plain.self.id, plain.self.sections()]).toEqual(["default", {}]);
+		// What such a session notes of a run is the coordinator's, whose notes are of every project.
+		const notesOf = join(agent("coordinator"), "memory.md");
+		plain.self.remember("Ask before a merge");
+		expect(readFileSync(notesOf, "utf8")).toContain(` in ${cwd}: Ask before a merge\n`);
 	});
 
 	it("says who it is without a SOUL.md, and where that would be", async () => {

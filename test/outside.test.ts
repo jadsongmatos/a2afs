@@ -435,6 +435,142 @@ describe("two runs with an agent of one name", () => {
 	});
 });
 
+describe("an agent in the runs of several projects", () => {
+	/** worker-1 in two runs, each of a project, and a third run that it is not in. */
+	const three = async (project?: string) => {
+		const h = host();
+		const site = await run(h, ["worker-1", "helper"], { project: "/home/ana/site" });
+		const docs = await run(h, ["worker-1", "friend"], { project: "/home/ana/docs" });
+		const c = await run(h, ["tester", "other"], project ? { project } : {});
+		/** Which of the two has what, by the texts on their boards that came from the third. */
+		const have = () =>
+			[site, docs].map((r) =>
+				r.board.entries.filter((e) => e.nostr && [...c.board.roster, "user"].includes(e.from)).map((e) => e.text),
+			);
+		const both = async (n: number) => {
+			await until(() => have().flat().length >= n, `${n} posts on the two boards`);
+			return have();
+		};
+		return { h, site, docs, c, both };
+	};
+
+	it("has the answer to what it asked on the board that it asked from", async () => {
+		const { site, docs, c, both } = await three();
+		for (const [r, text] of [
+			[docs, "does the parser pass?"],
+			[site, "is the page up?"],
+		] as const)
+			await r.member("worker-1").post({ to: ["tester"], text });
+		const asked = [await c.postBy("worker-1", "does the parser pass?"), await c.postBy("worker-1", "is the page up?")];
+		const tester = c.member("tester");
+		const { entry: passes } = await tester.post({ to: ["worker-1"], ref: asked[0]!.seq, text: "it passes" });
+		await tester.post({ to: ["worker-1"], ref: asked[1]!.seq, text: "it is up" });
+		// So has what goes on with it under a post that stayed on this board.
+		const { entry: aside } = await c
+			.member("other")
+			.post({ to: ["tester"], ref: passes.seq, text: "on both machines?" });
+		await tester.post({ to: ["worker-1"], ref: aside.seq, text: "on both" });
+		// And what goes on with what another agent of one of its runs wrote, wherever this one was last written to.
+		await tester.post({ to: ["worker-1"], ref: asked[1]!.seq, text: "still up" });
+		await docs.member("friend").post({ to: ["tester"], text: "who mends the parser?" });
+		const who = await c.postBy("friend");
+		await tester.post({ to: ["worker-1"], ref: who.seq, text: "please mend it" });
+		expect(await both(5)).toEqual([
+			["it is up", "still up"],
+			["it passes", "on both", "please mend it"],
+		]);
+		// Nobody is told which run it was: the thread says so.
+		expect(c.board.entries.filter((e) => e.from === "system")).toEqual([]);
+	});
+
+	it("has a post that answers none where it and the author last wrote, or else anyone there", async () => {
+		const { site, docs, c, both } = await three();
+		await docs.member("worker-1").post({ to: ["tester"], text: "hello from docs" });
+		await c.postBy("worker-1", "hello from docs");
+		await site.member("worker-1").post({ to: ["other"], text: "hello from site" });
+		await c.postBy("worker-1", "hello from site");
+		const [tester, other] = [c.member("tester"), c.member("other")];
+		await tester.post({ to: ["worker-1"], text: "to docs" });
+		await other.post({ to: ["worker-1"], text: "to site" });
+		await tester.post({ to: ["worker-1"], text: "to docs again" });
+		expect(await both(3)).toEqual([["to site"], ["to docs", "to docs again"]]);
+		// The user has not written to it: theirs goes where anyone here last did.
+		c.board.postSync("user", { to: ["worker-1"], text: "from the user" });
+		expect(await both(4)).toEqual([["to site"], ["to docs", "to docs again", "from the user"]]);
+	});
+
+	it("has a first post in its run of the author's project, or in the first that is up, and the author is told which", async () => {
+		const here = await three("/home/ana/docs");
+		const { note } = await here.c.member("tester").post({ to: ["worker-1"], text: "hi" });
+		expect(note).toBe("@worker-1 is in 2 runs now: #1 is for the one in /home/ana/docs.");
+		expect(await here.both(1)).toEqual([[], ["hi"]]);
+		// It is said once.
+		expect((await here.c.member("tester").post({ to: ["worker-1"], text: "hi again" })).note).toBeUndefined();
+		expect(await here.both(2)).toEqual([[], ["hi", "hi again"]]);
+
+		const elsewhere = await three("/home/ana/other");
+		const first = await elsewhere.c.member("tester").post({ to: ["worker-1", "friend"], text: "hi" });
+		expect(first.note).toBe("@worker-1 is in 2 runs now: #1 is for the one in /home/ana/site.");
+		await until(() => elsewhere.docs.board.entries.length);
+		// Each board has it once, for its own.
+		expect([elsewhere.site, elsewhere.docs].map((r) => r.board.entries.map((e) => e.to))).toEqual([
+			[["worker-1"]],
+			[["friend"]],
+		]);
+	});
+
+	it("has a post in another run once the one that it is for has ended", async () => {
+		const { docs, c, both } = await three();
+		await docs.member("worker-1").post({ to: ["tester"], text: "does the parser pass?" });
+		const asked = await c.postBy("worker-1");
+		await docs.end();
+		await c.member("tester").post({ to: ["worker-1"], ref: asked.seq, text: "it passes" });
+		expect(await both(1)).toEqual([["it passes"], []]);
+	});
+
+	it("has the user's posts where the user said, except an answer", async () => {
+		const { site, docs, c, both } = await three("/home/ana/site");
+		c.outside.choose("worker-1", docs.addr);
+		const user = (draft: { text: string; ref?: number }) => c.board.postSync("user", { to: ["worker-1"], ...draft });
+		user({ text: "one" });
+		await site.member("worker-1").post({ to: ["tester"], text: "a question" });
+		const asked = await c.postBy("worker-1");
+		user({ text: "two" });
+		user({ text: "an answer", ref: asked.seq });
+		// What the user said is for theirs alone.
+		await c.member("tester").post({ to: ["worker-1"], text: "three" });
+		expect(await both(4)).toEqual([
+			["an answer", "three"],
+			["one", "two"],
+		]);
+		await docs.end();
+		user({ text: "four" });
+		expect((await both(5))[0]).toEqual(["an answer", "three", "four"]);
+	});
+
+	it("is one agent to those who ask about it, who are told its projects", async () => {
+		const { h, docs, c } = await three("/home/ana/docs");
+		expect(c.outside.list().map((a) => [a.id, a.folder])).toEqual([
+			["worker-1", "/home/ana/docs"],
+			["helper", "/home/ana/site"],
+			["friend", "/home/ana/docs"],
+		]);
+		expect(c.outside.names()).toEqual(["worker-1", "helper", "friend"]);
+		expect(c.outside.folders("worker-1")).toEqual(["/home/ana/docs", "/home/ana/site"]);
+		const whois = async (id: string) =>
+			whoisText(id, { text: (await c.member("tester").contact(id)) ?? "" }, []).split("\n\n")[0];
+		expect(await whois("worker-1")).toMatch(
+			/Its answer comes to this board\. It is in 2 projects now: \/home\/ana\/docs, \/home\/ana\/site\. What you answer with `ref` goes to the run that wrote it\. Anything else goes to the run you last wrote to, or else to the one in \/home\/ana\/docs\.$/,
+		);
+		expect(await whois("helper")).toMatch(/ It is in the project \/home\/ana\/site now\.$/);
+		expect(c.files.contact("worker-1")).toContain("outside=yes folder=/home/ana/docs folder=/home/ana/site\n");
+		expect(c.outside.nameOf(publicKeyOf("worker-1", h.env)!)).toBe("worker-1");
+		await docs.end();
+		expect(c.outside.folders("worker-1")).toEqual(["/home/ana/site"]);
+		expect(c.outside.folders("nobody")).toEqual([]);
+	});
+});
+
 describe("the wait for a post from outside", () => {
 	it("is answered by the letter itself, as by a post made there", async () => {
 		const h = host();

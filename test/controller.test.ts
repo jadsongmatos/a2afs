@@ -491,7 +491,18 @@ describe("SwarmController with real Pi children", () => {
 			expect(parseEntry(await fs.readText("board/1"))).toMatchObject({ from: "coordinator", kind: "brief" });
 			// The run is in the host's registry while it runs, and cs says where its agents answer.
 			const presence = join(home, ".pi", "agent", "ndb", "presence");
-			expect(readFileSync(presence, "utf8")).toContain(`run=${c.runId} pid=${process.pid}`);
+			expect(readFileSync(presence, "utf8")).toContain(`run=${c.runId} folder=${cwd} pid=${process.pid}`);
+			// Of an agent that is in two other runs, a post goes first to the one in this run's own project.
+			const registry = Registry.forAgentDir(join(home, ".pi", "agent"));
+			for (const [run, folder] of [
+				["docs", "/srv/docs"],
+				["here", cwd],
+			] as const) {
+				const at = { ...card.supportedInterfaces[0]!, url: `unix!/nowhere/${run}/swarm`, tenant: "lia" };
+				await registry.register(run, [{ id: "lia", card: { ...card, supportedInterfaces: [at] } }], folder);
+			}
+			expect(await fs.readText("contacts/lia")).toContain(`outside=yes folder=${cwd} folder=/srv/docs\n`);
+			for (const run of ["docs", "here"]) await registry.unregister(run);
 			expect(await fs.ask("cs", "a2a!worker-1")).toContain(`${addr} worker-1\n`);
 			expect(await fs.ask("cs", "!skill=verifier")).toContain(`agent=verifier addr=${addr} tenant=verifier\n`);
 			// Whoever writes the team's specs is found by that skill: the coordinator, which writes the briefs.
@@ -901,12 +912,13 @@ describe("SwarmController with real Pi children", () => {
 				{ cwd, env: { ...env, HF_TOKEN: "stub-token", PI_OFFLINE: "1" }, timeout: 60_000 },
 			);
 			pi.child.stdin?.end();
-			const [here, there, past] = (await pi).stdout.split("\n\n");
-			expect(here).toMatch(/^Up on this host · 2 runs\n/);
+			const [here, there, far, past] = (await pi).stdout.split("\n\n");
+			expect(here).toMatch(/^Up in this project · 1 run\n/);
+			expect(there).toMatch(new RegExp(`^Up in ${elsewhere} · 1 run\\n`));
 			const line = (id: string, facts: string) => new RegExp(`\\n  ○ ${id} · \\d+s · ${facts} · \\$0\\.\\d+\\n    `);
 			expect(here).toMatch(new RegExp(`${line(c.runId, "3 waiting · 1 task open").source}test goal(\\n|$)`));
-			expect(here).toMatch(new RegExp(`${line(d.runId, "2 waiting · no tasks open").source}Document it(\\n|$)`));
-			expect(there).toBe("On lab · 1 agent\n  ○ tester · worker · waiting · parked\n    brief of tester");
+			expect(there).toMatch(new RegExp(`${line(d.runId, "2 waiting · no tasks open").source}Document it(\\n|$)`));
+			expect(far).toBe("On lab · 1 agent\n  ○ tester · worker · waiting · parked\n    brief of tester");
 			expect(past).toBe("Finished in this project · none yet\n");
 
 			// Its end, by its files and then by what it left.
@@ -2043,10 +2055,10 @@ describe("SwarmController with real Pi children", () => {
 			expect(verifier).toContain("No notes yet.");
 			expect(verifier).not.toContain("SOUL-MARK");
 			expect(verifier).not.toContain("MEMORY-MARK");
-			// remember keeps a dated note in the agent's memory.md, and another agent's is refused.
-			expect(readFileSync(join(own, "memory.md"), "utf8")).toMatch(
-				/MEMORY-MARK.*\n- \d{4}-\d\d-\d\d: REMEMBER-MARK the parser is reader\.py\n$/s,
-			);
+			// remember keeps a dated note in the agent's memory.md, which says the project. Another agent's is refused.
+			const kept = readFileSync(join(own, "memory.md"), "utf8");
+			expect(kept).toMatch(/MEMORY-MARK.*\n- \d{4}-\d\d-\d\d in \S+: REMEMBER-MARK the parser is reader\.py\n$/s);
+			expect(kept).toContain(` in ${cwd}: REMEMBER-MARK`);
 			expect(JSON.stringify(read()!.messages)).toContain(
 				`${theirs} is @verifier's own: only @verifier reads or changes its SOUL.md and memory.md, and only its process uses its key.`,
 			);

@@ -136,6 +136,8 @@ export interface SwarmFilesSource {
 		/** Those that are up. */
 		list(): { id: string; card: AgentCard }[];
 		status(id: string): Promise<string>;
+		/** The folders of the projects that one that is up is in, where a post to it goes first. */
+		folders?(id: string): string[];
 		/** The signed card of one that is up, checked; empty when it has none. */
 		signed(id: string): Promise<string>;
 		/** Those that have posted here, up or not, and their keys. */
@@ -769,9 +771,11 @@ export function swarmFiles(src: SwarmFilesSource): {
 		return contactOf(entry, pubkey) + status;
 	};
 	const contactFile = (id: string) => textFile(`/contacts/${id}`, () => contactText(id));
-	/** One outside the run: its card, with the mark that says so. Its file has its status too, if it answers. */
-	const outsideText = (a: { id: string; card: AgentCard }) =>
-		contactOf([...cardToNdb(a.id, a.card), [OUTSIDE_MARK]], a.card.pubkey);
+	/** One outside the run: its card, with the mark that says so, and its projects. Its file has its status too, if it answers. */
+	const outsideText = (a: { id: string; card: AgentCard }) => {
+		const folders = (src.outside?.folders?.(a.id) ?? []).map((val) => ({ attr: "folder", val }));
+		return contactOf([...cardToNdb(a.id, a.card), [OUTSIDE_MARK, ...folders]], a.card.pubkey);
+	};
 	const outsideContact = (a: { id: string; card: AgentCard }) =>
 		askedFile(`/contacts/${a.id}`, async () => outsideText(a) + (await src.outside!.status(a.id).catch(() => "")));
 	const contacts: Node = listed(

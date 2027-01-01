@@ -86,10 +86,12 @@ export function parseNdb(text: string): Entry[] {
 
 const ATTR = /^[^\s="#][^\s="]*$/;
 
+/** Whether a value can be written: there is no way to write a double quote or a line break. */
+export const canHold = (val: string): boolean => !/["\n\r]/.test(val);
+
 /** A value as ndb writes it: quoted when it has a space or starts a comment. */
 export function formatValue(val: string): string {
-	if (/["\n\r]/.test(val))
-		throw new Error(`ndb value cannot hold a double quote or a line break: ${JSON.stringify(val)}`);
+	if (!canHold(val)) throw new Error(`ndb value cannot hold a double quote or a line break: ${JSON.stringify(val)}`);
 	return /[ \t]/.test(val) || val.startsWith("#") ? `"${val}"` : val;
 }
 

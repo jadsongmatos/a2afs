@@ -1,6 +1,6 @@
 # Pendências do swarmfs
 
-Estado em 31 de dezembro de 2026. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
+Estado em 1º de janeiro de 2027. O swarmfs começou como fork do `huggingface/pi-swarm`, no commit `6e8b41d`, e substituiu o a2afs na `main`. O código do a2afs continua no histórico da `main`. As fases são as da "Proposta: evoluir o pi-swarm para uma arquitetura descentralizada inspirada no Plan 9", que o usuário enviou em 17 de dezembro de 2026 e que ainda não está no repositório.
 
 ## Para continuar
 
@@ -32,15 +32,15 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - [Sem digitar `/swarm`](#sem-digitar-swarm): o agente da sessão propõe um enxame para o trabalho que você pede.
 - O [agente da sua sessão](#o-agente-da-sua-sessão) com pasta como a dos outros, e `pi --agent <nome>` para abrir o Pi como outro agente.
 - O [painel de todas as execuções](#painel-de-todas-as-execuções) e a [execução sem coordenador](#execução-sem-coordenador).
+- [Um agente em vários projetos ao mesmo tempo](#um-agente-em-vários-projetos).
 - [Nada continua rodando quando o Pi fecha](#fechar-o-pi).
 
 ### Falta fazer
 
 1. Orçamento por tarefa (Fase 4).
-2. Mostrar no [painel](#painel-de-todas-as-execuções) de que projeto é a execução de outro Pi.
-3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)). Os [fatos da execução](#sem-swarmmd) são hoje um arquivo deste computador: para ele, teriam de ser servidos por 9P, como o resto.
-4. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
-5. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
+2. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)). Os [fatos da execução](#sem-swarmmd) são hoje um arquivo deste computador: para ele, teriam de ser servidos por 9P, como o resto.
+3. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
+4. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
 
 ### Nunca testado
 
@@ -141,7 +141,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1129 testes. Na última suíte completa, em 31 de dezembro, no Node 26 e no Pi 1.12.0, 1127 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1155 testes. Na última suíte completa, em 1º de janeiro de 2027, no Node 26 e no Pi 1.12.0, 1153 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -510,7 +510,7 @@ Cada id de membro é um agente do host, com uma pasta própria em `~/.pi/agent/a
 
 - **SOUL.md**: quem o agente é e qual é o seu dever, em qualquer equipe e qualquer projeto. Entra no prompt de sistema junto com o do Pi.
   - Sem um SOUL.md próprio, o agente usa o padrão do papel, em `src/souls/<papel>.md`. O padrão tem o texto das antigas seções `role:` do SWARM.md, sem nada de git nem de pastas.
-- **memory.md**: as notas do agente, uma por linha, com a data. Só o próprio agente escreve, quando quiser, com a ferramenta `remember`. O swarmfs carrega o arquivo no início, numa seção separada do SOUL.md.
+- **memory.md**: as notas do agente, uma por linha, com a data e o projeto em que foi guardada. Só o próprio agente escreve, quando quiser, com a ferramenta `remember`. O swarmfs carrega o arquivo no início, numa seção separada do SOUL.md.
 - **AGENTS.md**: as instruções do projeto, iguais para todos os agentes.
 - **Só o próprio agente** lê e muda a sua pasta.
   - As ferramentas de arquivo e os comandos de bash que citam a pasta de outro agente são recusados.
@@ -1033,7 +1033,34 @@ Escolhas que dá para mudar:
 
 Uma execução terminada mostra também as tarefas, que [ficam na pasta dela](#tarefas-e-artefatos-como-arquivos). As de antes de 31 de dezembro de 2026 não têm esse arquivo.
 
-Falta dizer em que projeto está a execução de outro Pi.
+Desde 1º de janeiro de 2027, as execuções aparecem por projeto: primeiro as da pasta em que o Pi está aberto, e depois as de cada outra pasta, com o nome dela em cima. Um membro que também está em outra execução diz em qual.
+
+### Um agente em vários projetos
+
+Feito em 1º de janeiro de 2027. Pedido: "Um agente do swarm pode estar em vários projetos". Referência: [docs/agents.md](docs/agents.md#an-agent-in-several-projects) e [docs/files.md](docs/files.md#an-agent-in-several-projects).
+
+Um nome já era o mesmo agente em qualquer projeto, com a mesma pasta e a mesma chave. Mas nada cuidava do caso de ele estar em dois ao mesmo tempo. Com Pis de verdade e o modelo falso, apareceram quatro defeitos, todos corrigidos:
+
+- **A mensagem ia para o projeto errado.** Um `@worker-1 keep it short` digitado na pasta `docs` foi para o quadro do `site`, sem aviso, porque valia a primeira execução do registro. Agora vai para a execução da pasta em que o Pi está aberto. Se o agente não está em nenhuma ali, e está em várias outras, o Pi pergunta em qual.
+- **A resposta ia para a execução errada.** Quem respondia a um agente que está em duas execuções escrevia na primeira do registro, e não na que perguntou. Agora a resposta volta para quem perguntou, e o autor de uma primeira mensagem é avisado de qual execução a recebeu.
+- **Dois processos do mesmo agente perdiam o que ele guarda.** De 360 contatos gravados ao mesmo tempo, ficaram 153. Dois Pis que criavam o mesmo agente ao mesmo tempo davam erro ou ficavam com chaves diferentes. Agora a chave e os contatos mudam com uma trava (`src/lock.ts`), e ficam todos.
+- **As notas não diziam de que projeto eram.** Um "os testes precisam de Docker" guardado no `site` valia também no `docs`. Agora cada nota diz a pasta: `- 2027-01-01 in ~/site: …`. As do agente padrão continuam sem a pasta, porque já ficam no projeto.
+
+Para isso, o registro guarda a pasta de cada execução (`folder=`). Ela só vale neste computador e não vai para os outros. O `whois` e o `contacts/<nome>` dizem em que projetos o agente está.
+
+Escolhas que dá para mudar:
+
+- **Quando o agente está em vários projetos e nenhum é o da pasta aberta, o Pi pergunta.** A alternativa é mandar a todos. Só o `@all`, sem execução aberta, faz isso.
+- **Do shell não dá para perguntar.** O `pi -p` não manda nada, e diz em que pastas o agente está.
+- **O projeto é a pasta em que o Pi está aberto.** Dois Pis em subpastas do mesmo repositório contam como dois projetos.
+
+Limites:
+
+- Um agente que está nas duas execuções não escreve de uma para a outra, porque já é membro lá.
+- Um agente não escolhe a qual execução de outro vai a primeira mensagem: é a do mesmo projeto ou, sem ela, a primeira do registro.
+- Uma nota guardada num projeto só chega ao outro quando o processo do agente começa de novo lá.
+
+Testes: `test/outside.test.ts`, `test/typed.test.ts`, `test/extension.test.ts`, `test/runs.test.ts`, `test/registry.test.ts`, `test/home.test.ts` e `test/lock.test.ts`, em que outro processo segura a trava. E, à mão, com Pis de verdade abertos em três pastas ao mesmo tempo, e o modelo falso.
 
 ### Fechar o Pi
 

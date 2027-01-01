@@ -123,6 +123,8 @@ export function sessionAgent(
 	});
 	let id: MemberId = DEFAULT_AGENT;
 	let self: Self | undefined;
+	/** The folder that Pi is open in, which is the project of what the session notes. */
+	let project: string | undefined;
 	let refused: string | undefined;
 	let mail: ReturnType<typeof mailFor>;
 
@@ -181,6 +183,7 @@ export function sessionAgent(
 	const open = async (ctx: ExtensionContext, reason: string): Promise<void> => {
 		id = DEFAULT_AGENT;
 		self = undefined;
+		project = ctx.cwd;
 		refused = undefined;
 		mail = undefined;
 		// What a folder tells its agents counts only where the user trusts it, as with Pi's own settings in it.
@@ -243,8 +246,11 @@ export function sessionAgent(
 		/** Its folder in the project, where it is the default agent there. */
 		folder: (): string | undefined => (id === DEFAULT_AGENT ? self?.home : undefined),
 		sections: (coordinator?: { soul?: Soul; memory?: Memory }) => selfSections(self, coordinator),
-		/** Keep a note: in its own memory.md or, where it has none, in the coordinator's. */
-		remember: (note: string): string => (self?.memory ? rememberIn(self.home, note) : remember(COORDINATOR, note, env)),
+		/** Keep a note: in its own memory.md or, where it has none, in the coordinator's. The default agent's is the project's. */
+		remember: (note: string): string =>
+			self?.memory
+				? rememberIn(self.home, note, id === DEFAULT_AGENT ? undefined : project)
+				: remember(COORDINATOR, note, project, env),
 		/** What waits in its mailbox, for the turn that starts. The default agent has none: what is for it is typed here. */
 		mail(onBoard: boolean): string | undefined {
 			try {

@@ -4,7 +4,7 @@ import { OUTSIDE_MAX } from "../src/board/store.ts";
 import { mailboxOf, makeHome } from "../src/home.ts";
 import { makeKey, publicKeyOf } from "../src/identity.ts";
 import { had, take, waiting } from "../src/mail/maildir.ts";
-import { addressees, reachable, sendTyped } from "../src/mail/typed.ts";
+import { addressees, placesFor, reachable, sendTyped, whichRuns } from "../src/mail/typed.ts";
 import { type Host, newHost, type Run, startRun } from "./helpers/run.ts";
 
 const cleanups: (() => unknown)[] = [];
@@ -140,6 +140,151 @@ describe("a text typed to agents without a run", () => {
 			["tester", false],
 			["worker-9", false],
 		]);
+	});
+});
+
+describe("a text typed to an agent that is in several runs", () => {
+	const SITE = "/home/ana/site";
+	const DOCS = "/home/ana/docs";
+	/** Two runs with worker-1 in them, each of a project. */
+	const two = async (projects: [string, string] = [SITE, DOCS]) => {
+		const h = host("worker-1");
+		const site = await run(h, ["worker-1", "verifier"], { project: projects[0] });
+		const docs = await run(h, ["worker-1", "friend"], { project: projects[1] });
+		const texts = () => [site, docs].map((r) => r.board.entries.map((e) => e.text));
+		return { h, site, docs, texts };
+	};
+	/** What the user answers, in order, and what they were asked. */
+	const user = (...answers: (number | undefined)[]) => {
+		const asked: [string, string[]][] = [];
+		const ask = async (question: string, runs: string[]) => {
+			asked.push([question, runs]);
+			const n = answers.shift();
+			return n === undefined ? undefined : runs[n];
+		};
+		return { ask, asked };
+	};
+
+	const where = async (...args: Parameters<typeof whichRuns>) => {
+		const at = await whichRuns(...args);
+		if (typeof at === "string") throw new Error(at);
+		return at;
+	};
+
+	it("is for its run in this folder", async () => {
+		const { h, texts } = await two();
+		const sent = await sendTyped("@worker-1 use tabs", ["worker-1"], {
+			registry: h.registry,
+			folder: DOCS,
+			env: h.env,
+		});
+		expect(sent).toEqual({ notes: ["@worker-1 has it on its run's board."], failed: [] });
+		expect(texts()).toEqual([[], ["@worker-1 use tabs"]]);
+		// One that is in a single run has it there, wherever it was typed, and the user is told where that is.
+		const other = await sendTyped("@verifier run them", ["verifier"], {
+			registry: h.registry,
+			folder: DOCS,
+			env: h.env,
+		});
+		expect(other.notes).toEqual([`@verifier has it on the board of its run in ${SITE}.`]);
+		const { ask, asked } = user();
+		for (const ids of [["worker-1"], ["verifier", "worker-1", "nobody"]])
+			expect([...(await where(placesFor(ids, h.registry, DOCS), new Map(), ask)).keys()].sort()).toEqual(
+				ids.filter((id) => id !== "nobody").sort(),
+			);
+		expect(asked).toEqual([]);
+	});
+
+	it("is for the one that the user says, when none is in this folder", async () => {
+		const { h, docs, texts } = await two();
+		const latest = new Map<string, string>();
+		const { ask, asked } = user(1, 0);
+		const which = () => where(placesFor(["worker-1"], h.registry, "/home/ana"), latest, ask);
+		const up = await which();
+		const sent = await sendTyped("@worker-1 use tabs", ["worker-1"], {
+			registry: h.registry,
+			folder: "/home/ana",
+			up,
+			env: h.env,
+		});
+		expect(sent).toEqual({ notes: [`@worker-1 has it on the board of its run in ${DOCS}.`], failed: [] });
+		expect(texts()).toEqual([[], ["@worker-1 use tabs"]]);
+		// The one they said last comes first.
+		await which();
+		const question = "@worker-1 is in 2 runs now. Which one is this for?";
+		expect(asked).toEqual([
+			[question, [SITE, DOCS]],
+			[question, [DOCS, SITE]],
+		]);
+		expect([...latest]).toEqual([["worker-1", docs.addr]]);
+	});
+
+	it("is asked about once for all that are in the run they say, and again for the others", async () => {
+		const { h, site, docs } = await two();
+		const lab = await run(h, ["friend", "worker-1"], { project: "/home/ana/lab" });
+		const ids = ["worker-1", "verifier", "friend"];
+		const { ask, asked } = user(0, 1);
+		const at = await where(placesFor(ids, h.registry, "/home/ana"), new Map(), ask);
+		expect(Object.fromEntries([...at].map(([id, a]) => [id, a.map((x) => x.addr)]))).toEqual({
+			verifier: [site.addr],
+			"worker-1": [site.addr],
+			friend: [lab.addr],
+		});
+		expect(asked).toEqual([
+			[
+				"@worker-1, @friend are in 3 runs now. Which one is this for?",
+				[`${SITE} · @worker-1`, `${DOCS} · @worker-1, @friend`, "/home/ana/lab · @worker-1, @friend"],
+			],
+			["@friend is in 2 runs now. Which one is this for?", [DOCS, "/home/ana/lab"]],
+		]);
+		expect(docs.board.entries).toEqual([]);
+	});
+
+	it("names the run too when two are of one project", async () => {
+		const { h, site, docs } = await two([SITE, SITE]);
+		const runs = [site, docs].map(
+			(r) =>
+				h.registry
+					.search("addr", r.addr)[0]!
+					.entry.flat()
+					.find((p) => p.attr === "run")!.val,
+		);
+		const { ask, asked } = user(1);
+		await whichRuns(placesFor(["worker-1"], h.registry, SITE), new Map(), ask);
+		expect(asked[0]![1]).toEqual(runs.map((id) => `${SITE}, in the run ${id}`));
+	});
+
+	it("is not sent when the user does not say, or cannot be asked", async () => {
+		const { h } = await two();
+		const places = placesFor(["worker-1"], h.registry, "/home/ana");
+		expect(await whichRuns(places, new Map(), user(undefined).ask)).toBe(
+			"Not sent: @worker-1 is in 2 runs now, and you did not say which one it is for.",
+		);
+		expect(await whichRuns(places, new Map())).toBe(
+			`Not sent: @worker-1 is in 2 runs now, in ${SITE} and in ${DOCS}. Write from the folder of the run you mean, or in its own Pi.`,
+		);
+	});
+
+	it("is on the board of each run, for everyone, and in no mailbox while one of them has it", async () => {
+		const { h, docs, texts } = await two();
+		const all = placesFor(["worker-1", "verifier", "friend"], h.registry, "/home/ana");
+		const everyone = (text: string) =>
+			sendTyped(text, [...all.keys()], { registry: h.registry, folder: "/home/ana", up: all, env: h.env });
+		expect((await everyone("@all stop")).notes).toEqual([
+			`@worker-1, @verifier have it on the board of their run in ${SITE}.`,
+			`@worker-1, @friend have it on the board of their run in ${DOCS}.`,
+		]);
+		expect(texts()).toEqual([["@all stop"], ["@all stop"]]);
+		await docs.end();
+		const { notes, failed } = await everyone("@all go on");
+		expect([notes, failed]).toEqual([
+			[
+				`@worker-1, @verifier have it on the board of their run in ${SITE}.`,
+				"@friend is not up now: this waits in its mailbox until it next joins a run.",
+			],
+			[],
+		]);
+		expect(waiting("worker-1", h.env)).toEqual([]);
 	});
 });
 

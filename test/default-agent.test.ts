@@ -137,7 +137,7 @@ describe("the default agent", () => {
 		expect(defaultAgent(dir)).toBeUndefined();
 		copyTemplate(dir, env);
 		writeFileSync(join(dir, OWN[0]!), "\nYou are Ana.\n");
-		rememberIn(defaultHome(dir), "The tests\nneed Docker", new Date("2026-12-23T10:00:00Z"));
+		rememberIn(defaultHome(dir), "The tests\nneed Docker", undefined, new Date("2026-12-23T10:00:00Z"));
 		expect(read(dir, OWN[1]!)).toBe("- 2026-12-23: The tests need Docker\n");
 		const self = { id: DEFAULT_AGENT, ...defaultAgent(dir)! };
 		expect(self).toMatchObject({ soul: "You are Ana.", memory: { text: "- 2026-12-23: The tests need Docker" } });

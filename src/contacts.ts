@@ -12,17 +12,22 @@
 // its old keys lead to the one it has now (keys/changes.ts), whenever someone asks (asNow). So once the
 // user revokes a key, what it had said of the next one, and whom it had introduced, count no more.
 //
+// An agent may be in the runs of several projects at once, with a process in each: one changes the file
+// at a time (lock.ts), and what another reads meanwhile is whole.
+//
 // When a run starts, the agent's process adds the run's other authors (its teammates, the user and
 // the system), and its whois tool answers who a name on the board is: who it is in the run, and
 // whether the agent has worked with that key before, or knew another agent by that name. Agents
 // never see a signature: the board checks every post against its author's key before anyone reads
 // it, so a name on the board is who it says. The key is what tells two agents of one name apart.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homeOf } from "./home.ts";
 import { CHANGED, KeyChanges, REVOKED } from "./keys/changes.ts";
 import { inWords, onDay, RevokedKeys } from "./keys/revoked.ts";
-import { attrValue, formatNdb, parseNdb } from "./ndb.ts";
+import { alone } from "./lock.ts";
+import { attrValue, attrValues, formatNdb, parseNdb } from "./ndb.ts";
+import { shownPath } from "./paths.ts";
 import { agentDir, type Registry } from "./registry.ts";
 
 export const CONTACTS_FILE = "contacts";
@@ -164,13 +169,28 @@ const contactNdb = (c: Contact) => [
 	],
 ];
 
-const saveContacts = (id: string, contacts: Iterable<Contact>, env: NodeJS.ProcessEnv): void =>
-	writeFileSync(join(homeOf(id, env), CONTACTS_FILE), formatNdb([...contacts].map(contactNdb)));
+/** Change `id`'s contacts, which `next` gives from those that the file has, or leaves alone. Returns those it had. */
+function change(
+	id: string,
+	env: NodeJS.ProcessEnv,
+	next: (had: Contact[]) => Iterable<Contact> | undefined,
+): Contact[] {
+	const file = join(homeOf(id, env), CONTACTS_FILE);
+	return alone(file, () => {
+		const had = readFile(id, env);
+		const now = next(had);
+		if (now) {
+			writeFileSync(`${file}.new`, formatNdb([...now].map(contactNdb)));
+			renameSync(`${file}.new`, file);
+		}
+		return had;
+	});
+}
 
 /**
  * Add the authors of run `runId` (name and key) to `id`'s contacts, and return the file's entries as they
- * were before, one for each key (asNow). Only `id`'s own process calls this: the file is in its own folder.
- * A run met again (the same run id) is not counted twice.
+ * were before, one for each key (asNow). Only a process of `id`'s own calls this: the file is in its own
+ * folder. A run met again (the same run id) is not counted twice.
  */
 export function meetTeam(
 	id: string,
@@ -179,19 +199,19 @@ export function meetTeam(
 	env: NodeJS.ProcessEnv = process.env,
 	now = Date.now(),
 ): Contact[] {
-	const before = readFile(id, env);
-	const next = new Map(before.map((c) => [c.pubkey, { ...c }]));
-	const today = day(now);
-	for (const [name, pubkey] of people) {
-		if (name === id) continue;
-		const c = next.get(pubkey);
-		if (!c) next.set(pubkey, { pubkey, name, first: today, last: today, runs: 1, run: runId });
-		else if (c.run !== runId)
-			Object.assign(c, { name, first: c.first || today, last: today, runs: c.runs + 1, run: runId });
-		else c.name = name;
-	}
-	saveContacts(id, next.values(), env);
-	return before;
+	return change(id, env, (had) => {
+		const next = new Map(had.map((c) => [c.pubkey, { ...c }]));
+		const today = day(now);
+		for (const [name, pubkey] of people) {
+			if (name === id) continue;
+			const c = next.get(pubkey);
+			if (!c) next.set(pubkey, { pubkey, name, first: today, last: today, runs: 1, run: runId });
+			else if (c.run !== runId)
+				Object.assign(c, { name, first: c.first || today, last: today, runs: c.runs + 1, run: runId });
+			else c.name = name;
+		}
+		return next.values();
+	});
 }
 
 /**
@@ -200,15 +220,18 @@ export function meetTeam(
  * revoked, or with one.
  */
 export function keepIntroduced(id: string, all: readonly Introduced[], env: NodeJS.ProcessEnv = process.env): void {
-	const contacts = new Map(readFile(id, env).map((c) => [c.pubkey, c]));
 	const { why } = RevokedKeys.forAgentDir(agentDir(env));
-	const fresh = all.filter((i) => !contacts.get(i.pubkey)?.introduced && !why(i.pubkey) && !why(i.bykey));
-	if (!fresh.length) return;
-	for (const { name, pubkey, by, bykey, at } of fresh) {
-		const c = contacts.get(pubkey) ?? { pubkey, name, first: "", last: "", runs: 0 };
-		contacts.set(pubkey, { introduced: { on: day(at), by, bykey }, ...c });
-	}
-	saveContacts(id, contacts.values(), env);
+	const good = all.filter((i) => !why(i.pubkey) && !why(i.bykey));
+	if (!good.length) return;
+	change(id, env, (had) => {
+		const contacts = new Map(had.map((c) => [c.pubkey, c]));
+		const fresh = good.filter((i) => !contacts.get(i.pubkey)?.introduced);
+		for (const { name, pubkey, by, bykey, at } of fresh) {
+			const c = contacts.get(pubkey) ?? { pubkey, name, first: "", last: "", runs: 0 };
+			contacts.set(pubkey, { introduced: { on: day(at), by, bykey }, ...c });
+		}
+		return fresh.length ? contacts.values() : undefined;
+	});
 }
 
 /** That a contact changed its key, after the words about it, and that the user revoked the one it has: for one that is not here. */
@@ -269,6 +292,14 @@ export function knownAs(
 	return lines.join("\n");
 }
 
+/** In which projects an agent outside the run is, for whois, and which of its runs a post of the reader's goes to. */
+function itsProjects(folders: string[]): string {
+	const [first, ...more] = folders.map((f) => shownPath(f));
+	if (!first) return "";
+	if (!more.length) return ` It is in the project ${first} now.`;
+	return ` It is in ${folders.length} projects now: ${[first, ...more].join(", ")}. What you answer with \`ref\` goes to the run that wrote it. Anything else goes to the run you last wrote to, or else to the one in ${first}.`;
+}
+
 /**
  * The whois answer: who `name` is to this run (`here`: its contact file, from the run's
  * contacts/<name>, which has its key), what the agent's contacts say, as they were `before` the run and
@@ -312,7 +343,7 @@ export function whoisText(
 	if (here && entry && attrValue(entry, "outside") === "yes") {
 		out.push(
 			attrValue(entry, "addr")
-				? `@${name} is not in this run, but you can write to it as you write to a member: name it in a post, and it is woken to read it. Its answer comes to this board.`
+				? `@${name} is not in this run, but you can write to it as you write to a member: name it in a post, and it is woken to read it. Its answer comes to this board.${itsProjects(attrValues(entry, "folder"))}`
 				: attrValue(entry, "mailbox")
 					? `@${name} is an agent of this computer that is in no run now. You can write to it all the same: name it in \`to\` of a post, and it has the post in its mailbox when it next joins a run. No answer comes before that.`
 					: `@${name} is not in this run. It has posted on this board, and it is not up now, so a post does not reach it.`,

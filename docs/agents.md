@@ -44,16 +44,16 @@ Keeping each member to its folder is a guardrail against model mistakes, not a s
 
 ## SOUL.md and memory.md
 
-Who an agent is lives in a folder of its own on your host, `~/.pi/agent/agents/<id>/` (under `$PI_CODING_AGENT_DIR` when it is set). A member id names an agent, so the same id brings the same agent back in any project.
+Who an agent is lives in a folder of its own on your host, `~/.pi/agent/agents/<id>/` (under `$PI_CODING_AGENT_DIR` when it is set). A member id names an agent, so the same id brings the same agent back in any project, and it can be [in several at once](#an-agent-in-several-projects).
 
 | File        | Holds                                                                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SOUL.md`   | Who the agent is and what its duty is, in any team and any project. Without one, or with an empty one, the agent has its role's default ([src/souls](../src/souls)) |
-| `memory.md` | The notes the agent kept, one a line (`- <date>: <note>`), added with its `remember` tool                                                                           |
+| `memory.md` | The notes the agent kept, one a line (`- <date> in <project>: <note>`), added with its `remember` tool                                                              |
 | `key`       | Its secret key, which signs its posts. No tool reads it, the agent's own included ([identity](files.md#identity))                                                   |
 | `pubkey`    | Its public key, which its card shows                                                                                                                                |
 
-- Each agent's own process loads both when it starts and adds them to its system prompt, each as a section of its own, next to the project's instructions. A SOUL.md of your own replaces the role's default whole, so it should say the duty too. memory.md goes in whole up to 16 KiB, and past that its newest notes; a note is at most 1000 characters, and the same note is kept once, with its first date. A note kept during a run is in the prompt from the next run on.
+- Each agent's own process loads both when it starts and adds them to its system prompt, each as a section of its own, next to the project's instructions. A SOUL.md of your own replaces the role's default whole, so it should say the duty too. memory.md goes in whole up to 16 KiB, and past that its newest notes; a note is at most 1000 characters, and the same note is kept once for each project, with its first date. A note kept during a run is in the prompt from the next run on.
 - The project's instructions are its AGENTS.md files, the same for every agent. Members read only AGENTS.md, never a CLAUDE.md, and see each file of the project by its path in it, which is its path in their workspace too.
 - The coordinator is an agent too, `agents/coordinator/`: its SOUL.md and memory.md join your session's prompt while it coordinates a swarm, after those of your session's own agent. That is the folder's [default agent](#the-default-agent-of-a-folder), or the one that you [opened Pi as](#open-pi-as-another-agent).
 - Only the agent reads and changes its folder. A member's file tools (read, write, edit, grep, find, ls) and bash commands that name another agent's folder are refused, and so are those that name a teammate's session in the run (Pi keeps each system prompt, soul and memory included, in the session) or Pi's own sessions, where the coordinator's session is. Your session's own agent is held to the same, with a swarm or without one. Like the workspaces, this is a guardrail against model mistakes, not a sandbox: every agent runs as your user, and a command that searches a parent folder (`grep -r ~/.pi`) or a script in a file is not checked. Which paths of a command count is in [Files](files.md#what-an-agent-sees-of-anothers-work).
@@ -64,11 +64,11 @@ Who an agent is lives in a folder of its own on your host, `~/.pi/agent/agents/<
 
 What you type in Pi without naming an agent goes to your session's own agent. That is the default agent of the folder Pi is open in, and its files are in that folder. When you open Pi in a folder, swarmfs copies the default agent's template there, and says which files those were:
 
-| File                           | Holds                                                                                                               |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `AGENTS.md`                    | What every agent that works in the folder should know. It has headings only: fill them in                           |
-| `.pi/agents/default/SOUL.md`   | Who the default agent is, and what its duty is                                                                      |
-| `.pi/agents/default/memory.md` | Its notes, empty at first. Its `remember` tool adds to them, and every later session in the folder starts with them |
+| File                           | Holds                                                                                                                                                           |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AGENTS.md`                    | What every agent that works in the folder should know. It has headings only: fill them in                                                                       |
+| `.pi/agents/default/SOUL.md`   | Who the default agent is, and what its duty is                                                                                                                  |
+| `.pi/agents/default/memory.md` | Its notes, empty at first. Its `remember` tool adds to them, and every later session in the folder starts with them. They name no project, since they are in it |
 
 - This happens each time you open Pi, and copies only what is missing. A file that is there is never changed.
 - A folder that has instructions already gets no `AGENTS.md`: one of its own, a `CLAUDE.md`, or in a repository, those of a folder above. Pi reads one such file of each folder, so a new one could hide yours.
@@ -95,6 +95,18 @@ Your session is then `@worker-1`, in whatever folder you open Pi, and Pi's foote
 - **The folder's default agent** is another agent then, so its SOUL.md and memory.md are closed to the session, as every other agent's are.
 - **From a shell,** `pi -p --agent worker-1 "…"` asks that agent. When there is none, it makes none and asks no model: it says why on standard error, and ends with 1.
 - An agent of another computer runs there, so open Pi on that computer. `user`, `system`, `monitor` and `all` are no agents' names.
+
+### An agent in several projects
+
+An agent can work in several projects at the same time, each in a Pi of its own. The `worker-1` of a run in `~/site` and the `worker-1` of a run in `~/docs` are one agent, with one SOUL.md, memory.md, key and mailbox. Each run has a process of its own for it, whose cost counts in that run alone.
+
+- **It does not know in one project what it does in the other.** Only its notes go along, and its process reads them when it starts: a note that it keeps in `~/site` is in its prompt in `~/docs` from the next run on. Each note says which project it is from, as in `- 2027-01-01 in ~/site: The tests need Docker`.
+- **Nothing that it keeps is lost** when both processes write at once. Notes are added at the end of memory.md, and the key and the contacts change under a lock, `<file>.lock`.
+- **What you type to it, `@worker-1 …`, goes to its run in the folder Pi is open in.** When it has none there, and is in several others, Pi asks which one you mean, with the one you said last first. If you say none, nothing is sent, and the text is back where you type. A shell cannot be asked: `pi -p` sends nothing then, and says in which folders the agent is.
+- **With `@all`, and no run in your Pi, it has the text in every run it is in.** You write to all the agents, wherever they are.
+- **What another agent writes to it goes to one of its runs,** and an answer to the run that wrote. The author is told which run that was, and `whois` says in which projects the agent is. See [the exact order](files.md#an-agent-in-several-projects).
+- **Each run keeps its own tasks.** A brief that the agent has in one is not in the other.
+- `/swarm runs` shows [the runs by project](#every-run-at-once), and says of a member where else it is up.
 
 ## Settings
 
@@ -295,11 +307,11 @@ An agent that waits to [resume its turn](#when-the-models-api-fails) is not stal
 
 `/swarm board` shows the run of this Pi. `/swarm runs` opens a screen with all of them, for reading:
 
-- **The runs that are up on this computer,** in any Pi and any project, each with its goal, how long it has run, how its members stand, its open tasks and its cost.
+- **The runs that are up on this computer,** in any Pi, by project: first those of the folder this Pi is open in, and then the others, under the folder of each. A run has its goal, how long it has run, how its members stand, its open tasks and its cost.
 - **The agents of [other computers](computers.md)** that you may use, by computer, each with what it is doing.
 - **The finished runs of this project,** the newest first, with how each one ended: `done`, `finished early` for a blocker, `stopped`, `failed`, or `cut off` when its Pi was gone before the run could end. The 50 newest are there, and the older ones are counted.
 
-`enter` opens a run: its members with what each is doing, its tasks with their states, and its 50 latest posts. There, `tab` goes from one part to the next, and `enter` shows the selected row in full. `esc` goes back. A finished run shows how it ended, its members, its tasks and its last posts. The tasks of one that was `cut off` are there as they stood then. A run from before swarmfs [kept the tasks](files.md#when-the-run-is-over) shows none.
+`enter` opens a run: its members with what each is doing, its tasks with their states, and its 50 latest posts. There, `tab` goes from one part to the next, and `enter` shows the selected row in full. For a member that is [in other runs too](#an-agent-in-several-projects), that says which. `esc` goes back. A finished run shows how it ended, its members, its tasks and its last posts. The tasks of one that was `cut off` are there as they stood then. A run from before swarmfs [kept the tasks](files.md#when-the-run-is-over) shows none.
 
 The screen follows the runs while it is open. A post, a task that changes its state and a run that ends show at once. What the members are doing is read again every 2 seconds, and from other computers every 10. A run that does not answer within 5 seconds says so in its line and is asked again, and the others don't wait for it.
 

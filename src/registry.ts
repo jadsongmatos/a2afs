@@ -3,9 +3,11 @@
 //
 //	agents     the root; it only lists the other two: database= file=presence file=local
 //	presence   who is up: the cards of running swarms' members, each with its run's address
-//	           (addr=, and tenant= for the attach name), the run (run=) and the process that
-//	           serves it (pid=). A run adds its own entries when it starts and takes them out when
-//	           it ends; entries whose process is gone are skipped, and pruned at the next change.
+//	           (addr=, and tenant= for the attach name), the run (run=), the folder that the run's
+//	           Pi is open in (folder=) and the process that serves it (pid=). An agent that is in the
+//	           runs of several projects has an entry for each. A run adds its own entries when it
+//	           starts and takes them out when it ends; entries whose process is gone are skipped, and
+//	           pruned at the next change.
 //	           An agent of another computer (../docs/files.md, remote/) is here too, with an address
 //	           on this one that passes requests on, and the other computer's name (sys=). One whose
 //	           key the user has revoked (keys/revoked.ts) is skipped and pruned in the same way.
@@ -16,13 +18,14 @@
 // Presence comes first, so a lookup by name finds the agent where it answers if it is up. Any
 // program can ask: `ndbquery -f ~/.pi/agent/ndb/agents inputmode text/csv` lists the agents that
 // take CSV, and resolve() answers `a2a!<agent>` the way Plan 9's cs answers `net!host!service`.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentCard, type AgentId, checkAgentId } from "./a2a.ts";
 import { cardFromNdb, cardToNdb } from "./card.ts";
 import { RevokedKeys } from "./keys/revoked.ts";
-import { attrValue, type Entry, formatNdb, type Match, Ndb, NdbFile, type Pair, parseNdb } from "./ndb.ts";
+import { LOCK_TRIES, LOCK_WAIT_MS, lockOf, tryLock, unlock } from "./lock.ts";
+import { attrValue, canHold, type Entry, formatNdb, type Match, Ndb, NdbFile, type Pair, parseNdb } from "./ndb.ts";
 import { inherited, type Machine, thisMachine } from "./ndbinfo.ts";
 
 /** Pi's agent folder: $PI_CODING_AGENT_DIR, or ~/.pi/agent. */
@@ -103,22 +106,13 @@ export class Registry {
 		return entry && cardFromNdb(entry).card;
 	}
 
-	/** Change presence under its lock: a folder that mkdir makes only once. */
+	/** Change presence under its lock (lock.ts). */
 	private async change(edit: (entries: Entry[]) => Entry[]): Promise<void> {
 		this.ensure();
-		const lock = `${this.presence}.lock`;
-		for (let i = 0; ; i++) {
-			try {
-				mkdirSync(lock);
-				break;
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-				// A lock left by a process that died while it held it.
-				const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
-				if (age > 10_000) rmdirSync(lock);
-				else if (i > 200) throw new Error(`The registry is locked: remove ${lock} if no swarm is starting or ending`);
-				else await sleep(10);
-			}
+		for (let i = 0; !tryLock(this.presence); i++) {
+			if (i >= LOCK_TRIES)
+				throw new Error(`The registry is locked: remove ${lockOf(this.presence)} if no swarm is starting or ending`);
+			await sleep(LOCK_WAIT_MS);
 		}
 		try {
 			const old = parseNdb(readFileSync(this.presence, "utf8")).filter(live);
@@ -131,21 +125,26 @@ export class Registry {
 			writeFileSync(tmp, kept.length ? formatNdb(kept) : "");
 			renameSync(tmp, this.presence);
 		} finally {
-			rmdirSync(lock);
+			unlock(this.presence);
 		}
 	}
 
 	/**
-	 * Put a run's agents in presence: each card, with the run and this process. An agent of another
-	 * computer that has the name of one of them loses it now: a name is this host's own first, and
-	 * remote/names.ts gives the other a new one.
+	 * Put a run's agents in presence: each card, with the run, the folder that its Pi is open in and this
+	 * process. An agent of another computer that has the name of one of them loses it now: a name is this
+	 * host's own first, and remote/names.ts gives the other a new one.
 	 */
-	async register(run: string, cards: { id: AgentId; card: AgentCard; session?: boolean }[]): Promise<void> {
+	async register(
+		run: string,
+		cards: { id: AgentId; card: AgentCard; session?: boolean }[],
+		folder?: string,
+	): Promise<void> {
 		const ids = new Set(cards.map((c) => c.id));
 		const entries = cards.map(({ id, card, session }) => {
 			const e = cardToNdb(id, card);
 			e[0]!.push(
 				{ attr: "run", val: run },
+				...(folder && canHold(folder) ? [{ attr: "folder", val: folder }] : []),
 				{ attr: "pid", val: String(process.pid) },
 				...(session ? [{ attr: "session", val: "yes" }] : []),
 			);

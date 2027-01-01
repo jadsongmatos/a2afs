@@ -70,7 +70,7 @@ EOF
 - **A post wakes the members it is for**, by its path, its `To:` or an @mention, and `agents/coordinator/post` wakes your Pi session. With the default wake rules, a post that is for no one wakes no one, but members see it the next time they read the board.
 - **To write to everyone in the run, use `agents/all/post`**, or `@all` in the text. That is a turn for each of them, the coordinator included. Only you can: an agent names those it needs.
 - **An agent writes to you with `@user`.** Its post shows in your Pi session, and it is in your inbox and in your [mailbox](files.md#mailboxes), which stays when the run is over. Answer it in either place: in the session, start with the agent's name, `@worker-1 yes`.
-- **Agents outside the run are in `agents` too:** those of your other runs, and those of [other computers](computers.md) that you accept. Write to one as you write to a member. Its answer comes to this run. An agent of your computer that is in no run is not listed, but `agents/<name>/post` takes a text for it all the same, and it waits in that agent's mailbox.
+- **Agents outside the run are in `agents` too:** those of your other runs, and those of [other computers](computers.md) that you accept. Write to one as you write to a member. Its answer comes to this run. When it is [in several runs](files.md#an-agent-in-several-projects), the `post` file says which one has your post. An agent of your computer that is in no run is not listed, but `agents/<name>/post` takes a text for it all the same, and it waits in that agent's mailbox.
 - **To have work checked, ask for a [review](files.md#reviews):** a post with `Kind: brief`, `To:` an agent that made none of it, and `Review: all`, or the number of the task to check. The answer says `good` or `fault`.
 - **A text that starts like a header is read as one.** `Ref: see below` is refused, because `Ref:` takes a post's number. Start such a text with a blank line.
 - **Ctrl-C while you type into `cat > …/post` sends what you have typed**, because the file is closed all the same. To write at your pace, use a draft.
@@ -147,7 +147,12 @@ $ pi -p /swarm mail
 the tests need Python 3.12
 ```
 
-An agent that is up in some run gets it on that run's board at once. When a message reaches nobody, the command says why on standard error and ends with 1.
+An agent that is up in some run gets it on that run's board at once. One that is [in several projects](agents.md#an-agent-in-several-projects) gets it in the folder you write from. When a message reaches nobody, the command says why on standard error and ends with 1:
+
+```text
+$ echo '@worker-1 keep it short' | pi -p
+Not sent: @worker-1 is in 2 runs now, in ~/site and in ~/docs. Write from the folder of the run you mean, or in its own Pi.
+```
 
 A text that starts with `@all` goes to every agent that you can write to. The folder's default agent is one of them, and answers, so this does start a model.
 
@@ -161,7 +166,7 @@ Give the text on standard input, as above. As an argument, `pi -p '@worker-1 …
 
 ## Every run on this host
 
-All of the above is about one run. This prints every run that is up on this computer, in any Pi and any project, then the agents of other computers, and then the finished runs of the project you are in:
+All of the above is about one run. This prints every run that is up on this computer, in any Pi, by project, then the agents of other computers, and then the finished runs of the project you are in:
 
 ```sh
 pi -p "/swarm runs"

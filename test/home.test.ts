@@ -9,7 +9,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -107,18 +107,44 @@ describe("an agent's own folder", () => {
 	it("keeps each note on one dated line, and refuses an empty, a long or a homeless note", () => {
 		const { env } = host();
 		const day = new Date("2026-12-18T10:00:00Z");
-		expect(() => remember("ana", "the tests need make", env, day)).toThrow(/no folder at .*ana yet/);
+		const note = (text: string, project?: string, at = day) => remember("ana", text, project, env, at);
+		expect(() => note("the tests need make")).toThrow(/no folder at .*ana yet/);
 		const home = makeHome("ana", env);
-		expect(remember("ana", "  the tests\n need   make  ", env, day)).toBe("- 2026-12-18: the tests need make");
-		remember("ana", "the parser is src/reader.py", env, day);
+		expect(note("  the tests\n need   make  ")).toBe("- 2026-12-18: the tests need make");
+		note("the parser is src/reader.py");
 		expect(readFileSync(join(home, "memory.md"), "utf8")).toBe(
 			"- 2026-12-18: the tests need make\n- 2026-12-18: the parser is src/reader.py\n",
 		);
 		// The same note again, as models do, is there once, with its first date.
-		expect(remember("ana", "the tests need make", env)).toBe("- 2026-12-18: the tests need make");
+		expect(note("the tests need make", undefined, new Date())).toBe("- 2026-12-18: the tests need make");
 		expect(readFileSync(join(home, "memory.md"), "utf8").match(/need make/g)).toHaveLength(1);
-		expect(() => remember("ana", " \n ", env, day)).toThrow(/needs a note/);
-		expect(() => remember("ana", "x".repeat(NOTE_MAX + 1), env, day)).toThrow(`keep it to ${NOTE_MAX} at most`);
+		expect(() => note(" \n ")).toThrow(/needs a note/);
+		expect(() => note("x".repeat(NOTE_MAX + 1))).toThrow(`keep it to ${NOTE_MAX} at most`);
+	});
+
+	it("says of each note in which project it was kept, for an agent that works in several", () => {
+		const { env } = host();
+		const day = new Date("2026-12-18T10:00:00Z");
+		const home = makeHome("ana", env);
+		const note = (text: string, project?: string) => remember("ana", text, project, env, day);
+		const site = join(homedir(), "site");
+		expect(memorySection(loadMemory("ana", env)!)).not.toContain("in which project");
+		expect(note("The tests need Docker", site)).toBe("- 2026-12-18 in ~/site: The tests need Docker");
+		// The same note once of each project: in another, it says that it holds there too.
+		note("The tests need Docker", site);
+		note("The tests need Docker", "/srv/docs");
+		// One from before notes said this counts for every project.
+		note("The user likes tabs");
+		expect(note("The user likes tabs", site)).toBe("- 2026-12-18: The user likes tabs");
+		const notes = [
+			"- 2026-12-18 in ~/site: The tests need Docker",
+			"- 2026-12-18 in /srv/docs: The tests need Docker",
+			"- 2026-12-18: The user likes tabs",
+		];
+		expect(readFileSync(join(home, "memory.md"), "utf8")).toBe(`${notes.join("\n")}\n`);
+		expect(memorySection(loadMemory("ana", env)!)).toContain(
+			"oldest first. Each says in which project you kept it: what it says of that one may not hold in another.",
+		);
 	});
 
 	it("loads memory.md whole, or its newest whole notes when it is too long", () => {
@@ -150,7 +176,7 @@ describe("an agent's own folder", () => {
 			/^This is your SOUL\.md, at .*SOUL\.md\. .*\n\nI am Ana\.$/s,
 		);
 		expect(memorySection(loadMemory("ana", env)!)).toMatch(/use the remember tool\.\n\nNo notes yet\.$/);
-		remember("ana", "the tests need make", env);
+		remember("ana", "the tests need make", undefined, env);
 		expect(memorySection(loadMemory("ana", env)!)).toMatch(
 			/oldest first\..*\n\n- \d{4}-\d\d-\d\d: the tests need make$/s,
 		);

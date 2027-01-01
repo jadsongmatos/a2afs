@@ -18,6 +18,7 @@ import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { type Work, workTags } from "./board/work.ts";
 import { homeOf, KEY_FILE, PUBKEY_FILE } from "./home.ts";
 import type { Refused } from "./keys/revoked.ts";
+import { alone } from "./lock.ts";
 import type { BoardEntry, PostKind } from "./types.ts";
 
 /** A signed Nostr event (NIP-01). */
@@ -222,20 +223,25 @@ export function makeKey(id: string, env: NodeJS.ProcessEnv = process.env): strin
 	const home = homeOf(id, env);
 	mkdirSync(home, { recursive: true, mode: 0o700 });
 	const keyFile = join(home, KEY_FILE);
-	const pubFile = join(home, PUBKEY_FILE);
-	if (!existsSync(keyFile)) {
+	const has = () => (existsSync(keyFile) ? publicKeyOf(id, env) : undefined);
+	// Two runs may make the agent at once, each in its own project: the key that is there first is its key.
+	const make = () => {
+		const there = has();
+		if (there) return there;
 		// The secret is written once, here, readable by the user alone, and kept nowhere else.
-		const secret = schnorr.utils.randomSecretKey();
-		const { pubkey } = new Signer(secret);
-		writeFileSync(keyFile, `${hex(secret)}\n`, { mode: 0o600, flag: "wx" });
-		writeFileSync(pubFile, `${pubkey}\n`, { mode: 0o644 });
+		if (!existsSync(keyFile)) writeWhole(keyFile, hex(schnorr.utils.randomSecretKey()), 0o600);
+		const { pubkey } = Signer.fromKeyFile(readFileSync(keyFile, "utf8"), keyFile);
+		writeWhole(join(home, PUBKEY_FILE), pubkey, 0o644);
 		return pubkey;
-	}
-	const pub = publicKeyOf(id, env);
-	if (pub) return pub;
-	const signer = Signer.fromKeyFile(readFileSync(keyFile, "utf8"), keyFile);
-	writeFileSync(pubFile, `${signer.pubkey}\n`, { mode: 0o644 });
-	return signer.pubkey;
+	};
+	return has() ?? alone(keyFile, make);
+}
+
+/** Write half of a key. Another process that reads the file meanwhile has it whole, or finds none. */
+function writeWhole(file: string, key: string, mode: number): void {
+	const whole = `${file}.new`;
+	writeFileSync(whole, `${key}\n`, { mode });
+	renameSync(whole, file);
 }
 
 /**
@@ -244,23 +250,25 @@ export function makeKey(id: string, env: NodeJS.ProcessEnv = process.env): strin
  * nothing has changed. The old secret is kept nowhere.
  */
 export function replaceKey(id: string, env: NodeJS.ProcessEnv, said: (old: Signer, pubkey: string) => void): string {
-	const old = signerOf(id, env);
-	const secret = schnorr.utils.randomSecretKey();
-	const { pubkey } = new Signer(secret);
 	const [keyFile, pubFile] = [KEY_FILE, PUBKEY_FILE].map((f) => join(homeOf(id, env), f)) as [string, string];
 	const [newKey, newPub] = [`${keyFile}.new`, `${pubFile}.new`];
-	try {
-		writeFileSync(newKey, `${hex(secret)}\n`, { mode: 0o600 });
-		writeFileSync(newPub, `${pubkey}\n`, { mode: 0o644 });
-		said(old, pubkey);
-		// Without a pubkey file, whoever needs it makes it from the key: it never speaks of another one.
-		rmSync(pubFile, { force: true });
-		renameSync(newKey, keyFile);
-		renameSync(newPub, pubFile);
-	} finally {
-		for (const f of [newKey, newPub]) rmSync(f, { force: true });
-	}
-	return pubkey;
+	return alone(keyFile, () => {
+		const old = signerOf(id, env);
+		const secret = schnorr.utils.randomSecretKey();
+		const { pubkey } = new Signer(secret);
+		try {
+			writeFileSync(newKey, `${hex(secret)}\n`, { mode: 0o600 });
+			writeFileSync(newPub, `${pubkey}\n`, { mode: 0o644 });
+			said(old, pubkey);
+			// Without a pubkey file, whoever needs it makes it from the key: it never speaks of another one.
+			rmSync(pubFile, { force: true });
+			renameSync(newKey, keyFile);
+			renameSync(newPub, pubFile);
+		} finally {
+			for (const f of [newKey, newPub]) rmSync(f, { force: true });
+		}
+		return pubkey;
+	});
 }
 
 /** `id`'s public key on this host, or undefined when it has none. */
