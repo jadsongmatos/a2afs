@@ -1,10 +1,11 @@
 // What the user types with an agent's name first (mail/typed.ts), from a session that has no run.
 import { afterEach, describe, expect, it } from "vitest";
+import { addressees } from "../src/board/mentions.ts";
 import { OUTSIDE_MAX } from "../src/board/store.ts";
 import { mailboxOf, makeHome } from "../src/home.ts";
 import { makeKey, publicKeyOf } from "../src/identity.ts";
 import { had, take, waiting } from "../src/mail/maildir.ts";
-import { addressees, placesFor, reachable, sendTyped, whichRuns } from "../src/mail/typed.ts";
+import { placesFor, reachable, sendTyped, whichRuns } from "../src/mail/typed.ts";
 import { type Host, newHost, type Run, startRun } from "./helpers/run.ts";
 
 const cleanups: (() => unknown)[] = [];
@@ -31,6 +32,8 @@ describe("the agents a text names first", () => {
 		["@worker-1 use tabs", ["worker-1"]],
 		["  @worker-1: use tabs", ["worker-1"]],
 		["@worker-1\nuse tabs", ["worker-1"]],
+		["@worker-1 — use tabs", ["worker-1"]],
+		["@worker-1—use tabs", ["worker-1"]],
 		["@Worker-1, @ana; use tabs", ["worker-1", "ana"]],
 		["@worker-1 @worker-1 use tabs", ["worker-1"]],
 		// Only those before its other words.

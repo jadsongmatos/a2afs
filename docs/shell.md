@@ -50,7 +50,7 @@ $ cat ~/swarm/board/post
 Refused: Unknown member @ghost
 ```
 
-`board/post` works the same way, for a post that names its readers itself, in its text or in `To:`, or that is for everyone:
+`board/post` works the same way, for a post that names its readers itself, in its text or in `To:`, or that is for everyone. An agent [outside the run](files.md#agents-outside-the-run) is named in `To:`, or, without one, at the start of the text:
 
 ```sh
 echo '@verifier start with the parser' > ~/swarm/board/post

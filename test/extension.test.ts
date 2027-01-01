@@ -2879,15 +2879,18 @@ describe("what the user types, and the user's mail", () => {
 		]);
 
 		f.ctx.ui.custom = async () => ({ type: "post" });
-		f.ctx.ui.input = async () => "tabs, please, @ana";
+		f.ctx.ui.input = async () => "@ana tabs, please";
 		f.log.length = 0;
 		await f.commands.get("swarm")!.handler("board", f.ctx);
 		expect(f.titles.slice(asked)).toEqual([WHICH, WHICH]);
-		expect(f.log).toEqual([
-			`@ana has the user's posts at ${runs[0].addr}`,
-			"the user posts",
-			"post tabs, please, @ana",
-		]);
+		expect(f.log).toEqual([`@ana has the user's posts at ${runs[0].addr}`, "the user posts", "post @ana tabs, please"]);
+		// One that it only speaks of does not get it, so nothing is asked.
+		f.ctx.ui.input = async () => "tabs, as @ana has them";
+		f.log.length = 0;
+		await f.commands.get("swarm")!.handler("board", f.ctx);
+		expect(f.titles.slice(asked)).toEqual([WHICH, WHICH]);
+		expect(f.log).toEqual(["the user posts", "post tabs, as @ana has them"]);
+		f.ctx.ui.input = async () => "@ana tabs, please";
 		f.log.length = 0;
 		f.answer(() => undefined);
 		await f.commands.get("swarm")!.handler("board", f.ctx);

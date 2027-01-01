@@ -38,7 +38,7 @@ import {
 	TEAM_WORK,
 } from "./always.ts";
 import { ASK_FIELDS, asked, given, userDraft } from "./asking.ts";
-import { parseMentions } from "./board/mentions.ts";
+import { addressees } from "./board/mentions.ts";
 import { placesUp } from "./board/outside.ts";
 import type { BoardDraft } from "./board/store.ts";
 import { cloneText } from "./clone.ts";
@@ -54,7 +54,7 @@ import { hasHome, loadMemory, loadSoul, type Memory, othersFiles, type Soul } fr
 import { keyCommands } from "./keys/session.ts";
 import { waiting } from "./mail/maildir.ts";
 import { userMail } from "./mail/session.ts";
-import { addressees, type Places, placesFor, reachable, type Sent, sendTyped, whichRuns } from "./mail/typed.ts";
+import { type Places, placesFor, reachable, type Sent, sendTyped, whichRuns } from "./mail/typed.ts";
 import { formatEntry, formatPage, INTRODUCES, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { namesIn } from "./message.ts";
 import { foldersOf } from "./mount.ts";
@@ -1398,7 +1398,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			name: "post_message",
 			label: "Post to board",
 			description:
-				"Post to the swarm board as yourself: as @coordinator, in a run that you coordinate. @mention the members who should act on it, or @user to answer a post the user made on the board. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
+				"Post to the swarm board as yourself: as @coordinator, in a run that you coordinate. @mention the members who should act on it, or @user to answer a post the user made on the board. To write to any other agent of this computer, name it in `to`: a post that only speaks of it stays on this board. One that is in no run now has the post in its mailbox when it next joins one.",
 			promptGuidelines: ["Use post_message to relay the user's swarm instructions to members, @mentioning them."],
 			defaultActive: false,
 			parameters: Type.Object({
@@ -1662,7 +1662,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				);
 				if (!msg?.trim()) return;
 				if (swarm) {
-					const why = await writeOutside(swarm, parseMentions(msg, [...agentNames().keys()]), ctx);
+					const names = agentNames();
+					const why = await writeOutside(
+						swarm,
+						addressees(msg, (id) => names.has(id)),
+						ctx,
+					);
 					if (why) return ctx.ui.notify(why, "warning");
 					const { seq } = swarm.postAsUser(msg);
 					ctx.ui.notify([`Posted #${seq}`, swarm.noteOn?.(seq)].filter(Boolean).join(". "), "info");

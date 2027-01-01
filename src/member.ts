@@ -389,7 +389,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		name: "post_message",
 		label: "Post to board",
 		description:
-			"Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
+			"Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session. To write to any other agent of this computer, name it in `to`: a post that only speaks of it stays on this board. One that is in no run now has the post in its mailbox when it next joins one.",
 		promptSnippet: "Post a claim, result, handoff or question to the swarm board",
 		promptGuidelines: [
 			"Use post_message to claim work before starting it, and to hand off: say what you did, the commit SHA, and @mention who acts next.",
@@ -403,7 +403,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		parameters: Type.Object({
 			text: Type.String({ description: "The message. @mention members who should act on it." }),
 			to: Type.Optional(
-				Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier; user for the user" }),
+				Type.Array(Type.String(), {
+					description: "Whom to address, by id: members, e.g. verifier; user for the user; an agent outside this run",
+				}),
 			),
 			kind: Type.Optional(
 				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {

@@ -308,7 +308,7 @@ function itself(name: string, twin: string, self: string | undefined, entry: Ent
 	const [who, is, its] = twin === self ? ["you", "you are", "yours"] : [`@${twin} itself`, "it is", "its own"];
 	const [folder] = attrValues(entry, "folder");
 	if (attrValue(entry, "addr"))
-		return `@${name} is ${who}, in another run that ${is} in at the same time${folder ? `, in the project ${shownPath(folder)}` : ""}. That is the name here for what comes from there. A process of ${its} does the work there, and does not see this board. To write to it, name it in a post, as you name a member: it is woken there to read it, and its answer comes to this board.`;
+		return `@${name} is ${who}, in another run that ${is} in at the same time${folder ? `, in the project ${shownPath(folder)}` : ""}. That is the name here for what comes from there. A process of ${its} does the work there, and does not see this board. To write to it, name it in \`to\` of a post: it is woken there to read it, and its answer comes to this board.`;
 	const then = attrValue(entry, "mailbox")
 		? "What you post to it waits in its mailbox until it next joins a run, and no answer comes before that."
 		: "A post does not reach it any more.";
@@ -368,7 +368,7 @@ export function whoisText(
 	} else if (here && entry && attrValue(entry, "outside") === "yes") {
 		out.push(
 			attrValue(entry, "addr")
-				? `@${name} is not in this run, but you can write to it as you write to a member: name it in a post, and it is woken to read it. Its answer comes to this board.${itsProjects(attrValues(entry, "folder"))}`
+				? `@${name} is not in this run, but you can write to it as you write to a member: name it in \`to\` of a post, and it is woken to read it. Its answer comes to this board.${itsProjects(attrValues(entry, "folder"))}`
 				: attrValue(entry, "mailbox")
 					? `@${name} is an agent of this computer that is in no run now. You can write to it all the same: name it in \`to\` of a post, and it has the post in its mailbox when it next joins a run. No answer comes before that.`
 					: `@${name} is not in this run. It has posted on this board, and it is not up now, so a post does not reach it.`,

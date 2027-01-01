@@ -228,11 +228,11 @@ describe("a post to an agent of another run", () => {
 		expect(a.board.entries.at(-1)).toMatchObject({ from: "tester", due: (past + 65) * 1000 });
 	});
 
-	it("is sent by an @name in the text and by the agent's post file, as to a member", async () => {
+	it("is sent by its @name at the start of the text and by the agent's post file, as to a member", async () => {
 		const h = host();
 		const a = await run(h, ["worker-1", "worker-2"]);
 		const b = await run(h, ["tester"]);
-		const { entry } = await a.member("worker-1").post({ text: "@worker-2 and @tester, look at `@decorator` please" });
+		const { entry } = await a.member("worker-1").post({ text: "@worker-2 @tester: look at `@decorator` please" });
 		expect(entry.to).toEqual(["worker-2", "tester"]);
 		// Only the member is woken here: the other board wakes the other agent.
 		expect(entry.wake).toBeUndefined();
@@ -243,6 +243,44 @@ describe("a post to an agent of another run", () => {
 		await user.writeFile("agents/tester/post", "use only the standard library\n");
 		expect(await user.readText("agents/tester/post")).toMatch(/^Seq: 2\n/);
 		expect(await b.postBy("user")).toMatchObject({ to: ["tester"], text: "use only the standard library" });
+	});
+
+	it("goes to no one that its text only speaks of, and its author is told", async () => {
+		const h = host();
+		const a = await run(h, ["coordinator", "worker-1", "worker-2"]);
+		const b = await run(h, ["tester", "helper"]);
+		const worker = a.member("worker-1");
+		const first = await worker.post({ text: "The prices are as @tester writes them" });
+		expect(first.entry.to).toEqual([]);
+		expect(first.note).toBe(
+			"@tester is not in this run, and `to` does not name it, so #1 did not go to it. If it is for @tester, post it with that name in `to`.",
+		);
+		// An agent of the run is asked by a name anywhere, and one outside only by one at the start.
+		const both = await worker.post({ text: "@worker-2 — as @tester and @helper said, @coordinator has to ask" });
+		expect(both.entry.to).toEqual(["worker-2", "coordinator"]);
+		expect(both.note).toMatch(
+			/^@tester, @helper are not in this run, and `to` does not name them, so #2 .* one of them, post/,
+		);
+		// Nor is one that it begins with, when it says itself for whom it is: a coordinator hands on an answer so.
+		const told = await worker.post({ to: ["worker-2"], text: "@tester answered: with two decimals. Write them so" });
+		expect(told.entry.to).toEqual(["worker-2"]);
+		expect(told.note).toMatch(/^@tester is not in this run, and `to` does not name it, so #3 did not go to it\./);
+		// A brief is for those that it names in To, and says so itself.
+		const brief = a.board.postSync("coordinator", { to: ["worker-1"], kind: "brief", text: "Write as @tester does" });
+		expect(a.outside.note(brief.seq)).toBeUndefined();
+		for (const post of [
+			{ to: ["tester"], text: "how would @tester write it?" },
+			{ to: ["worker-2"], introduces: "tester", text: "ask @tester how it writes them" },
+		])
+			expect((await worker.post(post)).note).toBeUndefined();
+		const asked = await b.postBy("worker-1");
+		await b.member("tester").post({ ref: asked.seq, text: "with two decimals" });
+		const answer = await a.postBy("tester");
+		const thanks = await worker.post({ ref: answer.seq, text: "thanks, @tester" });
+		expect(thanks.entry.to).toEqual(["tester"]);
+		expect(thanks.note).toBeUndefined();
+		await b.postBy("worker-1", "thanks, @tester");
+		expect(b.board.entries.filter((e) => e.from === "worker-1")).toHaveLength(2);
 	});
 
 	it("has the agent in the run's files, with the files a member has", async () => {
@@ -310,10 +348,10 @@ describe("a post to an agent of another run", () => {
 		await a.postBy("tester");
 		await b.end();
 		// Its name alone is enough, as it was while it was up.
-		const { entry, note } = await a.member("worker-1").post({ text: "are you there, @tester?" });
+		const { entry, note } = await a.member("worker-1").post({ text: "@tester, are you there?" });
 		expect(entry.to).toEqual(["tester"]);
 		expect(note).toMatch(/^@tester is not up now: #2 waits in its mailbox /);
-		expect(waiting("tester", h.env).map((m) => m.message?.text)).toEqual(["are you there, @tester?"]);
+		expect(waiting("tester", h.env).map((m) => m.message?.text)).toEqual(["@tester, are you there?"]);
 		await expect(a.member("worker-1").post({ to: ["helper"], text: "hi" })).rejects.toThrow("Unknown member @helper");
 	});
 
@@ -573,7 +611,7 @@ describe("a member that writes from one of its runs to another", () => {
 		expect(attrValue(parseNdb(contact())[0]!, "pubkey")).toBe(publicKeyOf("coordinator", h.env));
 		const whois = (self?: string) => whoisText("coordinator-in-shop", { text: contact() }, [], [], [], self);
 		const same = (who: string, is: string, its: string) =>
-			`@coordinator-in-shop is ${who}, in another run that ${is} in at the same time, in the project /home/bia/shop. That is the name here for what comes from there. A process of ${its} does the work there, and does not see this board. To write to it, name it in a post, as you name a member: it is woken there to read it, and its answer comes to this board.`;
+			`@coordinator-in-shop is ${who}, in another run that ${is} in at the same time, in the project /home/bia/shop. That is the name here for what comes from there. A process of ${its} does the work there, and does not see this board. To write to it, name it in \`to\` of a post: it is woken there to read it, and its answer comes to this board.`;
 		expect(whois("ana").split("\n\n")[0]).toBe(same("@coordinator itself", "it is", "its own"));
 		expect(whois("coordinator").split("\n\n")[0]).toBe(same("you", "you are", "yours"));
 		expect(whois("coordinator")).not.toMatch(/contacts/);

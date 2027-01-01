@@ -3,11 +3,11 @@
 // of another computer, whose address is on this host too (../remote). To a run they are the same:
 // a name, a card, and an address that serves the files a run serves.
 //
-// A post that names one, in To or with @name, is made on its author's own board, as any post is, and
-// then handed to the board where that agent answers, as the signed Nostr event it is (identity.ts).
-// That board checks it as it checks its own members' posts, and records it under the name that the
-// author's key has on its host. So an answer finds its way back the same way, and nobody reads the
-// other's board: only the posts for its own agents reach it.
+// A post that names one in To, or that has no To and begins with its @name, is made on its author's own
+// board, as any post is, and then handed to the board where that agent answers, as the signed Nostr
+// event it is (identity.ts). That board checks it as it checks its own members' posts, and records it
+// under the name that the author's key has on its host. So an answer finds its way back the same way,
+// and nobody reads the other's board: only the posts for its own agents reach it.
 //
 // A post that introduces an agent (../introduction.ts) has that agent's signed card with it, which every
 // board and computer on the way checks. The name in it is one on its author's board: this one finds the
@@ -60,6 +60,7 @@ import { slug } from "../plan.ts";
 import type { Registry } from "../registry.ts";
 import { type BoardEntry, type PostKind, USER } from "../types.ts";
 import { authFor } from "./files.ts";
+import { parseMentions } from "./mentions.ts";
 import { type LocalBoard, OUTSIDE_MAX, type OutsideNames } from "./store.ts";
 import { workOf } from "./work.ts";
 
@@ -686,9 +687,25 @@ export class Outside implements OutsideNames {
 		return left;
 	}
 
-	/** What the author of the post `seq` is told of those outside that it is for: which run of one in several, and who is not up. */
+	/**
+	 * What the author of the post `seq` is told of those outside that it is for, which run of one in several and who is
+	 * not up, and of those that it is not for.
+	 */
 	note(seq: number): string | undefined {
-		return [this.whichRun.get(seq), this.waits(seq)].filter(Boolean).join("\n\n") || undefined;
+		return [this.whichRun.get(seq), this.waits(seq), this.notFor(seq)].filter(Boolean).join("\n\n") || undefined;
+	}
+
+	/** What the author of the post `seq` is told of those outside that it names and does not go to (LocalBoard.recipients). */
+	private notFor(seq: number): string | undefined {
+		const e = this.o.board.entries[seq - 1];
+		if (!e || e.kind === "brief") return undefined;
+		const ids = parseMentions(e.text, this.names()).filter((id) => ![e.from, e.introduces, ...e.to].includes(id));
+		if (!ids.length) return undefined;
+		const [who, are, them, one] =
+			ids.length === 1
+				? [`@${ids[0]}`, "is", "it", `it is for @${ids[0]}`]
+				: [ids.map((id) => `@${id}`).join(", "), "are", "them", "it is for one of them"];
+		return `${who} ${are} not in this run, and \`to\` does not name ${them}, so #${seq} did not go to ${them}. If ${one}, post it with that name in \`to\`.`;
 	}
 
 	/** What the author of the post `seq` is told when it waits in the mailboxes of `ids`. */

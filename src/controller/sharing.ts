@@ -117,10 +117,10 @@ export class Sharing {
 
 	private checkSpace(author: MemberId, draft: BoardDraft, name: string): void {
 		const { board } = this.host;
-		const { to } = board.addressed(author, draft);
+		const { to, named } = board.addressed(author, draft);
 		const text = board.wordsOf(author, draft);
 		const { kind = "message", introduces } = draft;
-		const all = board.recipients({ from: author, to, text, kind, ...(introduces ? { introduces } : {}) });
+		const all = board.recipients({ from: author, to, text, kind, ...(introduces ? { introduces } : {}) }, named);
 		const others = all.filter((id) => this.agents.has(id));
 		const space = this.spaces.get(name);
 		if (!space) {
