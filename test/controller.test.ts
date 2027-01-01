@@ -909,15 +909,20 @@ describe("SwarmController with real Pi children", () => {
 			expect(there).toBe("On lab · 1 agent\n  ○ tester · worker · waiting · parked\n    brief of tester");
 			expect(past).toBe("Finished in this project · none yet\n");
 
-			// Its end, by its files and then by what it left. The last states of its tasks are in no file.
+			// Its end, by its files and then by what it left.
 			await c.stop();
-			const { roles, posts } = await eventually(() => feed.now().leftover);
+			const { roles, posts, tasks, briefs } = await eventually(() => feed.now().leftover);
 			expect(feed.now().finished).toMatchObject([
 				{ id: c.runId, goal: "test goal", outcome: "stopped", posts: c.board.last, dir: c.runDir },
 			]);
 			expect(feed.now().finished[0]!.members.map((m) => m.id)).toEqual(["coordinator", "worker-1", "verifier"]);
 			expect([...roles]).toContainEqual(["worker-1", "worker"]);
 			expect(posts.at(-1)).toMatchObject({ seq: c.board.last, from: "system" });
+			expect(tasks).toMatchObject([
+				{ n: taskOf(c, "worker-1"), agents: ["worker-1"], state: "completed", subject: "Build reader.py" },
+				{ state: "canceled", why: "the run ended with no result from @verifier" },
+			]);
+			expect(briefs.get(taskOf(c, "worker-1"))!.text).toMatch(/^Build reader.py/);
 			expect(mine.tasks.map((t) => t.state)).toEqual(["completed", "canceled"]);
 			// Not why it waited before, and the run's own reason only if that was read in time.
 			expect(mine.tasks[1]!.why ?? "the run ended").toMatch(/^the run ended/);
@@ -1029,6 +1034,22 @@ describe("SwarmController with real Pi children", () => {
 			expect(await shellRead(c, `tasks/${second}/events`)).toMatch(
 				new RegExp(`${last}post \\d+ coordinator message\nstate working\nstate failed\n$`),
 			);
+
+			// Once the run is over, its folder has them, with a commit that landed when nobody looked any more. The
+			// files of the commits are only in git, and the checkout that says whose they are has gone.
+			const tree = join(c.runDir, "worktrees", "worker-1");
+			const paths = ["ndb", ...["artifacts/1/id", "events", "out"].map((f) => `${n}/${f}`)];
+			const served = await Promise.all([...paths, `${n}/artifacts/ndb`].map((f) => shellRead(c, `tasks/${f}`)));
+			const more = "git checkout -q . && echo more > notes.txt && git add notes.txt && git commit -qm Notes";
+			execFileSync("bash", ["-c", `${more} && git push -q . HEAD:${c.branch}`], { cwd: tree });
+			await c.stop();
+			const kept = (path: string) => readFileSync(join(c.runDir, "tasks", path), "utf8");
+			expect(paths.map(kept)).toEqual(served.slice(0, -1));
+			const [landed, late] = kept(`${n}/artifacts/ndb`).split("\n\n");
+			expect(`${landed}\n`).toBe(served.at(-1));
+			expect(late).toMatch(/^artifact=2 agent=worker-1 id=\w{40} date=\S+ name=Notes\n\tfile=notes.txt size=5\n$/);
+			expect(existsSync(join(c.runDir, "tasks", `${n}`, "artifacts", "1", "files"))).toBe(false);
+			expect(existsSync(tree)).toBe(false);
 		} finally {
 			hook = undefined;
 			await c.stop();
@@ -1085,7 +1106,13 @@ describe("SwarmController with real Pi children", () => {
 			cpSync(join(c.runDir, "folders", "worker-1"), join(c.runDir, "folders", "verifier"), { recursive: true });
 			memberPost(c, "verifier", { text: "src/reader.py checked. @coordinator signed off.", kind: "result" });
 			const status = user.readText(`tasks/${n}/events`);
+			// Something is where one of the tasks' files is to stay: the run ends without it, and says so.
+			mkdirSync(join(c.runDir, "tasks", `${n}`, "in"), { recursive: true });
 			expect(((await c.finish("Done")) as RunResults).outcome).toBe("done");
+			expect(c.board.entries.at(-1)?.text).toMatch(/; not all of the tasks' files could be kept: .*\/in'$/);
+			expect(readFileSync(join(c.runDir, "tasks", `${v}`, "in"), "utf8")).toBe(
+				`${c.board.entries.find((e) => e.seq === v)!.text}\n`,
+			);
 			// The finish ended the worker's task, and the reads that waited for it had that before the files went.
 			expect((await Promise.all(waits)).map((b) => Buffer.from(b).toString())).toEqual(["completed\n", "completed\n"]);
 			expect(await cat).toEqual(FUSE ? "completed\n" : expect.stringContaining("No such file"));
@@ -3669,8 +3696,15 @@ describe("SwarmController with real Pi children", () => {
 			expect(readFileSync(join(out, "reader.py"), "utf8")).toBe("mine\n");
 			expect(readFileSync(join(out, "notes", "a.txt"), "utf8")).toBe("a\n");
 			expect(c.board.entries.at(-1)?.text).toMatch(
-				/3 files collected in .*, all of the work together in verifier\/; kept the existing worker-1\/reader.py \(not overwritten\)/,
+				/3 files collected in .*, all of the work together in verifier\/; kept the existing worker-1\/reader.py \(not overwritten\)$/,
 			);
+			// Its task stays too, and says which files it left in its folder.
+			const task = join(c.runDir, "tasks", `${taskOf(c, "worker-1")}`);
+			expect(readFileSync(join(task, "wait"), "utf8")).toBe("completed\n");
+			expect(readFileSync(join(task, "artifacts", "ndb"), "utf8").match(/^\tfile=\S+/gm)).toEqual([
+				"\tfile=notes/a.txt",
+				"\tfile=reader.py",
+			]);
 		} finally {
 			await c.stop();
 		}

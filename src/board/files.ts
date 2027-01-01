@@ -533,13 +533,14 @@ function postOffice(src: SwarmFilesSource) {
  * The tree, and end(): after it, the log ends and its waiting reads return end of file. The rest is
  * for the tasks (tasks.ts), which end with the run too: changed() says that a member may stand
  * differently, closing() that the run is being shut down, and end's `finished` that it was finished,
- * not cut short.
+ * not cut short. After that, keep() leaves them in the run's folder, and returns what went wrong.
  */
 export function swarmFiles(src: SwarmFilesSource): {
 	attach(uname: string, aname: string): Node;
 	changed(): void;
 	closing(): void;
 	end(finished?: boolean): Promise<void>;
+	keep(signal: AbortSignal): Promise<Error[]>;
 	/** The agents in agents/, with their cards: the run's own, and those outside it. */
 	agents(): { id: string; card: AgentCard }[];
 	/** Who waits for work that `id` was asked for, in words, for a notice that it does not go on; "" when no member does. */
@@ -833,6 +834,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 			office.end();
 			await tasks?.end(finished);
 		},
+		keep: async (signal) => (await tasks?.keep(signal)) ?? [],
 		agents: () => [
 			...agents().flatMap((v) => {
 				const card = src.card(v.id);

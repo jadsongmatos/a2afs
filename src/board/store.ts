@@ -1,7 +1,7 @@
 // The local board. The controller is its only writer: it appends to board.jsonl and keeps
-// plan.json, members.json and results.json beside it. Members reach it through the run's files (files.ts).
+// plan.json, members.json, results.json and the tasks (tasks.ts) beside it. Members reach it through the run's files (files.ts).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	cleanText,
 	eventId,
@@ -667,8 +667,14 @@ export class LocalBoard implements BoardBackend {
 
 	/** In one step: whoever reads the file meanwhile finds it whole, as it was or as it is. */
 	writeJson(name: "plan.json" | "members.json" | "results.json", data: unknown): void {
-		const file = join(this.dir, name);
-		writeFileSync(`${file}.new`, `${JSON.stringify(data, null, "\t")}\n`);
+		this.write(name, `${JSON.stringify(data, null, "\t")}\n`);
+	}
+
+	/** Write a file of the run's folder whole: who reads it has the old one or the new one. */
+	write(path: string, data: string | Uint8Array): void {
+		const file = join(this.dir, path);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(`${file}.new`, data);
 		renameSync(`${file}.new`, file);
 	}
 }

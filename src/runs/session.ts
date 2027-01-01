@@ -50,7 +50,7 @@ export class RunsFeed {
 		};
 	}
 
-	/** Read more of one run, and of no other: its latest posts, and its tasks' briefs while it is up. */
+	/** Read more of one run, and of no other: its latest posts, and its tasks' briefs. */
 	open(id: string | undefined): void {
 		this.opened = id;
 		this.left = undefined;

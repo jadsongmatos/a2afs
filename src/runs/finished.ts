@@ -1,12 +1,12 @@
 // The runs of one project that are over. Nobody serves their files any more, so they are read from the
-// folder that each leaves in the project, .pi/swarms/<run>/: results.json says how it ended and
-// board.jsonl has its posts. A folder with no results.json is of a run that is up, or starting, or
-// ending, or one that was cut off: its Pi was gone before it could end.
+// folder that each leaves in the project, .pi/swarms/<run>/: results.json says how it ended, board.jsonl
+// has its posts and tasks/ndb its tasks. A folder with no results.json is of a run that is up, or
+// starting, or ending, or one that was cut off: its Pi was gone before it could end.
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { plainText } from "../suggestion.ts";
 import { type BoardEntry, DEFAULT_AGENT, type PostKind } from "../types.ts";
-import { inLine, LATEST, plainPost, startOf } from "./watch.ts";
+import { inLine, LATEST, plainPost, startOf, type Task, tasksOf } from "./watch.ts";
 
 export type Outcome = "done" | "finished early" | "stopped" | "failed" | "cut off";
 
@@ -41,6 +41,10 @@ export interface Leftover {
 	roles: Map<string, string>;
 	/** Its latest posts. */
 	posts: BoardEntry[];
+	/** Its tasks, as they stood last; none are known of a run that did not keep them, as older ones did not. */
+	tasks?: Task[];
+	/** The posts that asked for them, by number. */
+	briefs: Map<number, BoardEntry>;
 }
 
 /** How many finished runs are read, the newest ones; the rest are only counted. */
@@ -53,8 +57,8 @@ export const NEWEST = 50;
  */
 const STILL = 60_000;
 
-/** The end of board.jsonl that is read for the latest posts, in bytes. */
-const POSTS_END = 1024 * 1024;
+/** The end of board.jsonl that is read, in bytes: real runs leave some tens of kilobytes. */
+const BOARD_END = 8 * 1024 * 1024;
 
 type Fields = Record<string, unknown>;
 const fields = (v: unknown): Fields => (v && typeof v === "object" ? (v as Fields) : {});
@@ -154,7 +158,7 @@ export class FinishedRuns {
 	/** A run that left no results, once its files have lain still for a while. */
 	private async cutOff(id: string, dir: string): Promise<FinishedRun | undefined> {
 		const touched = await Promise.all(
-			["plan.json", "members.json", "board.jsonl", "results.json"].map((f) =>
+			["plan.json", "members.json", "board.jsonl", "tasks/ndb", "results.json"].map((f) =>
 				stat(join(dir, f)).then(
 					(s) => s.mtimeMs,
 					() => 0,
@@ -176,7 +180,8 @@ export class FinishedRuns {
 			why: "it left no results: its Pi was gone before the run ended",
 			startedAt: startOf(id)!,
 			endedAt: last,
-			members: members.filter((m) => m.id),
+			// The plan has the monitor too, which is no agent.
+			members: members.filter((m) => m.id && m.id !== "monitor"),
 		});
 	}
 }
@@ -198,29 +203,38 @@ function postIn(line: string): BoardEntry | undefined {
 	return plainPost(known({ ...post, ref: number(e.ref), told }));
 }
 
+/** The posts in a board.jsonl, or in the end of a large one. */
+async function postsIn(path: string): Promise<BoardEntry[]> {
+	const file = await open(path).catch(() => undefined);
+	if (!file) return [];
+	try {
+		const { size } = await file.stat();
+		const from = Math.max(0, size - BOARD_END);
+		const { buffer, bytesRead } = await file.read(Buffer.alloc(size - from), 0, size - from, from);
+		const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
+		// The first line may be the end of one that begins before.
+		if (from) lines.shift();
+		return lines.map(postIn).filter((p) => p !== undefined);
+	} catch {
+		// Nothing that can be read is there: how the run ended is shown without its posts.
+		return [];
+	} finally {
+		await file.close();
+	}
+}
+
 /** What else the run in `dir` left. What is missing is left out. */
 export async function leftover(dir: string): Promise<Leftover> {
 	const members = await readJson(join(dir, "members.json")).catch(() => undefined);
 	const roles = Object.values(fields(members)).map(fields);
-	const file = await open(join(dir, "board.jsonl")).catch(() => undefined);
-	const posts: BoardEntry[] = [];
-	try {
-		if (file) {
-			const { size } = await file.stat();
-			const from = Math.max(0, size - POSTS_END);
-			const { buffer, bytesRead } = await file.read(Buffer.alloc(size - from), 0, size - from, from);
-			const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
-			// The first line may be the end of one that begins before.
-			if (from) lines.shift();
-			for (const line of lines.filter(Boolean).slice(-LATEST)) {
-				const post = postIn(line);
-				if (post) posts.push(post);
-			}
-		}
-	} catch {
-		// Nothing that can be read is there: how the run ended is shown without its posts.
-	} finally {
-		await file?.close();
-	}
-	return { roles: new Map(roles.map((m) => [inLine(string(m.id)), inLine(string(m.role))])), posts };
+	const ndb = await readFile(join(dir, "tasks", "ndb"), "utf8").catch(() => undefined);
+	const tasks = ndb === undefined ? undefined : tasksOf(ndb);
+	const asked = new Set(tasks?.map((t) => t.n));
+	const posts = await postsIn(join(dir, "board.jsonl"));
+	return {
+		roles: new Map(roles.map((m) => [inLine(string(m.id)), inLine(string(m.role))])),
+		posts: posts.slice(-LATEST),
+		...(tasks ? { tasks } : {}),
+		briefs: new Map(posts.filter((p) => asked.has(p.seq)).map((p) => [p.seq, p])),
+	};
 }

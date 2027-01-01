@@ -459,12 +459,17 @@ export class RunsView {
 	private panes(): Pane[] {
 		const { run } = this;
 		const ended = this.ended();
+		const left = ended && this.all.leftover;
 		return [
 			...(ended ? [endingPane(ended)] : []),
-			...(ended ? [finishedMembersPane(ended.members, this.all.leftover)] : run ? [membersPane(run)] : []),
-			// No file keeps the tasks of a finished run: they are here if it was open when it ended.
-			...(run ? [tasksPane(run)] : []),
-			postsPane(this.posts(), ended?.posts ?? run?.posts, Boolean(ended && this.all.leftover)),
+			...(ended ? [finishedMembersPane(ended.members, left)] : run ? [membersPane(run)] : []),
+			// Of a finished run that kept no tasks, there are those it had if it was open when it ended.
+			...(left?.tasks
+				? [tasksPane(left.tasks, left.briefs, ended?.outcome)]
+				: run
+					? [tasksPane(run.tasks, run.texts, ended?.outcome)]
+					: []),
+			postsPane(this.posts(), ended?.posts ?? run?.posts, Boolean(left)),
 		];
 	}
 
@@ -678,11 +683,13 @@ function finishedMembersPane(members: readonly FinishedMember[], leftover: Lefto
 	};
 }
 
-function tasksPane({ tasks, texts }: Run): Pane {
+/** `briefs` has the posts that asked for the tasks, by number. */
+function tasksPane(tasks: readonly Task[], briefs: ReadonlyMap<number, BoardEntry>, ended?: Outcome): Pane {
+	const open = `${tasks.filter(isOpen).length || "none"} open${ended === "cut off" ? " when it was cut off" : ""}`;
 	return {
 		name: "tasks",
 		title: "Tasks",
-		facts: tasks.length ? `${tasks.length} · ${tasks.filter(isOpen).length || "none"} open` : "none yet",
+		facts: tasks.length ? `${tasks.length} · ${open}` : ended ? "none" : "none yet",
 		keys: tasks.map((t) => `${t.n}`),
 		row({ t, narrow }, i) {
 			const { n, state, agents, subject, why } = tasks[i]!;
@@ -693,7 +700,7 @@ function tasksPane({ tasks, texts }: Run): Pane {
 		full(l, i) {
 			const { n, state, since, from, agents, subject, why } = tasks[i]!;
 			// Its number is its brief's, which is a post.
-			const brief = l.kit.markdown(texts.get(n)?.text ?? subject, l.W, 3);
+			const brief = l.kit.markdown(briefs.get(n)?.text ?? subject, l.W, 3);
 			return {
 				title: `Task #${n}`,
 				facts: [since === undefined ? state : `${state} since ${when(since, l)}`, route(from, agents)],

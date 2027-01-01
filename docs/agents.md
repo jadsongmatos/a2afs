@@ -299,7 +299,7 @@ An agent that waits to [resume its turn](#when-the-models-api-fails) is not stal
 - **The agents of [other computers](computers.md)** that you may use, by computer, each with what it is doing.
 - **The finished runs of this project,** the newest first, with how each one ended: `done`, `finished early` for a blocker, `stopped`, `failed`, or `cut off` when its Pi was gone before the run could end. The 50 newest are there, and the older ones are counted.
 
-`enter` opens a run: its members with what each is doing, its tasks with their states, and its 50 latest posts. There, `tab` goes from one part to the next, and `enter` shows the selected row in full. `esc` goes back. A finished run shows how it ended, its members and its last posts, but not its tasks: no file keeps them.
+`enter` opens a run: its members with what each is doing, its tasks with their states, and its 50 latest posts. There, `tab` goes from one part to the next, and `enter` shows the selected row in full. `esc` goes back. A finished run shows how it ended, its members, its tasks and its last posts. The tasks of one that was `cut off` are there as they stood then. A run from before swarmfs [kept the tasks](files.md#when-the-run-is-over) shows none.
 
 The screen follows the runs while it is open. A post, a task that changes its state and a run that ends show at once. What the members are doing is read again every 2 seconds, and from other computers every 10. A run that does not answer within 5 seconds says so in its line and is asked again, and the others don't wait for it.
 

@@ -37,7 +37,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 ### Falta fazer
 
 1. Orçamento por tarefa (Fase 4).
-2. Guardar as tarefas de uma execução terminada e mostrar de que projeto é a execução de outro Pi ([painel](#painel-de-todas-as-execuções)).
+2. Mostrar no [painel](#painel-de-todas-as-execuções) de que projeto é a execução de outro Pi.
 3. Um membro de uma execução daqui rodando no outro computador (grande; ver [Agentes em outro computador](#agentes-em-outro-computador)). Os [fatos da execução](#sem-swarmmd) são hoje um arquivo deste computador: para ele, teriam de ser servidos por 9P, como o resto.
 4. Reabrir uma execução depois de fechar o Pi (ficou de lado: a escolha foi a execução sem coordenador).
 5. Mandar uma cópia do trabalho a um agente de outro computador, ou combinar um espaço com ele. Hoje os dois [ficam na execução](#cada-agente-só-vê-o-próprio-trabalho).
@@ -141,7 +141,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1123 testes. Na última suíte completa, em 31 de dezembro, no Node 26 e no Pi 1.12.0, 1121 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1129 testes. Na última suíte completa, em 31 de dezembro, no Node 26 e no Pi 1.12.0, 1127 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -322,7 +322,9 @@ Feito em 22 de dezembro de 2026 por um subagente e revisado na sessão principal
   - `completed` quer dizer entregue, não conferido.
   - Uma regra curta nos prompts diz quando dividir ou encaminhar uma tarefa. Fora isso, os agentes trabalham pelo quadro.
 - **De um agente de fora da execução,** a tarefa mostra menos: `submitted` até ele escrever sobre ela, depois `working`, e `completed` ou `rejected` pela última palavra dele. `failed` quer dizer que o pedido não chegou. O que ele fez fica do lado dele.
-- **Limites:** as pastas somem com a execução, e não dá para cancelar uma tarefa por um arquivo.
+- **Ficam guardadas** desde 31 de dezembro de 2026, a pedido do usuário. O `tasks/ndb` é regravado na pasta da execução, `.pi/swarms/<execução>/`, a cada mudança de uma tarefa. No fim, todos os arquivos de `tasks/` vão para lá. Testado com o Pi de verdade: morto com SIGKILL no meio da execução, ele deixa o `tasks/ndb` com o último estado de cada tarefa, e fechado, deixa tudo.
+- **O conteúdo do que foi entregue não é copiado:** já está no git ou, sem git, em `swarm-output/<execução>/<agente>/`. O `artifacts/ndb` guarda quais commits ou arquivos eram.
+- **Limite:** não dá para cancelar uma tarefa por um arquivo.
 
 ## Sem hierarquia rígida
 
@@ -1029,10 +1031,9 @@ Escolhas que dá para mudar:
 - Das execuções terminadas, mostra as 50 mais novas deste projeto.
 - É só um comando, sem tecla de atalho.
 
-Falta:
+Uma execução terminada mostra também as tarefas, que [ficam na pasta dela](#tarefas-e-artefatos-como-arquivos). As de antes de 31 de dezembro de 2026 não têm esse arquivo.
 
-- Guardar as tarefas de uma execução terminada: hoje nenhum arquivo as guarda.
-- Dizer em que projeto está a execução de outro Pi.
+Falta dizer em que projeto está a execução de outro Pi.
 
 ### Fechar o Pi
 
