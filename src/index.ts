@@ -74,6 +74,7 @@ import {
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { Programs, runsCommands } from "./programs.ts";
+import { OtherProjects } from "./projects.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { otherComputers } from "./remote/session.ts";
 import { shorten, UserRequest, withBrief } from "./request.ts";
@@ -454,6 +455,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		let coordinatorSelf: { soul?: Soul; memory?: Memory } | undefined;
 		/** The agent of this session at any time: the folder's default agent, or the one that Pi was opened as. */
 		const self = sessionAgent(pi);
+		/** The other projects that it works in at the same time, as a member or as another session's coordinator. */
+		const projects = new OtherProjects();
 		const startedCards = new Set<string>();
 		let trayHidden = false;
 		let trayTui: TUI | undefined;
@@ -1449,6 +1452,11 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				const git = (await repoRoot(ctx.cwd)) !== undefined;
 				options.sections.swarm = alwaysPrompt({ git, coordinator: policy.coordinator, ...self.forPlan(), here });
 			}
+			// Last, since it is what changes: a model then has the rest of the prompt in its cache.
+			const swarm = running();
+			const ids = [...new Set([self.id, ...(swarm ? [sessionOf(swarm.snapshot().plan)] : [])])];
+			const elsewhere = await projects.section(ids, { ...(swarm ? { run: swarm.runId } : {}), folder: ctx.cwd });
+			if (elsewhere) options.sections.projects = elsewhere;
 			const content = self.mail(running() !== undefined);
 			if (content) return { message: { customType: "swarm-mail", content, display: true } };
 		});
@@ -1479,13 +1487,18 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				name: Type.Optional(Type.String({ description: WHOIS.name })),
 				skill: Type.Optional(Type.String({ description: WHOIS.skill })),
 			}),
-			async execute(_id, params) {
+			async execute(_id, params, _signal, _update, ctx) {
 				const swarm = needLive();
 				const [name, skill] = [given(params.name), given(params.skill)];
 				if (skill && swarm.whoCan) return { content: text(swarm.whoCan(skill)), details: {} };
 				if (!name) throw new Error(WHOIS.neither);
 				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
-				return { content: text(swarm.whois(name)), details: {} };
+				const me = sessionOf(swarm.snapshot().plan);
+				const elsewhere =
+					name.trim().replace(/^@/, "") === me
+						? await projects.standing(me, { run: swarm.runId, folder: ctx.cwd })
+						: undefined;
+				return { content: text([swarm.whois(name), ...(elsewhere ? [elsewhere] : [])].join("\n\n")), details: {} };
 			},
 		});
 

@@ -32,7 +32,7 @@ O ponto de partida para continuar à mão. As seções seguintes explicam cada p
 - [Sem digitar `/swarm`](#sem-digitar-swarm): o agente da sessão propõe um enxame para o trabalho que você pede.
 - O [agente da sua sessão](#o-agente-da-sua-sessão) com pasta como a dos outros, e `pi --agent <nome>` para abrir o Pi como outro agente.
 - O [painel de todas as execuções](#painel-de-todas-as-execuções) e a [execução sem coordenador](#execução-sem-coordenador).
-- [Um agente em vários projetos ao mesmo tempo](#um-agente-em-vários-projetos).
+- [Um agente em vários projetos ao mesmo tempo](#um-agente-em-vários-projetos): ele sabe quais são.
 - [Nada continua rodando quando o Pi fecha](#fechar-o-pi).
 
 ### Falta fazer
@@ -141,7 +141,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1155 testes. Na última suíte completa, em 1º de janeiro de 2027, no Node 26 e no Pi 1.12.0, 1153 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1171 testes. Na última suíte completa, em 1º de janeiro de 2027, no Node 26 e no Pi 1.12.0, 1169 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -1061,6 +1061,19 @@ Limites:
 - Uma nota guardada num projeto só chega ao outro quando o processo do agente começa de novo lá.
 
 Testes: `test/outside.test.ts`, `test/typed.test.ts`, `test/extension.test.ts`, `test/runs.test.ts`, `test/registry.test.ts`, `test/home.test.ts` e `test/lock.test.ts`, em que outro processo segura a trava. E, à mão, com Pis de verdade abertos em três pastas ao mesmo tempo, e o modelo falso.
+
+#### O agente sabe em que projetos está
+
+Pedido, no mesmo dia: "O agente deve saber quais projetos ele está trabalhando ao mesmo tempo". Código: `src/projects.ts`.
+
+- **Está no prompt dele.** No começo de cada turno, o processo do agente procura no registro as outras execuções em que ele está neste computador, e pergunta o objetivo a cada uma, pelo arquivo `goal` dela. O prompt diz a pasta e o objetivo de cada projeto, e que ali ele só faz o que for pedido ali. Quando uma execução começa ou acaba, ele fica sabendo no turno seguinte.
+- **O `whois` do próprio nome diz como ele está lá agora:** o que está fazendo e as tarefas abertas dele.
+- **Vale para todos:** os membros, o agente da sua sessão e o `@coordinator`, que é o mesmo em toda execução que tem um.
+- **Ele não vê a conversa do outro processo.** Só as notas vão de um projeto ao outro, na execução seguinte.
+
+Não aparecem: uma pasta em que o Pi só está aberto como o agente, sem execução; as execuções de outro computador; e, para o agente padrão de uma pasta, as outras pastas, porque cada uma tem o seu. Uma execução que não responde em 2 segundos aparece sem o objetivo, e é perguntada de novo no turno seguinte.
+
+Testes: `test/projects.test.ts`, `test/controller.test.ts`, com membros de verdade, e `test/extension.test.ts`.
 
 ### Fechar o Pi
 

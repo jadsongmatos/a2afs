@@ -2185,6 +2185,66 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 120_000);
 
+	it("tells a member in which other projects it works, as those change, and how it stands there", async () => {
+		const cwd = repo();
+		const dir = join(home, ".pi", "agent");
+		const env = { ...process.env, PI_CODING_AGENT_DIR: dir };
+		const beside = (project: string, goal: string) =>
+			startRun({ dir, env, registry: Registry.forAgentDir(dir), remove() {} }, ["worker-1"], { project, goal });
+		const docs = await beside("/home/me/docs", "Document the registry");
+		let notes: Awaited<ReturnType<typeof beside>> | undefined;
+		const from = stub.requests.length;
+		hook = (r) => {
+			if (r.member === "verifier") return r.step === 0 ? { tool: "read_board" } : { tool: "swarm_wait" };
+			if (r.member !== "worker-1") return undefined;
+			if (r.step === 0) return { tool: "whois", args: { name: "@worker-1" } };
+			return r.step === 1 ? { tool: "read_board" } : { tool: "swarm_wait" };
+		};
+		const c = controller(cwd);
+		/** What worker-1 is told at the start of its turn `n`: the other projects, and what its whois answers. */
+		const turn = async (n: number) => {
+			const at = (step: number) =>
+				stub.requests.slice(from).find((r) => r.member === "worker-1" && r.turn === n && r.step === step);
+			await until(() => at(1) !== undefined, 30_000, `worker-1's turn ${n}`);
+			await until(() => parked(c, "worker-1"), 20_000, "parked");
+			return {
+				told: /<projects>\n(.*?)\n<\/projects>/s.exec(at(0)!.system)?.[1],
+				whois: JSON.stringify(at(1)!.messages.at(-1)!.content),
+			};
+		};
+		try {
+			await c.start();
+			const first = await turn(0);
+			expect(first.told).toMatch(
+				/^You are at work in another project at the same time as here:\n\n- \/home\/me\/docs: Document the registry\n\nAnother process/,
+			);
+			expect(first.whois).toContain("@worker-1 is you, in this run.");
+			expect(first.whois).toContain(
+				"- /home/me/docs: now waiting (parked), with no task open. The goal there: Document the registry",
+			);
+			notes = await beside("/home/me/notes", "Sort the notes");
+			c.post({ to: ["worker-1"], text: "How do you get on?" });
+			const second = await turn(1);
+			expect(second.told).toContain("- /home/me/docs: Document the registry\n- /home/me/notes: Sort the notes\n");
+			expect(second.whois).toContain("- /home/me/notes: now waiting");
+			await docs.end();
+			await notes.end();
+			c.post({ to: ["worker-1"], text: "And now?" });
+			const third = await turn(2);
+			expect(third.told).toBeUndefined();
+			expect(third.whois).not.toContain("at work in");
+			// Nobody else works elsewhere, and is told nothing of it.
+			expect(stub.requests.slice(from).some((r) => r.member !== "worker-1" && r.system.includes("<projects>"))).toBe(
+				false,
+			);
+		} finally {
+			hook = undefined;
+			await c.stop();
+			await docs.end();
+			await notes?.end();
+		}
+	}, 120_000);
+
 	it("a mention that races with parking is handed over instead of parked", async () => {
 		const cwd = repo();
 		const c = controller(cwd);

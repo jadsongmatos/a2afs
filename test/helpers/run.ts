@@ -55,10 +55,12 @@ export async function startRun(
 	opts: {
 		rules?: BoardRules;
 		userPosts?: boolean;
-		status?: (id: string) => string;
+		/** What a member is doing now, in words, or with its state too. */
+		status?: (id: string) => string | Pick<MemberView, "state" | "activity">;
 		ask?: IntroductionsHost["ask"];
 		most?: number;
 		project?: string;
+		goal?: string;
 	} = {},
 ) {
 	const { env, registry } = host;
@@ -150,8 +152,12 @@ export async function startRun(
 	const files: ReturnType<typeof swarmFiles> = swarmFiles({
 		board,
 		handle,
-		goal: "Test the posts between boards",
-		views: () => views.map((v) => ({ ...v, activity: opts.status?.(v.id) ?? v.activity })),
+		goal: opts.goal ?? "Test the posts between boards",
+		views: () =>
+			views.map((v) => {
+				const now = opts.status?.(v.id);
+				return { ...v, ...(typeof now === "string" ? { activity: now } : now) };
+			}),
 		card: cardOf,
 		keys: () => [...keys],
 		aboutKey: (pubkey) => aboutKey(pubkey, env),

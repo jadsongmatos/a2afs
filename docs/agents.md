@@ -4,16 +4,18 @@ Nobody hands the agents of a run a script. Each agent runs in a Pi of its own, a
 
 ## An agent's prompt
 
-An agent makes its prompt when it starts, from four parts:
+An agent makes its prompt when it starts, from these parts:
 
-| Part                                                   | Whose it is                                                                                                                               |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| [SOUL.md and memory.md](#soulmd-and-memorymd)          | The agent's own: who it is, and what it noted in earlier runs                                                                             |
-| AGENTS.md                                              | The project's: what every agent that works there should know                                                                              |
-| How to work in a team ([the text](../src/teamwork.ts)) | swarmfs's, the same in every agent: how to use the board, claim and share work, refuse a request and check a result, with git and without |
-| The facts of the run                                   | The run's: the goal, the team, the agent's brief, where the team's work lands, who checks it, and who writes specs                        |
+| Part                                                   | Whose it is                                                                                                                                 |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| [SOUL.md and memory.md](#soulmd-and-memorymd)          | The agent's own: who it is, and what it noted in earlier runs                                                                               |
+| AGENTS.md                                              | The project's: what every agent that works there should know                                                                                |
+| How to work in a team ([the text](../src/teamwork.ts)) | swarmfs's, the same in every agent: how to use the board, claim and share work, refuse a request and check a result, with git and without   |
+| The facts of the run                                   | The run's: the goal, the team, the agent's brief, where the team's work lands, who checks it, and who writes specs                          |
+| Its other projects                                     | The agent's own to look up, when it works [in several projects at once](#an-agent-in-several-projects): which they are, and each one's goal |
 
 - **A run only tells facts.** It writes them to a file for each member, `.pi/swarms/<run-id>/facts/<id>`, just before that member starts. A member that joins later, or starts again, gets them as they are then. A member that can't read them does not start.
+- **Its other projects are the one part that changes** while the agent works. It looks them up at the start of each turn, and is told when one starts or ends.
 - **When a post wakes an agent,** the run says which posts are new. What to do about them, the agent adds itself.
 - **Each board tool says itself what it does.**
 - **The run speaks for itself only about its time and its end:** that the team should look for more to do (`keepGoing`), that the time is nearly up, and that the run is ending.
@@ -100,13 +102,23 @@ Your session is then `@worker-1`, in whatever folder you open Pi, and Pi's foote
 
 An agent can work in several projects at the same time, each in a Pi of its own. The `worker-1` of a run in `~/site` and the `worker-1` of a run in `~/docs` are one agent, with one SOUL.md, memory.md, key and mailbox. Each run has a process of its own for it, whose cost counts in that run alone.
 
-- **It does not know in one project what it does in the other.** Only its notes go along, and its process reads them when it starts: a note that it keeps in `~/site` is in its prompt in `~/docs` from the next run on. Each note says which project it is from, as in `- 2027-01-01 in ~/site: The tests need Docker`.
+- **It knows which projects it works in.** Each of its processes looks at the start of every turn for the agent's other runs on this computer, and has them in its prompt, each by its folder and its goal. So it can tell you where else it works, and it is told to do in each project only what is asked for there. When one of those runs starts or ends, it knows at its next turn.
+- **It can look up how it stands there.** When it asks `whois` for its own name, it gets what it is doing in each of its other projects now, and its open tasks there.
+- **It does not see there what it does here.** Each process has a conversation of its own. Only its notes go along, and its process reads them when it starts: a note that it keeps in `~/site` is in its prompt in `~/docs` from the next run on. Each note says which project it is from, as in `- 2027-01-01 in ~/site: The tests need Docker`.
 - **Nothing that it keeps is lost** when both processes write at once. Notes are added at the end of memory.md, and the key and the contacts change under a lock, `<file>.lock`.
 - **What you type to it, `@worker-1 …`, goes to its run in the folder Pi is open in.** When it has none there, and is in several others, Pi asks which one you mean, with the one you said last first. If you say none, nothing is sent, and the text is back where you type. A shell cannot be asked: `pi -p` sends nothing then, and says in which folders the agent is.
 - **With `@all`, and no run in your Pi, it has the text in every run it is in.** You write to all the agents, wherever they are.
 - **What another agent writes to it goes to one of its runs,** and an answer to the run that wrote. The author is told which run that was, and `whois` says in which projects the agent is. See [the exact order](files.md#an-agent-in-several-projects).
 - **Each run keeps its own tasks.** A brief that the agent has in one is not in the other.
 - `/swarm runs` shows [the runs by project](#every-run-at-once), and says of a member where else it is up.
+
+Your session's agent knows its other projects too, and so does `@coordinator`, which coordinates every run that has one. Some places are not listed:
+
+- a folder where Pi is only [open as that agent](#open-pi-as-another-agent), with no run;
+- the runs of another computer;
+- other folders, to a folder's [default agent](#the-default-agent-of-a-folder): each folder has its own.
+
+A run that does not answer within 2 seconds is listed without its goal, and is asked again at the next turn.
 
 ## Settings
 

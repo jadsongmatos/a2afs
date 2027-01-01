@@ -202,7 +202,7 @@ When an agent is not sure who a name on the board is, it asks its `whois` tool. 
   pubkey=298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f name=worker-1 first=2026-12-18 last=2026-12-19 runs=3 run=wordcount-20261219-140512-a3f9
   ```
 
-whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it.
+whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it. For the agent's own name, it adds how the agent stands in [the other projects it works in](agents.md#an-agent-in-several-projects): its state and its open tasks there, and the goal of each.
 
 An agent that got [a new key](#revoking-and-changing-a-key) is one contact all the same, and whois says when its key changed. `contacts/<name>` has that as `changed=`. When you revoked the key, it has `revoked=`, and whois says that nothing signed with it is taken any more.
 

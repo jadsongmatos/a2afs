@@ -33,6 +33,7 @@ import { closedCommits, closedWork, openedWords, readNs, shortWhat, spacesIn } f
 import { inProject, inside, landsAt, ownCopy } from "./paths.ts";
 import { commandsPrinted } from "./printed.ts";
 import { Programs, runsCommands } from "./programs.ts";
+import { OtherProjects } from "./projects.ts";
 import { commandsRan } from "./ran.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { repeats } from "./repeats.ts";
@@ -308,9 +309,12 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			// It reads the board without them, as it works without its contacts.
 		}
 	};
-	pi.on("before_agent_start", (event) => {
+	// It may be in the runs of other projects at the same time, each with a process of its own for it (projects.ts).
+	const projects = new OtherProjects();
+	pi.on("before_agent_start", async (event) => {
 		void meet();
 		void sign().catch(() => {});
+		const elsewhere = await projects.section([member], { run: runId });
 		const options = event.systemPromptOptions;
 		// All that is added to Pi's own prompt: a member has no APPEND_SYSTEM.md of the user's.
 		options.appendSystemPrompt = teamwork;
@@ -319,6 +323,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			...options.sections,
 			...(soul ? { soul: soulSection(soul) } : {}),
 			...(memory ? { memory: memorySection(memory) } : {}),
+			...(elsewhere ? { projects: elsewhere } : {}),
 		};
 		try {
 			mail = mailFor(member);
@@ -466,7 +471,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const cards = here ? [] : hostCards(name);
 			const known = here ? { text: here } : undefined;
 			const answer = whoisText(name, known, contacts, cards, loadContacts(member), member);
-			return { content: text(answer), details: {} };
+			const elsewhere = name === member ? await projects.standing(member, { run: runId }) : undefined;
+			return { content: text(withNote(answer, elsewhere)), details: {} };
 		},
 	});
 

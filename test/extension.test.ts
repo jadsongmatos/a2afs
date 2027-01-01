@@ -170,6 +170,7 @@ function fakeFactory(
 			}),
 			stopMember: async (id) => `Stopped @${id}`,
 			whoCan: (skill) => `who can ${skill}`,
+			whois: (name) => `who is ${name}`,
 			post: (d) => {
 				seen.drafts = [...(seen.drafts ?? []), d];
 				const e = {
@@ -2727,6 +2728,34 @@ describe("what the user types, and the user's mail", () => {
 		return { runs, texts: () => runs.map((r) => r.board.entries.map((e) => e.text)) };
 	};
 	const WHICH = "@ana is in 2 runs now. Which one is this for?";
+
+	it("finds its agent told of the other projects that it works in", async () => {
+		await inTwo("ana");
+		const told = async (f: ReturnType<typeof fakePi>) => {
+			const systemPromptOptions = { sections: {} as Record<string, string> };
+			await f.handlers.get("before_agent_start")!({ systemPromptOptions }, f.ctx);
+			return systemPromptOptions.sections.projects;
+		};
+		// The folder's default agent is in no other project. This session's Pi is open as ana.
+		expect(await told(fakePi())).toBeUndefined();
+		const f = fakePi(undefined, { agent: "ana" });
+		await f.handlers.get("session_start")!({ reason: "startup" }, f.ctx);
+		expect(await told(f)).toMatch(
+			/^You are at work in other projects at the same time as here:\n\n- \/home\/me\/site: .*\n- \/home\/me\/docs: .*The user can, with \/swarm runs\.$/s,
+		);
+		// While it coordinates a swarm it is @coordinator as well, who works in a third project, and has whois.
+		await inTwo("coordinator");
+		await f.swarmPlan();
+		const both = await told(f);
+		expect(both).toContain("- /home/me/docs, as @ana: ");
+		expect(both).toContain("- /home/me/site, as @coordinator: ");
+		expect(both).toContain("whois with your own name");
+		const whois = async (name: string) => (await f.tool("whois", { name })).content[0]!.text;
+		expect(await whois("@coordinator")).toMatch(
+			/^who is @coordinator\n\nYou are at work in other projects too, in other processes of yours:\n\n- \/home\/me\/site: now waiting/,
+		);
+		expect(await whois("worker-1")).toBe("who is worker-1");
+	});
 
 	it("is for the project that the user says, when the agent is in the runs of several", async () => {
 		const { texts } = await inTwo("ana");
