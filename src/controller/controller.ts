@@ -59,7 +59,16 @@ import {
 } from "../types.ts";
 import { VERSION } from "../version.ts";
 import { deliveries } from "./deliveries.ts";
-import { names, type RunNow, stillMissing, type Unmet, unanswered } from "./ending.ts";
+import {
+	names,
+	outsider,
+	type Question,
+	type RunNow,
+	stillMissing,
+	type Unmet,
+	unanswered,
+	whoWaits,
+} from "./ending.ts";
 import { type Collected, collectFolder, wholeOf } from "./folders.ts";
 import {
 	addScratchWorktree,
@@ -1649,6 +1658,11 @@ export class SwarmController implements SwarmSource {
 		return withCard(draft, (id) => this.files.signed(id));
 	}
 
+	/** The names here for what members write from other runs of theirs, and whether each is up (board/outside.ts). */
+	secondNames(): ReadonlyMap<MemberId, boolean> {
+		return this.outside?.secondNames() ?? new Map();
+	}
+
 	/** Which run of an agent outside this one the user writes to, by its address (board/outside.ts). */
 	writeTo(id: MemberId, addr: string): void {
 		this.outside?.choose(id, addr);
@@ -2057,8 +2071,8 @@ export class SwarmController implements SwarmSource {
 	 * (tellLead). When it was, wake whoever can unblock it, with what the finish lacked: the coordinator
 	 * when members have changed something since the refusal (so it can try again), otherwise the members
 	 * the refusal names. At most STUCK_WAKES wakes in a run, never the same one twice with nothing changed
-	 * in between; after that the run ends as one that cannot go on. While a member waits for the user's
-	 * answer, nobody is pressed for what may hang on it.
+	 * in between; after that the run ends as one that cannot go on. While an agent here waits for the answer
+	 * of the user, or of an agent outside the run, nobody is pressed for what may hang on it.
 	 */
 	private async checkStuck(): Promise<void> {
 		const refused = this.stuck;
@@ -2068,8 +2082,10 @@ export class SwarmController implements SwarmSource {
 		try {
 			const progress = await this.progress();
 			if (this.stuck !== refused || this.ended || this.finishing || !this.settled()) return;
-			if (!refused) return this.tellLead(progress);
-			if (this.questions.length) return;
+			// The nudge of keepGoing says it in a run that has it (timedNudges), but for one that was refused.
+			if (!refused) return this.opts.policy.keepGoing ? undefined : this.tellLead(progress);
+			if (this.questions.some((q) => q.of.includes(USER))) return;
+			if (this.awaited().length) return this.tellLead(progress);
 			const running = (id: MemberId) => id === "coordinator" || this.runs(this.members.get(id));
 			const named = [...new Set(refused.gaps.flatMap((g) => g.who))].filter(running);
 			const changed = progress !== refused.progress;
@@ -2098,22 +2114,33 @@ export class SwarmController implements SwarmSource {
 	/**
 	 * What members post to one another, or to the user, wakes no coordinator, and once they have all
 	 * stopped nobody else can end the run or send one of them on: it is told so, once for what they have
-	 * done. When nothing comes of that, the user is (checkMonitor). With `keepGoing` its nudge does this.
+	 * done and what they wait for from outside the run. When nothing comes of that, the user is (checkMonitor).
 	 */
 	private tellLead(progress: string): void {
-		if (this.ending || this.opts.policy.keepGoing || progress === this.toldLead) return;
-		this.toldLead = progress;
+		if (this.ending) return;
+		const forUser = this.questions.filter((q) => q.of.includes(USER));
+		const far = this.awaited();
+		const lost = this.files
+			.unfinished()
+			.filter((t) => t.outside && t.state === "failed")
+			.map((t) => `#${t.n} has no result, and none comes from ${outsider(t.id)}`);
+		// That may come, or its run end before it does, with no post from anyone here.
+		const told = [progress, ...far].join("\n");
+		if (told === this.toldLead) return;
+		this.toldLead = told;
 		const read = this.board.cursors.get(this.lead) ?? 0;
 		const unread = this.board.entries.some((e) => e.seq > read && this.members.has(e.from));
-		// Who asked is named without the @: this is for the coordinator alone.
-		const waits = this.questions.map((q) => `${q.from} waits for the user's answer to #${q.seq}.`);
+		// The others are named without the @: this is for the coordinator alone.
+		const line = (text: string) => `${text.replace(/@([\w-]+)/g, "$1").replace(/^you wait/, "You wait")}.`;
 		const text = [
-			`@${this.lead} every member has stopped, and nothing else will wake anyone.`,
+			`@${this.lead} every member has stopped, and ${far.length ? "only what comes from outside this run will wake anyone" : "nothing else will wake anyone"}.`,
 			...(unread ? ["What they posted since you last read the board is above."] : []),
-			...waits,
-			waits.length
+			...[...forUser.map((q) => whoWaits(q)), ...far, ...lost].map(line),
+			forUser.length
 				? "Do not finish the run before the user has answered: tell them in a line what waits for them, and end your turn. If they have told you the answer already, @mention who asked with it."
-				: "Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
+				: far.length
+					? "If the work needs that, say in a line what you wait for and end your turn: do not ask again. If it does not, @mention who can go on without it, or call swarm_finish, which says what is missing if anything is."
+					: "Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.",
 		].join(" ");
 		this.board.postSync("system", { kind: "system", to: [this.lead], text });
 	}
@@ -2169,19 +2196,37 @@ export class SwarmController implements SwarmSource {
 		}
 	}
 
-	/** The questions to the user that running members ended on, while they have no answer. */
-	private get questions(): BoardEntry[] {
-		return [...this.members.values()].flatMap((m) => (this.runs(m) && this.openQuestion(m.plan.id)) || []);
+	/** What may still come from agents outside the run, in words: answers to such questions, and results of work that they have. */
+	private awaited(): string[] {
+		const handed = this.files.unfinished().filter((t) => t.outside && !t.refusal && t.state !== "failed");
+		return [
+			...this.questions.filter((q) => !q.of.includes(USER)).map((q) => whoWaits(q, this.self)),
+			...handed
+				.filter((t) => this.outside?.mayAnswer(t.n).length)
+				.map((t) => `#${t.n} is with ${outsider(t.id)}, and has no result`),
+		];
 	}
 
-	/** Such a question of member `id`. The coordinator may have passed the user's answer on. */
-	private openQuestion(id: MemberId): BoardEntry | undefined {
+	/** The questions that the agents here ended on, while the user, or an agent outside the run, may still answer them. */
+	private get questions(): Question[] {
+		const ids = [...this.members.values()].flatMap((m) => (this.runs(m) ? [m.plan.id] : []));
+		if (this.sessionAnswers) ids.push(this.self);
+		return ids.flatMap((id) => this.openQuestion(id) ?? []);
+	}
+
+	/**
+	 * Such a question of `id`. The session's agent asks the user in the session, and not on the board. The
+	 * coordinator may have passed an answer on.
+	 */
+	private openQuestion(id: MemberId): Question | undefined {
 		const last = this.lastPostBy(id);
-		if (last?.kind !== "message" || !last.to.includes(USER) || !/[?？]/.test(last.text)) return undefined;
+		if (last?.kind !== "message" || !/[?？]/.test(last.text)) return undefined;
+		const user = last.to.includes(USER) && id !== this.self ? [USER] : [];
+		const of = [...user, ...(this.outside?.mayAnswer(last.seq) ?? [])];
+		const may = [USER, this.lead, ...of];
 		const answers = (e: BoardEntry) =>
-			e.seq > last.seq &&
-			(e.to.includes(id) ? e.from === USER || e.from === this.lead : e.from === USER && !e.to.length);
-		return this.board.entries.some(answers) ? undefined : last;
+			e.seq > last.seq && (e.to.includes(id) ? may.includes(e.from) : e.from === USER && !e.to.length);
+		return !of.length || this.board.entries.some(answers) ? undefined : { seq: last.seq, from: id, of };
 	}
 
 	/** How a run without a coordinator ended, for the user: what came of each task, and where the work is. */
@@ -2786,6 +2831,8 @@ export class SwarmController implements SwarmSource {
 		if (this.phase !== "running" && this.phase !== "stalled") return;
 		const now = this.clock();
 		this.monitorCheckedAt = now;
+		// The tasks that were with a run that is over say so from this round on (emit).
+		this.outside?.look();
 		const finding = checkMonitor(
 			{
 				now,
@@ -3029,9 +3076,10 @@ export class SwarmController implements SwarmSource {
 	 * Coordinator reports the goal met: end the run. While the work is not done it is refused with
 	 * the keep-going section: in a timed run before the time warning, and in any run while the finish
 	 * check finds something missing (finishCheck). A blocker overrides both, and goes on the board and
-	 * into results.json; while a member is in a turn, though, or waits for the user's answer, only the second
-	 * time, since a blocker is what stops all useful work: a small model gave one for work that a member was
-	 * about to land. Once the final round of a timed run has begun, a finish is always accepted.
+	 * into results.json; while a member is in a turn, though, or something may still come from the user or
+	 * from outside the run, only the second time, since a blocker is what stops all useful work: a small
+	 * model gave one for work that a member was about to land. Once the final round of a timed run has begun,
+	 * a finish is always accepted.
 	 * Only one finish is accepted: a second call, in the same turn or later, is refused.
 	 */
 	async finish(summary: string, blocker?: string): Promise<RunResults | FinishRefusal> {
@@ -3046,8 +3094,9 @@ export class SwarmController implements SwarmSource {
 		// The run may have been stopped while the check waited for turns to settle.
 		if (this.ended) return { refused: "The run ended while swarm_finish was checking it. Do not call it again." };
 		const atWork = this.ending ? [] : [...this.members.values()].filter((m) => m.turnActive || m.queued);
-		const waits = this.ending ? [] : this.questions;
-		if (reason && (atWork.length || waits.length) && !this.blockerDoubted) {
+		const forUser = this.ending ? [] : this.questions.filter((q) => q.of.includes(USER));
+		const open = this.ending ? [] : [...forUser.map((q) => whoWaits(q)), ...this.awaited()];
+		if (reason && (atWork.length || open.length) && !this.blockerDoubted) {
 			this.blockerDoubted = true;
 			this.finishing = false;
 			if (atWork.length) this.wakeWhenIdle = true;
@@ -3057,7 +3106,7 @@ export class SwarmController implements SwarmSource {
 				refused: [
 					atWork.length
 						? `swarm_finish refused this once: ${names(atWork.map((m) => m.plan.id))} ${atWork.length === 1 ? "is" : "are"} at work, so useful work goes on. Your turn ends here: members' posts wake you, and so does the end of their turns.`
-						: `swarm_finish refused this once: ${waits.map((q) => `@${q.from} waits for the user's answer to #${q.seq}`).join(", and ")}, and to finish ends the run. Your turn ends here: the user has the question, and the work goes on with their answer.`,
+						: `swarm_finish refused this once: ${open.join(", and ")}, and to finish ends the run. Your turn ends here: ${forUser.length ? "the user has the question, and the work goes on with their answer" : "what comes wakes whoever waits for it, and the work goes on with it"}.`,
 					...(rest.length ? [`Still missing:\n${rest.join("\n")}`] : []),
 					"If the blocker stands then, call swarm_finish again with it.",
 				].join("\n\n"),
@@ -3082,8 +3131,8 @@ export class SwarmController implements SwarmSource {
 			}
 			const key = unmet.join(" ");
 			// Refused again with nothing new from members (no post, nothing landed): count it. A refusal
-			// while members work does not count, since their turns are progress, nor one while a member waits
-			// for the user, who may be away.
+			// while members work does not count, since their turns are progress, nor one while something may
+			// still come from the user, who may be away, or from outside the run.
 			const busy = gaps.some((g) => g.busy);
 			const progress = await this.progress();
 			// Once everyone has stopped, checkStuck takes it from here (a refusal while members work is
@@ -3091,7 +3140,7 @@ export class SwarmController implements SwarmSource {
 			this.stuck = busy ? undefined : { progress, gaps };
 			this.refusals = {
 				progress,
-				count: busy || waits.length ? 0 : this.refusals.progress === progress ? this.refusals.count + 1 : 1,
+				count: busy || open.length ? 0 : this.refusals.progress === progress ? this.refusals.count + 1 : 1,
 			};
 			const why =
 				this.cannotGoOn() ??

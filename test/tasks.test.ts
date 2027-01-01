@@ -64,6 +64,7 @@ async function servedTasks(opts: { keys?: boolean; lead?: string } = {}) {
 	// The agents outside the run that this host knows, and the posts that did not reach them.
 	const others = new Map([["tester", Signer.generate()]]);
 	const missed = new Map<number, string>();
+	const over = new Set<number>();
 	const keyOf = (id: string) => others.get(id)?.pubkey;
 	const nameOf = (key: string) => [...others].find(([, s]) => s.pubkey === key)?.[0];
 	board.outside = { names: () => [...others.keys()], keyOf, nameOf, away: () => false };
@@ -93,7 +94,7 @@ async function servedTasks(opts: { keys?: boolean; lead?: string } = {}) {
 			lead: opts.lead ?? "coordinator",
 			now: () => now,
 			standing: (id) => stand.get(id),
-			outside: { keyOf, missedBy: (seq) => missed.get(seq) },
+			outside: { keyOf, missedBy: (seq) => missed.get(seq), isOver: (seq) => over.has(seq) },
 			delivered: async (shares) => {
 				asked.push(shares);
 				const mine = gave.artifacts.filter((a) =>
@@ -151,6 +152,11 @@ async function servedTasks(opts: { keys?: boolean; lead?: string } = {}) {
 		miss(seq: number, why: string) {
 			missed.set(seq, why);
 			board.postSync("system", { kind: "system", ref: seq, text: `#${seq} did not reach @tester: ${why}` });
+		},
+		/** The run in which it has the brief `seq` is over, or it is up there again. */
+		end(seq: number, is = true) {
+			over[is ? "add" : "delete"](seq);
+			files.changed();
 		},
 		/** A member stands differently now, and the controller says so. */
 		be(id: string, s: Partial<Standing>) {
@@ -265,6 +271,25 @@ describe("tasks", () => {
 			s.post("worker-1", { kind: "result", text: "Agreed", ref: both });
 			expect(await s.state(both)).toBe("rejected");
 			expect(await s.why(both)).toBe("@worker-1: completed, @tester: rejected");
+
+			// So does one fail whose run is over, until its result comes all the same.
+			const left = s.brief(["tester"], "And its name");
+			s.end(left);
+			expect(await s.state(left)).toBe("failed");
+			expect(await s.why(left)).toBe("the run that @tester had it in is over, and no result came");
+			s.fromTester("result", "csv", left);
+			expect(await s.state(left)).toBe("completed");
+
+			// A member that waited for one goes on with its own.
+			const whole = s.brief(["worker-1"], "Test it on three systems");
+			s.be("worker-1", { told: whole });
+			const part = s.post("worker-1", { to: ["tester"], kind: "brief", ref: whole, text: "Test it on yours" }).seq;
+			expect([await s.state(part), await s.why(whole)]).toEqual([
+				"submitted",
+				`@worker-1 waits for @tester (task ${part})`,
+			]);
+			s.end(part);
+			expect([await s.state(part), await s.state(whole)]).toEqual(["failed", "input-required"]);
 
 			// The end of the run ends what it still has.
 			const open = s.brief(["tester"], "One more");

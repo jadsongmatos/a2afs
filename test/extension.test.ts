@@ -105,6 +105,7 @@ function fakeFactory(
 		/** The work that the coordinator's teammates have not opened to it. */
 		closed?: ReturnType<NonNullable<LiveSwarm["closed"]>>;
 		teamBranch?: string;
+		secondNames?: [string, boolean][];
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -198,6 +199,7 @@ function fakeFactory(
 			writeTo: (id, addr) => {
 				log.push(`@${id} has the user's posts at ${addr}`);
 			},
+			secondNames: () => new Map(seen.secondNames),
 			postAsUser: (t, to) => {
 				log.push(`the user posts${to ? ` to ${to.join(", ")}` : ""}`);
 				const team = opts.plan.members.filter((m) => m.role !== "monitor").map((m) => m.id);
@@ -2953,6 +2955,17 @@ describe("what the user types, and the user's mail", () => {
 		await f.swarmPlan();
 		expect((await suggest("@worker-1"))!.items[0]).toMatchObject({ value: "@worker-1", description: "agent" });
 		expect(await suggest("@al")).toEqual({ prefix: "@al", items: [{ ...all, description: "everyone in this run" }] });
+		// What members write from other runs of theirs has a name on this board, and so has the answer to it.
+		f.seen.secondNames = [
+			["worker-1-in-docs", true],
+			["worker-2-in-docs", false],
+		];
+		const name = (id: string, description: string) => ({ value: `@${id}`, label: `@${id}`, description });
+		expect((await suggest("@worker-1-in"))!.items).toEqual([name("worker-1-in-docs", "agent")]);
+		expect((await suggest("@worker-2-in"))!.items).toEqual([name("worker-2-in-docs", ana.description)]);
+		f.log.length = 0;
+		expect(await type(f, "@worker-1-in-docs thanks")).toBe("handled");
+		expect(f.log).toEqual(["the user posts to worker-1-in-docs", "post @worker-1-in-docs thanks"]);
 	});
 
 	it("keeps its @ when Pi's own editor completes it, where a file that is completed loses it", async () => {

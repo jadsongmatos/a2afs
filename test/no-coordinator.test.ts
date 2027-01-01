@@ -16,6 +16,7 @@ import { buildPlan } from "../src/plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
 import { type BoardEntry, type HostedModel, ZERO_USAGE } from "../src/types.ts";
+import { startRun } from "./helpers/run.ts";
 import { type Call, type Script, type Step, StubModel, stubAgentEnv } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
@@ -593,6 +594,57 @@ describe("a run without a coordinator, with real Pi members", () => {
 		expect(r.ends[0]).toMatchObject({ outcome: "done" });
 		expect(r.asked().map((e) => e.to)).toEqual([["worker-2"]]);
 		expect(r.notices).toHaveLength(2);
+	}, 90_000);
+
+	it("waits for the answer of an agent outside the run while it may come, and says so once", async () => {
+		const dir = env.PI_CODING_AGENT_DIR!;
+		const registry = Registry.forAgentDir(dir);
+		const other = { dir, env: { ...process.env, PI_CODING_AGENT_DIR: dir }, registry, remove() {} };
+		const docs = await startRun(other, ["tester"], { project: "/home/me/docs" });
+		const notice = (r: ReturnType<typeof run>) =>
+			[
+				"Nobody is at work: the run waits.",
+				`- worker-1 waits for tester's answer to #${r.by("worker-1", "message")[0]!.seq}, from outside this run.`,
+				"",
+				"Write to an agent by its name, as in @worker-1 …, or end the run with /swarm stop.",
+			].join("\n");
+		const asks = (r: ReturnType<typeof run>, when: () => boolean) => {
+			todo = {
+				"worker-1": [
+					{ call: says("@tester which delimiter do I write?") },
+					{ when, ...r.land() },
+					{ call: result("reader.py reads the rows.") },
+				],
+			};
+			return r.c.start();
+		};
+		try {
+			const r = run(["worker-1"]);
+			await asks(r, () => r.by("tester", "message").length > 0);
+			await until(() => r.notices.length > 0);
+			expect(r.notices).toEqual([notice(r)]);
+			// Rounds go by, and nobody is pressed for what waits for the answer.
+			const requests = stub.requests.length;
+			await new Promise((done) => setTimeout(done, 1200));
+			expect([r.notices.length, r.asked(), stub.requests.length]).toEqual([1, [], requests]);
+			await docs.member("tester").post({ to: ["worker-1"], text: "a comma" });
+			await until(() => r.ends.length > 0);
+			expect(r.ends[0]).toMatchObject({ outcome: "done" });
+			expect([r.notices.length, r.asked()]).toEqual([1, []]);
+
+			// Once that one's run is over, no answer comes: the run asks worker-1 for its part.
+			const late = run(["worker-1"]);
+			await asks(late, () => late.asked().length > 0);
+			await until(() => late.notices.length > 0);
+			expect(late.notices).toEqual([notice(late)]);
+			expect(late.asked()).toEqual([]);
+			await docs.end();
+			await until(() => late.ends.length > 0);
+			expect(late.ends[0]).toMatchObject({ outcome: "done" });
+			expect(late.asked().map((e) => e.to)).toEqual([["worker-1"]]);
+		} finally {
+			await docs.end();
+		}
 	}, 90_000);
 
 	it("gives the task of a member that is gone to another, whose result with its Ref closes it", async () => {

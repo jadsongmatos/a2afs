@@ -6,10 +6,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { createServer, connect as netConnect, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentsUp, letterText } from "../src/board/outside.ts";
+import { agentsUp, handOver, letterText } from "../src/board/outside.ts";
 import { cardText, memberCard } from "../src/card.ts";
 import type { Acceptance, ComputerAsk } from "../src/controller/introductions.ts";
-import { makeKey, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
+import { eventOf, makeKey, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
 import { type Computer, cardContent, signCard } from "../src/introduction.ts";
 import { acceptHost, hostsPath, parseHosts, sysProblem } from "../src/remote/hosts.ts";
 import { Remote } from "../src/remote/service.ts";
@@ -121,6 +121,16 @@ async function three() {
 }
 
 describe("an agent on a computer that the user has not accepted", () => {
+	it("is one question, also when the post that introduces it comes again, for someone else", async () => {
+		const { home, u, here, there, introduce } = await three();
+		await introduce();
+		const again = { event: eventOf(there.board.entries[0]!)!, to: [publicKeyOf("worker-2", home.env)!] };
+		await handOver(here.addr, again, signerOf("user", home.env));
+		const from = here.board.entries.filter((e) => e.from === "tester");
+		expect(from.map((e) => e.to)).toEqual([["worker-1"], ["worker-2"]]);
+		expect(u.asked).toHaveLength(1);
+	});
+
 	it("is a question to the user, who sees whose computer it is; until they answer, nothing is opened or written", async () => {
 		const { home, far, here, door, introduce } = await three();
 		const before = { hosts: readFileSync(home.hosts, "utf8"), up: home.names().sort() };

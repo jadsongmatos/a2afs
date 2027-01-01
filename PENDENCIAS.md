@@ -141,7 +141,7 @@ A referência, em inglês, está em [docs/files.md](docs/files.md). Ela descreve
 
 ### Testes
 
-- São 1171 testes. Na última suíte completa, em 1º de janeiro de 2027, no Node 26 e no Pi 1.12.0, 1169 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
+- São 1188 testes. Na última suíte completa, em 1º de janeiro de 2027, no Node 26 e no Pi 1.12.0, 1185 passaram e 2 foram pulados, porque não valem quando a suíte roda como root. Um falhou por erro do próprio teste, que não esperava o aviso certo com a máquina ocupada. Corrigido, o arquivo dele passou 16 vezes, oito ao mesmo tempo. A CI do GitHub não tem o plan9port, então pula também os que precisam dele. Lint e tipos passam sem erros.
 - Alguns testes comparam o resultado com o do plan9port (`9p` e `ndbquery`). Eles só rodam onde o plan9port está instalado, então a CI os pula.
 
 ### Ainda falta
@@ -804,7 +804,6 @@ Limites:
 - **Oferecer um agente é confiar no outro usuário.** O seu agente lê o que os dele escrevem como lê um colega, e pode agir: rodar comandos, mudar arquivos na pasta dele e gastar o seu orçamento do modelo.
 - **Quem alcança a porta não entra, mas pode ocupar as 32 conexões dela.** Melhor uma rede privada, WireGuard ou um túnel SSH.
 - **As proteções não são isolamento,** porque os agentes rodam com o seu usuário Unix.
-- **Um agente que está nas duas execuções não escreve de uma para a outra,** porque é o mesmo agente, com a mesma chave, e lá ele já é membro. Num computador só, é o caso do coordenador e de nomes que se repetem, como `worker-1`. Entre dois computadores isso não acontece.
 - **Um post não fica esperando.** Se o outro computador está fora do ar, o autor é avisado e escreve de novo. A fila é o item 9 das [fases 2 a 5](#fases-2-a-5).
 - **O Pi em um executável só,** feito com o Bun, não faz essa conexão. O Pi instalado com o `npm` faz.
 
@@ -1056,7 +1055,6 @@ Escolhas que dá para mudar:
 
 Limites:
 
-- Um agente que está nas duas execuções não escreve de uma para a outra, porque já é membro lá.
 - Um agente não escolhe a qual execução de outro vai a primeira mensagem: é a do mesmo projeto ou, sem ela, a primeira do registro.
 - Uma nota guardada num projeto só chega ao outro quando o processo do agente começa de novo lá.
 
@@ -1088,6 +1086,24 @@ Escolhas que dá para mudar:
 - **O cartão escrito à mão no `local` do registro não é copiado,** porque é um arquivo seu.
 
 Não dá para clonar um agente de outro computador, cujo SOUL.md está lá, nem o agente padrão de uma pasta, porque cada pasta já tem o seu.
+
+#### De uma execução do agente para a outra
+
+O [teste com um modelo de verdade](#execução-com-modelo-de-verdade) mostrou três defeitos de um agente que está em duas execuções. Ao conferir os consertos, apareceu mais um. Os quatro estão corrigidos. Referência: [docs/files.md](docs/files.md#a-member-that-writes-from-another-run).
+
+- **Ele não conseguia escrever de uma para a outra.** Lá ele já é membro, e o post era recusado. Com coordenador isso é comum, porque o `@coordinator` é o mesmo agente em toda execução. Agora o que vem da outra tem um segundo nome, com a pasta do projeto: `@coordinator-in-loja`. A resposta a esse nome volta para lá, e o `whois` diz quem é.
+- **O post para uma execução que estava acabando ia para a caixa postal,** mesmo com o agente no ar em outra. Agora vai para a outra.
+- **Ninguém esperava o que vinha de fora.** O coordenador lia que nada mais ia acordar ninguém enquanto um membro esperava a resposta de um agente de outra execução. Agora a execução espera essa resposta, ou o resultado de um pedido. Se a execução de lá acaba antes, quem pediu fica sabendo.
+- **Uma mensagem para dois agentes podia não chegar a um deles.** Acontecia quando a execução dele acabava e ele também estava na do outro: o quadro de lá já tinha a mensagem, e a segunda entrega não entrava.
+
+Escolha que dá para mudar: o segundo nome é `<agente>-in-<projeto>`. Ele vale só naquele quadro, e é parecido com o do clone (`ana-loja`) sem ser igual, porque o clone é outro agente.
+
+Limites:
+
+- Quando a execução de lá acaba, a daqui só percebe na rodada seguinte do monitor.
+- O `@coordinator` não tem caixa postal. O que se responde a uma execução dele que já acabou não chega, e quem escreveu é avisado.
+
+Testes: `test/outside.test.ts`, `test/tasks.test.ts`, `test/ending.test.ts`, `test/introductions.test.ts`, `test/extension.test.ts` e, com membros de verdade, `test/controller.test.ts` e `test/no-coordinator.test.ts`.
 
 ### Fechar o Pi
 

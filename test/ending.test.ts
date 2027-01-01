@@ -6,7 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Unfinished } from "../src/board/tasks.ts";
-import { type Check, type RunNow, stillMissing, type TeamWork, unanswered } from "../src/controller/ending.ts";
+import {
+	type Check,
+	type RunNow,
+	stillMissing,
+	type TeamWork,
+	unanswered,
+	whoWaits,
+} from "../src/controller/ending.ts";
 import { folderFiles } from "../src/controller/folders.ts";
 import { type Reviewer, Reviews, type ReviewsHost } from "../src/controller/reviews.ts";
 import { Sharing } from "../src/controller/sharing.ts";
@@ -344,12 +351,44 @@ describe("what a run without a coordinator still lacks", () => {
 			},
 		]);
 		expect(
-			stillMissing(alone({ checks, questions: [{ seq: 5, from: "worker-1" }], tasks: [task(1, "worker-1")] })),
+			stillMissing(
+				alone({ checks, questions: [{ seq: 5, from: "worker-1", of: ["user"] }], tasks: [task(1, "worker-1")] }),
+			),
 		).toEqual([{ text: "@worker-1 waits for the user's answer to #5.", who: [] }]);
 		const refused = { state: "rejected", refusal: 6 } as const;
 		expect(who(alone({ tasks: [task(1, "worker-1", refused)] }))).toEqual([[]]);
 		expect(who(alone({ tasks: [task(4, "worker-1", { ...refused, from: "worker-2" })] }))).toEqual([["worker-2"]]);
-		expect(who(alone({ tasks: [task(1, "tester", { outside: true })] }))).toEqual([[]]);
+		const far = { outside: true } as const;
+		expect(stillMissing(alone({ tasks: [task(1, "tester", far), task(2, "", far)] }))).toEqual([
+			{ text: "#1 is with @tester, an agent outside this run, and has no result.", who: [] },
+			{ text: "#2 is with an agent outside this run, and has no result.", who: [] },
+		]);
+		const lost = { ...far, state: "failed" } as const;
+		expect(
+			stillMissing(alone({ tasks: [task(1, "tester", lost), task(2, "tester", { ...lost, from: "worker-2" })] })),
+		).toEqual([
+			{ text: "#1 has no result, and none comes from @tester, an agent outside this run.", who: [] },
+			{
+				text: "#2 has no result, and none comes from @tester, an agent outside this run: @worker-2 does that work, or gives it to another, and posts what came of it with kind result and ref 2.",
+				who: ["worker-2"],
+			},
+		]);
+	});
+
+	it("is the answers that may still come from outside the run, each with who may give it", () => {
+		const q = (from: string, ...of: string[]) => ({ seq: 5, from, of });
+		expect(
+			stillMissing(
+				alone({ questions: [q("worker-1", "tester"), q("worker-2", "user", "tester")], tasks: [task(1, "worker-1")] }),
+			),
+		).toEqual([
+			{ text: "@worker-1 waits for @tester's answer to #5, from outside this run.", who: [] },
+			{ text: "@worker-2 waits for the user's or @tester's answer to #5, from outside this run.", who: [] },
+		]);
+		expect(whoWaits(q("worker-1", "tester"), "worker-1")).toBe(
+			"you wait for @tester's answer to #5, from outside this run",
+		);
+		expect(whoWaits(q("worker-1", "user"), "worker-2")).toBe("@worker-1 waits for the user's answer to #5");
 	});
 
 	it("gives the task of an agent that is gone to another, but not a review: the sign-off may come from anyone", () => {

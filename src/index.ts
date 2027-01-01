@@ -218,6 +218,8 @@ export interface LiveSwarm extends SwarmSource {
 	readonly revoked?: { look(): void };
 	/** Which run of an agent outside this one the user writes to, by its address. */
 	writeTo?(id: MemberId, addr: string): void;
+	/** The names here for what members write from other runs of theirs, as in ana-in-docs, and whether each is up. */
+	secondNames?(): ReadonlyMap<MemberId, boolean>;
 	/** Whether the user posts in this run without the coordinator; takeUserPosts lets them from now on. */
 	readonly takesUserPosts?: boolean;
 	takeUserPosts?(): void;
@@ -1049,9 +1051,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const mail = userMail(pi);
 		/** The agents that the user can write to from this session, by name, and whether each is up. */
 		const agentNames = (): Map<string, boolean> => {
-			const members = running()?.snapshot().members ?? [];
+			const swarm = running();
+			const members = swarm?.snapshot().members ?? [];
 			const here = members.filter((m) => !RESERVED.has(m.id)).map((m): [string, boolean] => [m.id, true]);
-			const names = new Map([...reachable(Registry.forAgentDir(agentDir())), ...here]);
+			const names = new Map([
+				...reachable(Registry.forAgentDir(agentDir())),
+				...(swarm?.secondNames?.() ?? []),
+				...here,
+			]);
 			// What is for this session's own agent is typed here as it is.
 			names.delete(self.id);
 			return names;

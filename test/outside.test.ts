@@ -1,11 +1,14 @@
 // The agents outside a run (board/outside.ts): two runs on one host, whose members write to each other
 // as they write to their own. test/remote.test.ts does the same with two computers.
 import { afterEach, describe, expect, it } from "vitest";
-import { handOver, letterText, parseLetter } from "../src/board/outside.ts";
+import { isAgentId } from "../src/a2a.ts";
+import { handOver, letterText, parseLetter, twinName } from "../src/board/outside.ts";
 import { OUTSIDE_MAX } from "../src/board/store.ts";
 import { withTask } from "../src/board/work.ts";
-import { whoisText } from "../src/contacts.ts";
-import { eventOf, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
+import { memberCard } from "../src/card.ts";
+import { loadContacts, meetTeam, whoisText } from "../src/contacts.ts";
+import { makeHome } from "../src/home.ts";
+import { eventOf, makeKey, postTemplate, publicKeyOf, Signer, signerOf } from "../src/identity.ts";
 import { waiting } from "../src/mail/maildir.ts";
 import { parseEntry } from "../src/message.ts";
 import { attrValue, parseNdb } from "../src/ndb.ts";
@@ -128,11 +131,16 @@ describe("a post to an agent of another run", () => {
 		const b = await run(h, ["worker-5"]);
 		// It cannot name lead, since it has a member of its own by that name.
 		const c = await run(h, ["tester", "lead"]);
+		// Nor does it take the one that wrote to it from yet another run for the lead that asked.
+		const d = await run(h, ["lead"], { project: "/home/ana/docs" });
+		await d.member("lead").post({ to: ["tester"], text: "hi" });
+		await c.postBy("lead-in-docs");
 		await a.member("lead").post({ to: ["worker-5"], kind: "brief", text: "Test the parser" });
 		const got = await b.postBy("lead");
 		await b.member("worker-5").post({ to: ["tester"], kind: "brief", whole: true, ref: got.seq, text: "You do it" });
 		await c.postBy("worker-5");
-		await c.member("tester").post({ kind: "result", text: "It passes" });
+		const { entry } = await c.member("tester").post({ kind: "result", text: "It passes" });
+		expect(entry.to).toEqual(["worker-5"]);
 		const back = await a.postBy("tester");
 		expect(back).toMatchObject({ to: ["lead", "worker-5"], kind: "result" });
 		expect(await a.status(1)).toMatchObject({ state: "completed", post: String(back.seq) });
@@ -143,22 +151,48 @@ describe("a post to an agent of another run", () => {
 
 	it("asks who handed work on to bring its result, when that does not reach who asked first", async () => {
 		const h = host();
-		const a = await run(h, ["lead", "helper"]);
+		const a = await run(h, ["lead"], { rules: { wake: ["mention"], maxPosts: 2 } });
 		const b = await run(h, ["tester", "helper"]);
 		await a.member("lead").post({ to: ["tester"], kind: "brief", text: "Test the parser" });
 		await b.postBy("lead");
 		await b.member("tester").post({ to: ["helper"], kind: "brief", whole: true, text: "You do it" });
 		await a.postBy("tester");
-		const done = await b.member("helper").post({ kind: "result", text: "It passes" });
-		// lead's own run has a helper too, whose key this is: there, only that one posts as helper.
+		// The rules of lead's board are for helper too, which has no more posts there.
+		const helper = b.member("helper");
+		for (const text of ["I have it", "It is long"]) await helper.post({ to: ["lead"], text });
+		const done = await helper.post({ kind: "result", text: "It passes" });
 		const said = await b.postBy("system");
 		expect(said.to).toEqual(["helper", "tester"]);
 		expect(said.text).toBe(
-			`#${done.entry.seq} did not reach @lead: helper is a member of that run: it posts there itself. @tester had that work first: post its result to @lead`,
+			`#${done.entry.seq} did not reach @lead: Post not sent: you have used all 2 of your posts in this run. Keep working without posting. @tester had that work first: post its result to @lead`,
 		);
 		await b.member("tester").post({ to: ["lead"], kind: "result", ref: 1, text: "helper says it passes" });
 		await a.postBy("tester", "helper says it passes");
 		expect(await a.status(1)).toMatchObject({ state: "completed" });
+	});
+
+	it("has the result of one that is a member there too, in the run where the work went on to it", async () => {
+		const h = host();
+		const a = await run(h, ["lead", "helper"]);
+		const b = await run(h, ["tester", "helper"], { project: "/home/ana/docs" });
+		// It has written here from one more run, which has nothing to do with the work.
+		const c = await run(h, ["helper"], { project: "/home/ana/blog" });
+		await c.member("helper").post({ to: ["lead"], text: "hi" });
+		await a.postBy("helper-in-blog");
+		const { entry: task } = await a.member("lead").post({ to: ["tester"], kind: "brief", text: "Test the parser" });
+		await b.postBy("lead");
+		await b.member("tester").post({ to: ["helper"], kind: "brief", whole: true, text: "You do it" });
+		const on = await a.postBy("tester");
+		// It is not lead's helper that has the work, though they have one key.
+		expect(await a.status(on.seq)).toMatchObject({ state: "submitted", whole: "yes" });
+		expect(await a.status(on.seq)).not.toHaveProperty("agent");
+		expect(a.board.unreadFor("helper")).toEqual([]);
+		await b.member("helper").post({ kind: "result", text: "It passes" });
+		const back = await a.postBy("helper-in-docs");
+		expect(back).toMatchObject({ to: ["lead", "tester"], kind: "result" });
+		expect(await a.status(task.seq)).toMatchObject({ state: "completed", handed: String(on.seq) });
+		expect(await a.status(on.seq)).toMatchObject({ agent: "helper-in-docs", state: "completed" });
+		expect([a, b].flatMap((r) => r.board.entries.filter((e) => e.from === "system"))).toEqual([]);
 	});
 
 	it("does not take work back to one who had it, whichever run the brief comes from", async () => {
@@ -359,6 +393,10 @@ describe("a letter handed to a board", () => {
 		expect(await handOver(b.addr, mine, user)).toBe("Seq: 1\n");
 		expect(await handOver(b.addr, mine, user)).toBe("Seq: 1\n");
 		expect(b.board.entries).toHaveLength(1);
+		// So is a post of that run's own that comes back to it, whoever it comes for.
+		const { entry: own } = await b.member("tester").post({ text: "done" });
+		expect(await handOver(b.addr, { event: eventOf(own)!, to: [user.pubkey] }, user)).toBe("Seq: 2\n");
+		expect(b.board.entries).toHaveLength(2);
 
 		await expect(handOver(b.addr, letter(h, Signer.generate()), user)).rejects.toThrow(
 			"knows no agent with the post's key",
@@ -369,17 +407,18 @@ describe("a letter handed to a board", () => {
 		const changed = letter(h, signerOf("worker-1", h.env), "one");
 		changed.event.content = "two";
 		await expect(handOver(b.addr, changed, user)).rejects.toThrow(/signature does not check/);
-		// Nor can another process make a member of that run say something there.
-		await expect(handOver(b.addr, letter(h, signerOf("tester", h.env)), user)).rejects.toThrow(
-			"tester is a member of that run: it posts there itself",
-		);
+		// Nor can another process make a member of that run say something there, unless it is in the run it says too.
+		for (const replyTo of [undefined, a.addr, b.addr, "unix!/nowhere/swarm"])
+			await expect(
+				handOver(b.addr, { ...letter(h, signerOf("tester", h.env)), ...(replyTo ? { replyTo } : {}) }, user),
+			).rejects.toThrow("tester is a member of that run: it posts there itself");
 		const lost = {
 			...mine,
 			to: [publicKeyOf("worker-1", h.env)!],
 			event: letter(h, signerOf("worker-1", h.env), "x").event,
 		};
 		await expect(handOver(b.addr, lost, user)).rejects.toThrow("the post is for no one in that run");
-		expect(b.board.entries).toHaveLength(1);
+		expect(b.board.entries).toHaveLength(2);
 		await a.end();
 	});
 
@@ -431,7 +470,188 @@ describe("two runs with an agent of one name", () => {
 		expect(a.outside.names()).toEqual(["tester"]);
 		// The same agent, in both runs at once: its post from the other run is not made here in its name.
 		await a.member("worker-1").post({ to: ["tester"], text: "hi" });
-		expect((await a.postBy("system")).text).toMatch(/worker-1 is a member of that run: it posts there itself/);
+		await until(() => b.board.entries.length);
+		expect(b.board.entries[0]!.from).toMatch(/^worker-1-in-swarmfs-/);
+		expect(b.board.roster).toEqual(["worker-1", "tester"]);
+	});
+});
+
+describe("the name of what a member writes from another of its runs", () => {
+	it("has that run's project in it, and is an agent's name", () => {
+		const name = (id: string, folder?: string, n?: number) =>
+			twinName({ id, run: "fix-the-build-20270101", ...(folder ? { folder } : {}) }, n);
+		expect(name("coordinator", "/home/ana/shop")).toBe("coordinator-in-shop");
+		expect(name("ana", "/home/ana/Preços & Ofertas/")).toBe("ana-in-precos-ofertas");
+		expect(name("ana", "/home/ana/shop", 2)).toBe("ana-in-shop-2");
+		// Without a folder, the run's.
+		expect(name("ana")).toBe("ana-in-fix-the-build-20");
+		expect(name("ana", "/")).toBe("ana-in-fix-the-build-20");
+		const long = `a${"b".repeat(31)}`;
+		expect(name(long, "/srv/a-project-with-a-long-name")).toBe(`a${"b".repeat(11)}-in-a-project-with-a`);
+		expect(name(long, "/srv/a-project-with-a-long-name", 12)).toBe(`a${"b".repeat(11)}-in-a-project-wit-12`);
+		for (const id of ["a", "ab-cd", long])
+			for (const folder of [
+				"/",
+				"/srv/x",
+				"/srv/--",
+				"/srv/日本",
+				"/srv/an-old-project-20",
+				"/srv/a b c d e f g h i j k",
+			])
+				for (const n of [1, 2, 99]) {
+					const got = name(id, folder, n);
+					expect([got, isAgentId(got), got.length <= 32]).toEqual([got, true, true]);
+				}
+	});
+});
+
+describe("a member that writes from one of its runs to another", () => {
+	/** The coordinator in the runs of two projects, each with an agent of its own. */
+	const two = async () => {
+		const h = host();
+		const site = await run(h, ["coordinator", "ana"], { project: "/home/bia/site" });
+		const shop = await run(h, ["coordinator", "leo"], { project: "/home/bia/shop" });
+		const notices = () => [site, shop].flatMap((r) => r.board.entries.filter((e) => e.from === "system"));
+		return { h, site, shop, notices };
+	};
+	const as = (r: Run, draft: Parameters<Run["board"]["postSync"]>[1]) => r.board.postSync("coordinator", draft);
+
+	it("has a second name there, and the answers to that name come back to it", async () => {
+		const { h, site, shop, notices } = await two();
+		const asked = as(shop, { to: ["ana"], text: "What does a kilo cost?" });
+		const got = await site.postBy("coordinator-in-shop");
+		expect(got).toMatchObject({ to: ["ana"], text: "What does a kilo cost?" });
+		expect(got.nostr?.pubkey).toBe(publicKeyOf("coordinator", h.env));
+		// It is for ana. The coordinator there neither wrote it nor has it.
+		expect([site.board.unreadFor("ana"), site.board.unreadFor("coordinator")]).toEqual([[got.seq], []]);
+		// By the name alone, or by the post that it answers.
+		await site.member("ana").post({ text: "@coordinator-in-shop R$ 4.50" });
+		const back = await shop.postBy("ana");
+		expect(back).toMatchObject({ to: ["coordinator"], text: "@coordinator-in-shop R$ 4.50" });
+		expect(shop.board.unreadFor("coordinator")).toEqual([back.seq]);
+		await site.member("ana").post({ ref: got.seq, text: "since today" });
+		expect(await shop.postBy("ana", "since today")).toMatchObject({ to: ["coordinator"], ref: asked.seq });
+		// The name here is still that of the one here.
+		const { entry } = await site.member("ana").post({ to: ["coordinator"], text: "I told the shop" });
+		expect([entry.to, site.board.unreadFor("coordinator")]).toEqual([["coordinator"], [entry.seq]]);
+		await nextTurns();
+		expect(shop.board.entries.map((e) => e.from)).toEqual(["coordinator", "ana", "ana"]);
+		expect(notices()).toEqual([]);
+	});
+
+	it("writes to itself so, and gives work there and gets it", async () => {
+		const { site, shop, notices } = await two();
+		as(shop, { to: ["ana"], kind: "brief", text: "List the prices" });
+		const task = await site.postBy("coordinator-in-shop");
+		expect(await site.status(task.seq)).toMatchObject({ agent: "ana", from: "coordinator-in-shop" });
+		await site.member("ana").post({ kind: "result", ref: task.seq, text: "Here they are" });
+		await shop.postBy("ana");
+		expect(await shop.status(1)).toMatchObject({ agent: "ana", state: "completed" });
+		// From then on, the two processes of the one agent know a name for each other.
+		as(site, { to: ["coordinator-in-shop"], text: "Ana has the prices" });
+		expect(await shop.postBy("coordinator-in-site")).toMatchObject({ to: ["coordinator"] });
+		as(shop, { text: "@coordinator-in-site thanks" });
+		expect(await site.postBy("coordinator-in-shop", "@coordinator-in-site thanks")).toMatchObject({
+			to: ["coordinator"],
+		});
+		// A brief to the one there asks nothing of the one here, for all that its text names it.
+		const text = "Check them. @coordinator has the old ones";
+		const { entry } = await site.member("ana").post({ to: ["coordinator-in-shop"], kind: "brief", text });
+		expect(entry).toMatchObject({ to: ["coordinator-in-shop", "coordinator"], told: ["coordinator"] });
+		expect(site.files.unfinished().map((t) => [t.n, t.id])).toEqual([[entry.seq, "coordinator-in-shop"]]);
+		expect(notices()).toEqual([]);
+	});
+
+	it("is the same agent to those who look its name up, and to itself", async () => {
+		const { h, site, shop } = await two();
+		// The name is for one of its runs, whatever others it is in.
+		await run(h, ["coordinator"], { project: "/home/bia/docs" });
+		as(shop, { to: ["ana"], text: "hi" });
+		await site.postBy("coordinator-in-shop");
+		const contact = () => site.files.contact("coordinator-in-shop") ?? "";
+		expect(contact()).toContain("outside=yes same=coordinator folder=/home/bia/shop\n");
+		expect(attrValue(parseNdb(contact())[0]!, "pubkey")).toBe(publicKeyOf("coordinator", h.env));
+		const whois = (self?: string) => whoisText("coordinator-in-shop", { text: contact() }, [], [], [], self);
+		const same = (who: string, is: string, its: string) =>
+			`@coordinator-in-shop is ${who}, in another run that ${is} in at the same time, in the project /home/bia/shop. That is the name here for what comes from there. A process of ${its} does the work there, and does not see this board. To write to it, name it in a post, as you name a member: it is woken there to read it, and its answer comes to this board.`;
+		expect(whois("ana").split("\n\n")[0]).toBe(same("@coordinator itself", "it is", "its own"));
+		expect(whois("coordinator").split("\n\n")[0]).toBe(same("you", "you are", "yours"));
+		expect(whois("coordinator")).not.toMatch(/contacts/);
+		expect(await site.outside.status("coordinator-in-shop")).toMatch(/^agent=coordinator-in-shop role=coordinator /);
+		// It is one contact, by the name that it has wherever it is.
+		const c = await site.dial("ana");
+		const keys = parseNdb(await c.readText("ndb")).map((e) => [attrValue(e, "agent")!, attrValue(e, "pubkey")!]);
+		expect(keys.map(([name]) => name)).toContain("coordinator-in-shop");
+		meetTeam("ana", "one", keys as [string, string][], h.env);
+		meetTeam("coordinator", "one", keys as [string, string][], h.env);
+		expect(loadContacts("ana", h.env).map((x) => x.name)).toEqual(["coordinator", "user", "system"]);
+		expect(loadContacts("coordinator", h.env).map((x) => x.name)).toEqual(["ana", "user", "system"]);
+	});
+
+	it("has the name for the next run in that project too, and no one else's", async () => {
+		const { h, site, shop } = await two();
+		makeHome("coordinator-in-docs", h.env);
+		makeKey("coordinator-in-docs", h.env);
+		const says = async (r: Run, text: string) => {
+			as(r, { to: ["ana"], text });
+			return (await until(() => site.board.entries.find((e) => e.text === text))).from;
+		};
+		expect(await says(shop, "one")).toBe("coordinator-in-shop");
+		const beside = await run(h, ["coordinator"], { project: "/srv/shop" });
+		expect(await says(beside, "two")).toBe("coordinator-in-shop-2");
+		// An agent of this computer has that name.
+		const docs = await run(h, ["coordinator"], { project: "/home/bia/docs" });
+		expect(await says(docs, "three")).toBe("coordinator-in-docs-2");
+		// So has one of another computer.
+		const card = memberCard({ id: "x", role: "worker", brief: "" }, { version: "0.1.0", addr: site.addr });
+		await h.registry.publish("lab", [{ id: "coordinator-in-blog", card: { ...card, pubkey: "b".repeat(64) } }]);
+		const blog = await run(h, ["coordinator"], { project: "/home/bia/blog" });
+		expect(await says(blog, "a word")).toBe("coordinator-in-blog-2");
+		// Two runs at once in one project are two, and a name is not given to another while its run is up.
+		const again = await run(h, ["coordinator"], { project: "/home/bia/shop" });
+		expect(await says(again, "four")).toBe("coordinator-in-shop-3");
+		await shop.end();
+		const next = await run(h, ["coordinator"], { project: "/home/bia/shop" });
+		expect(await says(next, "five")).toBe("coordinator-in-shop");
+		await site.member("ana").post({ text: "@coordinator-in-shop welcome back" });
+		expect(await next.postBy("ana")).toMatchObject({ to: ["coordinator"] });
+	});
+
+	it("has what is posted to that name in its mailbox once its run is over, if it has one", async () => {
+		const h = host();
+		const blog = await run(h, ["coordinator", "ana", "vera"], { project: "/home/bia/blog" });
+		const docs = await run(h, ["coordinator", "ana"], { project: "/home/bia/docs" });
+		await docs.member("ana").post({ to: ["vera"], text: "may I use your photo?" });
+		expect((await blog.postBy("ana-in-docs")).to).toEqual(["vera"]);
+		as(docs, { to: ["vera"], text: "hi" });
+		await blog.postBy("coordinator-in-docs");
+		const names = () => [...blog.outside.secondNames()];
+		expect(names()).toEqual([
+			["ana-in-docs", true],
+			["coordinator-in-docs", true],
+		]);
+		await docs.end();
+		expect(names()).toEqual([["ana-in-docs", false]]);
+		const whois = (name: string) => whoisText(name, { text: blog.files.contact(name) ?? "" }, []).split("\n\n")[0];
+		const over = (member: string, then: string) =>
+			`@${member}-in-docs is @${member} itself, as it wrote here from another run that it was in. That run is over. ${then}`;
+		const contact = blog.files.contact("ana-in-docs")!;
+		expect(contact).toContain("outside=yes same=ana mailbox=yes\n");
+		expect(attrValue(parseNdb(contact)[0]!, "pubkey")).toBe(publicKeyOf("ana", h.env));
+		expect(whois("ana-in-docs")).toBe(
+			over(
+				"ana",
+				"What you post to it waits in its mailbox until it next joins a run, and no answer comes before that.",
+			),
+		);
+		// A coordinator is its run's, and has no mailbox.
+		expect(whois("coordinator-in-docs")).toBe(over("coordinator", "A post does not reach it any more."));
+		const vera = blog.member("vera");
+		const { note } = await vera.post({ text: "@ana-in-docs you may" });
+		expect(note).toMatch(/^@ana-in-docs is not up now: #3 waits in its mailbox/);
+		expect(waiting("ana", h.env)).toHaveLength(1);
+		await vera.post({ text: "@coordinator-in-docs hi" });
+		expect((await blog.postBy("system")).text).toBe("#4 did not reach @coordinator-in-docs: it is not up now");
 	});
 });
 
@@ -526,6 +746,111 @@ describe("an agent in the runs of several projects", () => {
 		await docs.end();
 		await c.member("tester").post({ to: ["worker-1"], ref: asked.seq, text: "it passes" });
 		expect(await both(1)).toEqual([["it passes"], []]);
+	});
+
+	it("has a post in another run when the one that it is for is over before it comes, or else in its mailbox", async () => {
+		const { h, site, docs, c, both } = await three();
+		const tester = c.member("tester");
+		const said = () => c.board.entries.filter((e) => e.from === "system");
+		// The registry still has that run, which takes no more posts.
+		site.outside.closing();
+		const { entry, note } = await tester.post({ to: ["worker-1", "helper"], text: "hi" });
+		expect(note).toBe("@worker-1 is in 2 runs now: #1 is for the one in /home/ana/site.");
+		expect(await both(1)).toEqual([[], ["hi"]]);
+		expect(docs.board.entries[0]!.to).toEqual(["worker-1"]);
+		const [moved, left] = await until(() => (said().length > 1 ? said() : undefined));
+		expect(moved).toMatchObject({
+			to: ["tester"],
+			wake: [],
+			text: `The run that #${entry.seq} was for has ended. @worker-1 has it in the one in /home/ana/docs.`,
+		});
+		expect(c.board.unreadFor("tester")).toEqual([left!.seq]);
+		expect(left!.text).toMatch(/^@helper is not up now: #1 waits in its mailbox/);
+		expect([waiting("worker-1", h.env).length, waiting("helper", h.env).length]).toEqual([0, 1]);
+		// What goes on with it goes there at once, and its author is told of nothing that it was not told of before.
+		await docs.member("worker-1").post({ ref: 1, text: "hello" });
+		const back = await c.postBy("worker-1");
+		await tester.post({ ref: back.seq, text: "good" });
+		await tester.post({ to: ["worker-1"], text: "and you?" });
+		expect(await both(3)).toEqual([[], ["hi", "good", "and you?"]]);
+		expect(said()).toHaveLength(2);
+		// Neither of its runs takes it.
+		docs.outside.closing();
+		await tester.post({ to: ["worker-1"], text: "bye" });
+		await until(() => waiting("worker-1", h.env).length);
+		await until(() => said().length > 2);
+		expect(said()[2]!.text).toMatch(/^@worker-1 is not up now: #\d+ waits in its mailbox/);
+		// A brief is no letter: it is for now.
+		const brief = await tester.post({ to: ["worker-1"], kind: "brief", text: "Do it" });
+		await until(() => said().length > 3);
+		expect(said()[3]!.text).toBe(`#${brief.entry.seq} did not reach @worker-1: its run is ending`);
+		expect(waiting("worker-1", h.env)).toHaveLength(1);
+	});
+
+	it.each(["tester", "user"])(
+		"has a post of %s's in another run that had it already, for someone else",
+		async (author) => {
+			const h = host();
+			const site = await run(h, ["ana"], { project: "/home/bia/site" });
+			const rules = { wake: ["mention" as const], minPostGapS: 60 };
+			const shop = await run(h, ["ana", "leo"], { project: "/home/bia/shop", rules });
+			const c = await run(h, ["tester", "vera"]);
+			site.outside.closing();
+			const draft = { to: ["leo", "ana"], text: "who can?" };
+			const entry =
+				author === "user"
+					? c.board.postSync(author, draft)
+					: (await c.member(author).post({ ...draft, introduces: "vera" })).entry;
+			await until(() => shop.board.entries.length > 1);
+			const introduced = author === "user" ? undefined : "vera";
+			expect(shop.board.entries.map((e) => [e.from, e.to, e.introduces])).toEqual([
+				[author, ["leo"], introduced],
+				[author, ["ana"], introduced],
+			]);
+			expect([shop.board.unreadFor("leo"), shop.board.unreadFor("ana")]).toEqual([[1], [2]]);
+			expect(c.outside.mayAnswer(entry.seq)).toEqual(["leo", "ana"]);
+			if (author === "user") return;
+			await shop.member("ana").post({ ref: 2, text: "I can" });
+			expect((await c.postBy("ana")).ref).toBe(entry.seq);
+		},
+	);
+
+	it("may still answer a post while the run that has it is up", async () => {
+		const { site, docs, c, both } = await three();
+		const tester = c.member("tester");
+		const { entry } = await tester.post({ to: ["worker-1", "friend", "other"], text: "who can?" });
+		await both(1);
+		await until(() => docs.board.entries.length);
+		expect(c.outside.mayAnswer(entry.seq)).toEqual(["worker-1", "friend"]);
+		expect(c.outside.mayAnswer(99)).toEqual([]);
+		const over = () => ["worker-1", "friend", "other"].filter((id) => c.outside.isOver(entry.seq, id));
+		c.outside.look();
+		expect(over()).toEqual([]);
+		const told = (text: string) =>
+			until(() => c.board.entries.some((e) => e.from === "system" && e.text.includes(text)), text);
+		// A run takes the next post once it has said that it has the one before.
+		await tester.post({ to: ["friend"], text: "can you?" });
+		await both(3);
+		await docs.end();
+		expect(c.outside.mayAnswer(entry.seq)).toEqual(["worker-1"]);
+		expect(over()).toEqual([]);
+		c.outside.look();
+		expect(over()).toEqual(["friend"]);
+		site.outside.closing();
+		const late = await tester.post({ to: ["worker-1"], text: "and now?" });
+		await told(`#${late.entry.seq} waits in its mailbox`);
+		expect(c.outside.mayAnswer(late.entry.seq)).toEqual([]);
+		c.outside.look();
+		expect(c.outside.isOver(late.entry.seq, "worker-1")).toBe(false);
+		const brief = await tester.post({ to: ["worker-1"], kind: "brief", text: "Do it" });
+		await told(`#${brief.entry.seq} did not reach`);
+		expect(c.outside.mayAnswer(brief.entry.seq)).toEqual([]);
+		// What it had before that run took no more may still have its answer.
+		expect(c.outside.mayAnswer(entry.seq)).toEqual(["worker-1"]);
+		await site.end();
+		expect(c.outside.mayAnswer(entry.seq)).toEqual([]);
+		c.outside.look();
+		expect([over(), c.outside.isOver(late.entry.seq, "worker-1")]).toEqual([["worker-1", "friend"], false]);
 	});
 
 	it("has the user's posts where the user said, except an answer", async () => {

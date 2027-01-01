@@ -77,8 +77,8 @@ export interface OutsideNames {
 	keyOf(id: string): string | undefined;
 	/** Whether it is an agent of this host that is not up. What is posted to it goes to its mailbox. */
 	away(id: string): boolean;
-	/** The name of the one with this key, or undefined when none here has it. */
-	nameOf(key: string): string | undefined;
+	/** The name of the one with this key, or undefined when none here has it. `about` is a post that handed it work. */
+	nameOf(key: string, about?: number): string | undefined;
 }
 
 /** A task that an agent has, for the brief that asks another for a part of it or hands it on (work.ts). */

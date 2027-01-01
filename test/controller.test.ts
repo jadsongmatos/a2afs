@@ -2227,6 +2227,10 @@ describe("SwarmController with real Pi children", () => {
 			const second = await turn(1);
 			expect(second.told).toContain("- /home/me/docs: Document the registry\n- /home/me/notes: Sort the notes\n");
 			expect(second.whois).toContain("- /home/me/notes: now waiting");
+			// What it writes here from there comes under a name of its own, which the user can type after an @.
+			await docs.member("worker-1").post({ to: ["verifier"], text: "hi" });
+			await until(() => c.board.entries.some((e) => e.from === "worker-1-in-docs"), 10_000, "the post");
+			expect([...c.secondNames()]).toEqual([["worker-1-in-docs", true]]);
 			await docs.end();
 			await notes.end();
 			c.post({ to: ["worker-1"], text: "And now?" });
@@ -3856,6 +3860,155 @@ describe("SwarmController with real Pi children", () => {
 		} finally {
 			hook = undefined;
 			await c.stop();
+		}
+	}, 90_000);
+
+	/** A run of another project on this computer, with one agent of its own. */
+	const beside = (project: string) => {
+		const dir = join(home, ".pi", "agent");
+		const env = { ...process.env, PI_CODING_AGENT_DIR: dir };
+		return startRun({ dir, env, registry: Registry.forAgentDir(dir), remove() {} }, ["tester"], { project });
+	};
+
+	it.each([
+		["comes", true],
+		["cannot come, since that one's run is over", false],
+	])(
+		"waits while a member's question to an agent outside the run is open, until the answer %s",
+		async (_how, answers) => {
+			const docs = await beside("/home/me/docs");
+			const woken: string[] = [];
+			const c: SwarmController = controller(
+				repo(),
+				{},
+				[],
+				(e, o) => {
+					woken.push(e.at(-1)!.text);
+					if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
+				},
+				undefined,
+				{ finishGraceMs: 300 },
+			);
+			hook = (r) =>
+				r.member === "worker-1" && r.turn === 0 && r.step === 0
+					? { tool: "post_message", args: { text: "@tester do you want JSON or CSV?" } }
+					: { tool: "swarm_wait" };
+			const rounds = async () => {
+				for (let i = 0; i < 3; i++) {
+					c.runMonitor();
+					await sleep(150);
+				}
+			};
+			const question = () => c.board.entries.find((e) => e.from === "worker-1");
+			const pressed = () => c.board.entries.filter((e) => /^@[\w-]+.* swarm_finish was refused/.test(e.text));
+			try {
+				await c.start();
+				await until(
+					() => question() !== undefined && parked(c, "worker-1") && parked(c, "verifier"),
+					40_000,
+					"the question",
+				);
+				const asked = `#${question()!.seq}`;
+				const got = await docs.postBy("worker-1");
+				await rounds();
+				expect(woken).toEqual([
+					`@coordinator every member has stopped, and only what comes from outside this run will wake anyone. What they posted since you last read the board is above. worker-1 waits for tester's answer to ${asked}, from outside this run. If the work needs that, say in a line what you wait for and end your turn: do not ask again. If it does not, @mention who can go on without it, or call swarm_finish, which says what is missing if anything is.`,
+				]);
+				const blocked = (await c.finish("Blocked", "tester has not answered")) as FinishRefusal;
+				expect(blocked.endTurn).toBe(true);
+				expect(blocked.refused).toContain(
+					`swarm_finish refused this once: @worker-1 waits for @tester's answer to ${asked}, from outside this run, and to finish ends the run. Your turn ends here: what comes wakes whoever waits for it, and the work goes on with it.`,
+				);
+				// As with a question to the user, a finish that is refused over and over neither ends the run nor presses anyone.
+				for (let i = 0; i < 4; i++) {
+					c.setSessionBusy(true);
+					expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("No member has landed a commit");
+					c.setSessionBusy(false);
+					await rounds();
+				}
+				expect([c.snapshot().phase, woken.length, pressed()]).toEqual(["running", 1, []]);
+				if (answers) {
+					await docs.member("tester").post({ ref: got.seq, text: "CSV" });
+					await until(() => c.board.entries.some((e) => e.from === "tester"), 10_000, "the answer");
+					await until(() => parked(c, "worker-1") && c.idle(), 30_000, "worker-1 to have read it");
+				} else await docs.end();
+				await rounds();
+				expect([pressed().map((e) => e.to), woken.length]).toEqual([[["worker-1"]], 1]);
+			} finally {
+				hook = undefined;
+				await c.stop();
+				await docs.end();
+			}
+		},
+		90_000,
+	);
+
+	it("tells the coordinator what it waits for from outside the run, and again once that changes", async () => {
+		const docs = await beside("/home/me/docs");
+		const woken: string[] = [];
+		const c: SwarmController = controller(repo(), {}, [], (e, o) => {
+			woken.push(e.at(-1)!.text);
+			if (o.triggerTurn) setTimeout(() => c.setSessionBusy(false), 0);
+		});
+		hook = () => ({ tool: "swarm_wait" });
+		const told = async () => {
+			for (let i = 0; i < 3; i++) {
+				c.runMonitor();
+				await sleep(150);
+			}
+			return woken.splice(0).filter((text) => text.startsWith("@coordinator every member has stopped"));
+		};
+		const tell = (...lines: string[]) => [["@coordinator every member has stopped, and", ...lines].join(" ")];
+		const only = "only what comes from outside this run will wake anyone.";
+		const nothing = "nothing else will wake anyone.";
+		const then =
+			"If the work needs that, say in a line what you wait for and end your turn: do not ask again. If it does not, @mention who can go on without it, or call swarm_finish, which says what is missing if anything is.";
+		const finish =
+			"Call swarm_finish, which says what is missing if anything is, or @mention who has to go on. If you wait for the user's answer, say so in a line and end your turn.";
+		let blog: Awaited<ReturnType<typeof beside>> | undefined;
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 40_000, "both to wait");
+			// What it asks the user, it asks in the session: the run does not wait for an answer on the board.
+			c.post({ text: "@user shall I ask someone else?" });
+			expect(await told()).toEqual(tell(nothing, finish));
+			const brief = c.post({ to: ["tester"], kind: "brief", text: "Read the PDF" });
+			const asked = c.post({ text: "@tester how long is it?" });
+			const handed = `#${brief.seq} is with tester, an agent outside this run, and has no result.`;
+			const waits = `You wait for tester's answer to #${asked.seq}, from outside this run.`;
+			expect(await told()).toEqual(tell(only, waits, handed, then));
+			expect(await told()).toEqual([]);
+			await docs.postBy("coordinator", "@tester how long is it?");
+			await docs.member("tester").post({ to: ["coordinator"], text: "Ten pages" });
+			await until(() => woken.includes("Ten pages"), 10_000, "the answer");
+			expect(await told()).toEqual(tell(only, handed, then));
+			// Its run is over: no result of its comes any more. The task's files say so on that round too.
+			const ended = shellRead(c, `tasks/${brief.seq}/wait`);
+			c.setSessionBusy(true);
+			await docs.end();
+			c.runMonitor();
+			expect(await Promise.race([ended, sleep(10_000)])).toBe("failed\n");
+			c.setSessionBusy(false);
+			const lost = `#${brief.seq} has no result, and none comes from tester, an agent outside this run.`;
+			expect(await told()).toEqual(tell(nothing, lost, finish));
+			expect(await told()).toEqual([]);
+			// It is told in the same way after a finish that was refused: what comes may bring what that lacked.
+			blog = await beside("/home/me/blog");
+			c.setSessionBusy(true);
+			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("No member has landed a commit");
+			const more = c.post({ to: ["tester"], kind: "brief", text: "Read this one" });
+			c.setSessionBusy(false);
+			const other = `#${more.seq} is with tester, an agent outside this run, and has no result.`;
+			expect(await told()).toEqual(tell(only, other, lost, then));
+			// Once that run is over as well, a finish waits for nothing more: it sees so by itself.
+			c.setSessionBusy(true);
+			await blog.end();
+			expect(await c.finish("Blocked", "tester is gone")).not.toHaveProperty("refused");
+		} finally {
+			hook = undefined;
+			await c.stop();
+			await docs.end();
+			await blog?.end();
 		}
 	}, 90_000);
 

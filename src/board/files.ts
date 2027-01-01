@@ -144,6 +144,8 @@ export interface SwarmFilesSource {
 		readonly guests: ReadonlyMap<string, string>;
 		/** The card of an agent of this host that is not up, or undefined when `id` is none. */
 		awayCard(id: string): AgentCard | undefined;
+		/** The member that `id` is a second name of, for what it writes here from another run (outside.ts twinName). */
+		sameAs?(id: string): string | undefined;
 	};
 	/** Take a post that another board hands over, as the text of a letter (outside.ts); the answer to it. */
 	take?(letter: string): string | Promise<string>;
@@ -172,6 +174,8 @@ const answer = (headers: [string, string][], note?: string) =>
 export const OUTSIDE_MARK = { attr: "outside", val: "yes" };
 /** And that of one which is not up and has a mailbox on this host. */
 export const MAILBOX_MARK = { attr: "mailbox", val: "yes" };
+/** And the member that it is, when this is the name of what that one writes from another run. */
+export const SAME_MARK = "same";
 
 /** Who the board's authors with no card are, for contacts/<name>. */
 const ABOUT: Record<string, string> = {
@@ -728,9 +732,14 @@ export function swarmFiles(src: SwarmFilesSource): {
 	};
 	/** agents/all/post is what the user writes to everyone in the run. No agent has the name, so agents/ does not list it. */
 	const everyone = dir(`/agents/${ALL}`, () => [office.postNode(`/agents/${ALL}/post`, ALL)]);
+	/** The marks of one outside the run: that it is, and which member, if it is one in another run. */
+	const marks = (id: string) => {
+		const same = src.outside?.sameAs?.(id);
+		return [OUTSIDE_MARK, ...(same ? [{ attr: SAME_MARK, val: same }] : [])];
+	};
 	const awayText = (id: string): string | undefined => {
 		const card = src.outside?.awayCard(id);
-		return card && contactOf([...cardToNdb(id, card), [OUTSIDE_MARK, MAILBOX_MARK]], card.pubkey) + awayStatus(id);
+		return card && contactOf([...cardToNdb(id, card), [...marks(id), MAILBOX_MARK]], card.pubkey) + awayStatus(id);
 	};
 	const listed = (path: string, children: () => Node[], other: (name: string) => Node | undefined): Node => ({
 		...dir(path, children),
@@ -766,7 +775,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 				{ attr: "pubkey", val: pubkey },
 			],
 			[{ attr: "description", val: about }],
-			...(guest ? [[OUTSIDE_MARK]] : []),
+			...(guest ? [marks(id)] : []),
 		];
 		return contactOf(entry, pubkey) + status;
 	};
@@ -774,7 +783,7 @@ export function swarmFiles(src: SwarmFilesSource): {
 	/** One outside the run: its card, with the mark that says so, and its projects. Its file has its status too, if it answers. */
 	const outsideText = (a: { id: string; card: AgentCard }) => {
 		const folders = (src.outside?.folders?.(a.id) ?? []).map((val) => ({ attr: "folder", val }));
-		return contactOf([...cardToNdb(a.id, a.card), [OUTSIDE_MARK, ...folders]], a.card.pubkey);
+		return contactOf([...cardToNdb(a.id, a.card), [...marks(a.id), ...folders]], a.card.pubkey);
 	};
 	const outsideContact = (a: { id: string; card: AgentCard }) =>
 		askedFile(`/contacts/${a.id}`, async () => outsideText(a) + (await src.outside!.status(a.id).catch(() => "")));
