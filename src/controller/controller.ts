@@ -152,6 +152,8 @@ export interface ControllerOptions {
 	onUserPost?: (entry: BoardEntry) => void;
 	/** The board or members changed. */
 	onNotice?: (text: string) => void;
+	/** Someone is there to read the notices and to answer. The run then waits for them rather than end unfinished by itself. */
+	userThere?: boolean;
 	/**
 	 * Asks the user about a new agent for the run (suggestions.ts), and returns what they say, or
 	 * undefined when they put it off. `signal` takes the question back. Without this there is no one to
@@ -501,6 +503,8 @@ export class SwarmController implements SwarmSource {
 	private lastRefusal: { turn: number; unmet: string } | undefined;
 	/** A finish for a blocker was refused while members were at work: the next one is not. */
 	private blockerDoubted = false;
+	/** What had been done (lastAct) when the run began to wait for the user (waitForUser): while that is all, nobody is pressed. */
+	private userDecides: string | undefined;
 	/** Refused finishes in a row with the same members' progress (their last post and the team head). */
 	private refusals = { progress: "", count: 0 };
 	/** The coordinator's posts in its current turn since a member last posted. */
@@ -2071,12 +2075,14 @@ export class SwarmController implements SwarmSource {
 	 * (tellLead). When it was, wake whoever can unblock it, with what the finish lacked: the coordinator
 	 * when members have changed something since the refusal (so it can try again), otherwise the members
 	 * the refusal names. At most STUCK_WAKES wakes in a run, never the same one twice with nothing changed
-	 * in between; after that the run ends as one that cannot go on. While an agent here waits for the answer
-	 * of the user, or of an agent outside the run, nobody is pressed for what may hang on it.
+	 * in between; after that the run ends as one that cannot go on, or waits for the user, if they are there.
+	 * While an agent here waits for the answer of the user, or of an agent outside the run, nobody is pressed
+	 * for what may hang on it.
 	 */
 	private async checkStuck(): Promise<void> {
 		const refused = this.stuck;
 		if (this.checkingStuck || this.ended || this.finishing || !this.settled()) return;
+		if (this.userDecides === this.lastAct) return;
 		if (this.phase !== "running" && this.phase !== "stalled") return;
 		this.checkingStuck = true;
 		try {
@@ -2095,6 +2101,7 @@ export class SwarmController implements SwarmSource {
 			// The reasons name members; without the @, the post wakes only those it is for.
 			const lacked = refused.gaps.map((g) => `- ${g.text.replace(/@([\w-]+)/g, "$1")}`).join("\n");
 			if (again || this.stuckWakes.length >= STUCK_WAKES) {
+				if (this.opts.userThere) return this.waitForUser("Nobody is at work, and the run waits for you.", refused.gaps);
 				const woken = this.stuckWakes.map((w) => names(w.who)).join(", then ");
 				await this.endStuck(
 					`swarm_finish was refused, then every member stopped with nothing left to wake them${woken ? `, and waking ${woken} with the reason changed nothing that lets it finish` : ""}`,
@@ -2109,6 +2116,28 @@ export class SwarmController implements SwarmSource {
 		} finally {
 			this.checkingStuck = false;
 		}
+	}
+
+	/** The session's last turn, and the last post of the user or a member: a word of the user's starts one of the two. */
+	private get lastAct(): string {
+		const post = this.board.entries.findLast((e) => e.from === USER || this.members.has(e.from));
+		return `${this.sessionTurn}:${post?.seq ?? 0}`;
+	}
+
+	/**
+	 * Tell the user that the run goes on only with a word of theirs, and what is missing. Until something is
+	 * done again, nobody is pressed for it.
+	 */
+	private waitForUser(why: string, gaps: Unmet[]): void {
+		this.userDecides = this.lastAct;
+		const missing = gaps.map((g) => `- ${g.text}`).join("\n");
+		this.opts.onNotice?.(
+			[
+				why,
+				...(missing ? [`Still missing:\n${missing}`] : []),
+				"Say here what is to be done, and the run goes on. Or end it with /swarm stop.",
+			].join("\n\n"),
+		);
 	}
 
 	/**
@@ -2150,7 +2179,8 @@ export class SwarmController implements SwarmSource {
 	 * monitor that finds no one at work and nothing missing. When something is, whoever can do it is woken
 	 * with what it is, at most STUCK_WAKES times for the same thing with the same work, and not again when
 	 * nothing came of it. After that the run ends as one that cannot go on. While it waits for the user, or
-	 * for an agent outside it, it only says so, once. With `timeUp` it ends now, whatever is missing.
+	 * for an agent outside it, it only says so, once, and so it does instead of ending when the user is there.
+	 * With `timeUp` it ends now, whatever is missing.
 	 */
 	private async endWhenDone(timeUp = false): Promise<void> {
 		const over = () => this.ended || this.stuckEnd || !(timeUp || this.settled());
@@ -2180,13 +2210,12 @@ export class SwarmController implements SwarmSource {
 				return;
 			}
 			const outside = gaps.filter((g) => !g.who.length);
-			if (!outside.length) {
-				await this.endStuck(
-					this.cannotGoOn() ?? "every member has stopped, and waking them did not bring what is missing",
-				);
+			const never = outside.length ? undefined : this.cannotGoOn();
+			if (never || !(outside.length || this.opts.userThere)) {
+				await this.endStuck(never ?? "every member has stopped, and waking them did not bring what is missing");
 				return;
 			}
-			const text = `Nobody is at work: the run waits.\n${lacking(outside)}\n\nWrite to an agent by its name, as in @${this.plan.members.find(isChildRole)?.id} …, or end the run with /swarm stop.`;
+			const text = `Nobody is at work: the run waits.\n${lacking(outside.length ? outside : gaps)}\n\nWrite to an agent by its name, as in @${this.plan.members.find(isChildRole)?.id} …, or end the run with /swarm stop.`;
 			if (text === this.waitsFor) return;
 			this.waitsFor = text;
 			this.board.postSync("system", { kind: "system", to: [USER], toOnly: true, text });
@@ -2903,7 +2932,8 @@ export class SwarmController implements SwarmSource {
 		// A run without a coordinator goes on or ends by what is missing (endWhenDone).
 		if (!this.opts.policy.keepGoing || this.lead === USER || (left !== undefined && left <= 0)) return;
 		// A refused finish is pending recovery (checkStuck): its wakes, which carry the reasons, or its end.
-		if (this.stuck) return;
+		// And a run that waits for the user is not sent on by this.
+		if (this.stuck || this.userDecides === this.lastAct) return;
 		// Everyone parked for a full monitor interval: send the coordinator back to work.
 		const quietFor = Math.min(now - this.lastNudgeAt, now - (this.board.entries.at(-1)?.ts ?? now));
 		if (!this.idle() || quietFor < (this.opts.monitorIntervalMs ?? 30_000)) return;
@@ -3078,11 +3108,13 @@ export class SwarmController implements SwarmSource {
 	 * check finds something missing (finishCheck). A blocker overrides both, and goes on the board and
 	 * into results.json; while a member is in a turn, though, or something may still come from the user or
 	 * from outside the run, only the second time, since a blocker is what stops all useful work: a small
-	 * model gave one for work that a member was about to land. Once the final round of a timed run has begun,
-	 * a finish is always accepted.
+	 * model gave one for work that a member was about to land. And while the user is there, it is theirs to
+	 * judge, unless they asked for something in this turn (`userAsked`): often it is an answer that they have
+	 * yet to give. They are told it, and the run waits for them. Once the final round of a timed run has
+	 * begun, a finish is always accepted.
 	 * Only one finish is accepted: a second call, in the same turn or later, is refused.
 	 */
-	async finish(summary: string, blocker?: string): Promise<RunResults | FinishRefusal> {
+	async finish(summary: string, blocker?: string, userAsked = false): Promise<RunResults | FinishRefusal> {
 		if (this.finishing || this.ended)
 			return { refused: "swarm_finish was already called and the run is ending. Do not call it again." };
 		this.finishing = true;
@@ -3110,6 +3142,17 @@ export class SwarmController implements SwarmSource {
 					...(rest.length ? [`Still missing:\n${rest.join("\n")}`] : []),
 					"If the blocker stands then, call swarm_finish again with it.",
 				].join("\n\n"),
+			};
+		}
+		if (reason && this.opts.userThere && !userAsked && (early || unmet.length)) {
+			this.finishing = false;
+			this.stuck = undefined;
+			if (atWork.length) this.wakeWhenIdle = true;
+			this.waitForUser(`@${this.lead} wants to end the run before its work is done: ${reason}`, gaps);
+			return {
+				endTurn: true,
+				refused:
+					"swarm_finish refused: the work is not done, and only the user ends the run without it. They have been told why you want to. Your turn ends here, and the run waits: what they answer wakes you. Act on it then, or finish with the blocker if they say so.",
 			};
 		}
 		const blockerHint =
@@ -3142,12 +3185,19 @@ export class SwarmController implements SwarmSource {
 				progress,
 				count: busy || open.length ? 0 : this.refusals.progress === progress ? this.refusals.count + 1 : 1,
 			};
-			const why =
-				this.cannotGoOn() ??
-				(this.refusals.count >= REFUSALS_WITHOUT_PROGRESS
+			const tries =
+				this.refusals.count >= REFUSALS_WITHOUT_PROGRESS
 					? `swarm_finish was refused ${this.refusals.count} times in a row, and no member posted or landed anything in between`
-					: undefined);
+					: undefined;
+			const why = this.cannotGoOn() ?? (this.opts.userThere ? undefined : tries);
 			if (why) return { refused: stuckNote(await this.endStuck(why)), endTurn: true };
+			if (tries) {
+				this.waitForUser(`The run does not get on: ${tries}.`, gaps);
+				return {
+					refused: `swarm_finish refused again: ${key} The user has been told, and your turn ends here. What they say, or a member's post to you, wakes you.`,
+					endTurn: true,
+				};
+			}
 			if (this.lastRefusal?.turn === this.sessionTurn && this.lastRefusal.unmet === key) {
 				return {
 					refused: `swarm_finish refused again, and nothing has changed: ${key} Your turn ends here. Members' posts to you will wake you; finish once they have landed and the verifier has reported. ${blockerHint}`,

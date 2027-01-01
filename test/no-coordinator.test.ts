@@ -84,7 +84,13 @@ function folder(git = true): string {
 	return cwd;
 }
 
-type Options = { git?: boolean; policy?: Partial<SwarmPolicy>; monotonic?: () => number; session?: string };
+type Options = {
+	git?: boolean;
+	policy?: Partial<SwarmPolicy>;
+	monotonic?: () => number;
+	session?: string;
+	userThere?: boolean;
+};
 /** What the session's agent was given of the board's, and the turn that this starts. */
 type Given = { posts: BoardEntry[]; triggerTurn: boolean; resumed?: string };
 
@@ -92,7 +98,7 @@ type Given = { posts: BoardEntry[]; triggerTurn: boolean; resumed?: string };
  * A run with no coordinator, whose monitor looks often. It keeps what the user's session is told. The
  * test is that session: it says when a turn of its starts and ends (setSessionBusy).
  */
-function run(team: string[], { git = true, policy, monotonic, session }: Options = {}) {
+function run(team: string[], { git = true, policy, monotonic, session, userThere = false }: Options = {}) {
 	const cwd = folder(git);
 	const role = (id: string) => (id === "verifier" ? ("verifier" as const) : ("worker" as const));
 	const plan = buildPlan(
@@ -118,6 +124,7 @@ function run(team: string[], { git = true, policy, monotonic, session }: Options
 		finishGraceMs: 300,
 		...(monotonic ? { monotonic } : {}),
 		onNotice: (text) => notices.push(text),
+		userThere,
 		onEnd: (r) => ends.push(r),
 		onSessionPosts: (posts, turn) => given.push({ posts, ...turn }),
 	});
@@ -546,6 +553,30 @@ describe("a run without a coordinator, with real Pi members", () => {
 			/^The swarm stopped because it cannot go on: every member has stopped, and waking them did not bring what is missing\.\n\nStill missing for a finish:\n- #1 has no result: @worker-1 goes on with it.*\n- #2 has no result: @worker-2 /,
 		);
 		expect(r.notices).toEqual([]);
+	}, 90_000);
+
+	it("waits for the user who is there when nothing comes of asking, and goes on with what they say", async () => {
+		const r = run(["worker-1"], { userThere: true });
+		todo = {
+			"worker-1": [
+				{ call: says("Started") },
+				{ when: () => r.by("user", "message").length > 0, ...r.land() },
+				{ call: result("reader.py reads the rows.") },
+			],
+		};
+		await r.c.start();
+		await until(() => r.notices.length > 0);
+		expect(r.notices[0]).toMatch(
+			/^Nobody is at work: the run waits\.\n- #1 has no result: [\s\S]*\n\nWrite to an agent by its name, as in @worker-1 …, or end the run with \/swarm stop\.$/,
+		);
+		expect(r.asked()).toHaveLength(1);
+		// The monitor looks again, more than once.
+		await new Promise((r) => setTimeout(r, 700));
+		expect(r.notices).toHaveLength(1);
+		expect(r.ends).toEqual([]);
+		r.c.board.postSync("user", { to: ["worker-1"], text: "read it from rows.csv" });
+		await until(() => r.ends.length > 0);
+		expect(r.ends[0]).toMatchObject({ outcome: "done" });
 	}, 90_000);
 
 	it("waits for the user while a brief is refused or a question to them is open, and says so once", async () => {

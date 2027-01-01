@@ -3637,6 +3637,97 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 90_000);
 
+	it("leaves a blocker to the user who is there: the run waits for what they say", async () => {
+		const notices: string[] = [];
+		const c = controller(repo(), {}, [], undefined, undefined, {
+			finishGraceMs: 300,
+			userThere: true,
+			onNotice: (m) => notices.push(m),
+		});
+		hook = (r) => (r.member === "coordinator" ? undefined : { tool: "swarm_wait" });
+		const blocker = "Only the user has the telephone number";
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "park");
+			c.setSessionBusy(true);
+			expect(await c.finish("Done")).toMatchObject({ refused: expect.stringContaining("the work is not done yet") });
+			const r = (await c.finish("Stopped", blocker)) as FinishRefusal;
+			expect(r.endTurn).toBe(true);
+			expect(r.refused).toMatch(
+				/^swarm_finish refused: the work is not done, and only the user ends the run without it\./,
+			);
+			expect(notices).toEqual([
+				expect.stringMatching(
+					/^@coordinator wants to end the run before its work is done: Only the user has the telephone number\n\nStill missing:\n- [\s\S]*Or end it with \/swarm stop\.$/,
+				),
+			]);
+			c.setSessionBusy(false);
+			const said = c.board.entries.length;
+			for (let i = 0; i < 4; i++) {
+				c.runMonitor();
+				await sleep(150);
+			}
+			// Nobody is pressed for what is missing, the refused finish before it notwithstanding.
+			expect(c.board.entries).toHaveLength(said);
+			expect(notices).toHaveLength(1);
+			expect(c.snapshot().phase).toBe("running");
+			// The user answers the member itself, which tells no coordinator what it did with that: it is told.
+			const wakes = () => c.snapshot().members.find((m) => m.id === "worker-1")!.wakes;
+			const before = wakes();
+			c.board.postSync("user", { to: ["worker-1"], text: "it is 555-0100" });
+			await until(() => parked(c, "worker-1") && wakes() > before, 20_000, "the answer to be read");
+			await until(() => {
+				c.runMonitor();
+				return c.board.entries.length > said + 1;
+			});
+			expect(c.board.entries.at(-1)).toMatchObject({ from: "system", to: ["coordinator"] });
+			expect(c.board.entries.at(-1)!.text).toMatch(
+				/^@coordinator every member has stopped, and nothing else will wake/,
+			);
+			expect(notices).toHaveLength(1);
+			c.setSessionBusy(false);
+			// They say that it ends so.
+			c.setSessionBusy(true);
+			const ended = (await c.finish("Stopped", blocker, true)) as RunResults;
+			expect(ended.earlyFinish).toMatchObject({ blocker });
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 90_000);
+
+	it("with keepGoing, sends a run that waits for the user back to work only once they have said something", async () => {
+		let skew = 0;
+		const c = controller(repo(), { keepGoing: true }, [], undefined, undefined, {
+			finishGraceMs: 300,
+			userThere: true,
+			clock: () => Date.now() + skew,
+		});
+		hook = (r) => (r.member === "coordinator" ? undefined : { tool: "swarm_wait" });
+		const nudges = () => c.board.entries.filter((e) => e.text.startsWith("There is still time left")).length;
+		// A round of the monitor, long enough after the last one for a nudge.
+		const round = () => {
+			skew += 61_000;
+			c.runMonitor();
+		};
+		try {
+			await c.start();
+			await until(() => parked(c, "worker-1") && parked(c, "verifier"), 30_000, "park");
+			c.setSessionBusy(true);
+			expect(await c.finish("Stopped", "Only the user has the number")).toMatchObject({ endTurn: true });
+			c.setSessionBusy(false);
+			for (let i = 0; i < 2; i++) round();
+			expect(nudges()).toBe(0);
+			c.setSessionBusy(true);
+			c.setSessionBusy(false);
+			round();
+			expect(nudges()).toBe(1);
+		} finally {
+			hook = undefined;
+			await c.stop();
+		}
+	}, 60_000);
+
 	it("only one swarm_finish is accepted, even two at once", async () => {
 		const cwd = repo();
 		const c = controller(cwd, {}, [], undefined, undefined, { finishGraceMs: 300 });
@@ -4327,6 +4418,7 @@ describe("SwarmController with real Pi children", () => {
 				verifierOnWake: (r: Parameters<Script>[0]) => ReturnType<Script> | undefined,
 				policy: Partial<SwarmPolicy> = {},
 				clock?: () => number,
+				userThere = false,
 			) {
 				const cwd = mkdtempSync(join(tmpdir(), "swarm-norepo-"));
 				const notices: string[] = [];
@@ -4335,6 +4427,7 @@ describe("SwarmController with real Pi children", () => {
 					finishGraceMs: 300,
 					plan: folderTeam(),
 					onNotice: (m) => notices.push(m),
+					userThere,
 					...(clock ? { clock } : {}),
 				});
 				hook = (r) => {
@@ -4397,6 +4490,39 @@ describe("SwarmController with real Pi children", () => {
 					expect(notices.at(-1)).toContain("Still missing for a finish:\n- @verifier's sign-off");
 					expect(results(c).cannotGoOn.reason).toBe(why);
 					expect(results(c).outcome).toBe("stopped");
+				} finally {
+					hook = undefined;
+					await c.stop();
+				}
+			}, 90_000);
+
+			it("waits for the user when they are there, tells them once in each turn, and presses nobody meanwhile", async () => {
+				const { c, notices, wakes } = await stuckRun(() => undefined, {}, undefined, true);
+				const rounds = async () => {
+					for (let i = 0; i < 3; i++) {
+						c.runMonitor();
+						await sleep(150);
+					}
+				};
+				try {
+					await monitored(c, () => notices.length > 0, "the user to be told");
+					expect(notices).toEqual([
+						expect.stringMatching(
+							/^Nobody is at work, and the run waits for you\.\n\nStill missing:\n- @verifier's sign-off [\s\S]*\n\nSay here what is to be done, and the run goes on\. Or end it with \/swarm stop\.$/,
+						),
+					]);
+					const said = c.board.entries.length;
+					await rounds();
+					// What the user says starts a turn of the coordinator's, and nothing comes of it.
+					c.setSessionBusy(true);
+					await rounds();
+					expect(notices).toHaveLength(1);
+					c.setSessionBusy(false);
+					await rounds();
+					expect(notices).toHaveLength(2);
+					expect(c.board.entries).toHaveLength(said);
+					expect(c.snapshot().members.find((m) => m.id === "verifier")!.wakes).toBe(wakes + 1);
+					expect(c.snapshot().phase).toBe("running");
 				} finally {
 					hook = undefined;
 					await c.stop();
@@ -4755,6 +4881,37 @@ describe("SwarmController with real Pi children", () => {
 				expect(last.refused).toContain("check the work yourself (run its tests and the program) before you merge it");
 				expect(last.refused).not.toContain("budget");
 				expect(c.snapshot().phase).toBe("stopped");
+			} finally {
+				hook = undefined;
+				await c.stop();
+			}
+		}, 60_000);
+
+		it("swarm_finish refused as often waits for the user who is there", async () => {
+			const notices: string[] = [];
+			const c = controller(repo(), {}, [], undefined, undefined, {
+				finishGraceMs: 300,
+				userThere: true,
+				onNotice: (m) => notices.push(m),
+			});
+			hook = (r) => (r.member === "coordinator" ? undefined : idle(r));
+			const refuse = async () => {
+				c.setSessionBusy(true);
+				return (await c.finish("Verified")) as FinishRefusal;
+			};
+			try {
+				await c.start();
+				await until(() => allParked(c), 30_000, "members parked");
+				for (let i = 0; i < 2; i++) expect((await refuse()).endTurn).toBeUndefined();
+				expect(notices).toEqual([]);
+				const last = await refuse();
+				expect(last).toMatchObject({ endTurn: true, refused: expect.stringMatching(/^swarm_finish refused again: /) });
+				expect(notices).toEqual([
+					expect.stringMatching(
+						/^The run does not get on: swarm_finish was refused 3 times in a row, .*\n\nStill missing:/,
+					),
+				]);
+				expect(c.snapshot().phase).toBe("running");
 			} finally {
 				hook = undefined;
 				await c.stop();

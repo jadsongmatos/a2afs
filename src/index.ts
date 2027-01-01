@@ -226,8 +226,15 @@ export interface LiveSwarm extends SwarmSource {
 	snapshot(): SwarmSnapshot;
 	start(): Promise<void>;
 	stop(): Promise<Ended>;
-	/** Ends the run, or refuses (a timed run before its time warning, with no blocker given). */
-	finish(summary: string, blocker?: string): Promise<Ended | { refused: string; endTurn?: boolean }>;
+	/**
+	 * Ends the run, or refuses (a timed run before its time warning, with no blocker given). `userAsked`: the user has
+	 * asked for something in this turn.
+	 */
+	finish(
+		summary: string,
+		blocker?: string,
+		userAsked?: boolean,
+	): Promise<Ended | { refused: string; endTurn?: boolean }>;
 	/** Milliseconds left in a timed run; undefined without a time limit. */
 	timeLeftMs?(): number | undefined;
 	stopMember(id: MemberId): Promise<string>;
@@ -288,6 +295,7 @@ export type SwarmFactory = (
 		| "onAlert"
 		| "onUserPost"
 		| "onNotice"
+		| "userThere"
 		| "onSuggestion"
 		| "onIntroduction"
 		| "onEnd"
@@ -1205,6 +1213,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				onAlert,
 				onUserPost: (e) => onUserPost(e, ctx.cwd),
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
+				userThere: ctx.hasUI,
 				...(ctx.hasUI ? { onSuggestion, onIntroduction } : {}),
 				onEnd,
 				...(coordinated
@@ -1577,13 +1586,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				blocker: Type.Optional(
 					Type.String({
 						description:
-							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work. Left out otherwise",
+							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work. An answer that the user has not given yet is none: tell them what you need and end your turn. Left out otherwise",
 					}),
 				),
 			}),
 			executionMode: "sequential",
 			async execute(_id, params) {
-				const r = await needLive().finish(params.summary, params.blocker);
+				const r = await needLive().finish(params.summary, params.blocker, userAsked);
 				if ("refused" in r) {
 					refresh();
 					if (r.endTurn) turnEnd ??= r.refused.split("\n")[0];

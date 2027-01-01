@@ -104,6 +104,8 @@ function fakeFactory(
 		drafts?: Parameters<LiveSwarm["post"]>[0][];
 		/** The work that the coordinator's teammates have not opened to it. */
 		closed?: ReturnType<NonNullable<LiveSwarm["closed"]>>;
+		/** Whether the user had asked for something, at each swarm_finish. */
+		userAsked?: (boolean | undefined)[];
 		teamBranch?: string;
 		secondNames?: [string, boolean][];
 	} = {},
@@ -153,7 +155,8 @@ function fakeFactory(
 				return { totals: { ...ZERO_USAGE }, outcome: "stopped" };
 			},
 			// A timed run (seen.leftMs) refuses to finish without a blocker, as the controller does.
-			finish: async (summary, blocker) => {
+			finish: async (summary, blocker, userAsked) => {
+				seen.userAsked = [...(seen.userAsked ?? []), userAsked];
 				if (seen.refusal && !blocker) return seen.refusal;
 				if (seen.leftMs !== undefined && !blocker) return { refused: "swarm_finish refused: keep going" };
 				log.push(`finish ${summary}${blocker ? ` (blocker: ${blocker})` : ""}`);
@@ -698,6 +701,21 @@ describe("extension wiring", () => {
 		const done = await f.tool("swarm_finish", { summary: "stopped", blocker: "provider down" });
 		expect(done.content[0]?.text).toContain("finished (done)");
 		expect(f.log).toContain("finish stopped (blocker: provider down)");
+	});
+
+	it("leaves a blocker to the user who is there, and tells the swarm what they asked for in the turn", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		expect(f.seen.opts!.userThere).toBe(true);
+		f.seen.refusal = { refused: "swarm_finish refused: the work is not done" };
+		const finish = () => f.tool("swarm_finish", { summary: "stopped" });
+		await finish();
+		await f.handlers.get("input")!({ text: "then stop here", source: "interactive" }, f.ctx);
+		await finish();
+		// The next turn is not theirs.
+		f.handlers.get("agent_settled")!({}, f.ctx);
+		await finish();
+		expect(f.seen.userAsked).toEqual([false, true, false]);
 	});
 
 	it("an untimed swarm keeps the sign-off rule and plain wakes", async () => {
