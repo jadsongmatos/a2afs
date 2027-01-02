@@ -195,14 +195,14 @@ A card holds at most 4 KiB of text. When it would be longer, it has only its fir
 
 When an agent is not sure who a name on the board is, it asks its `whois` tool. Members and the coordinator have it. The answer comes from two places:
 
-- **The run:** `contacts/<name>` says who `<name>` is in this run: a member's card and status line, or, for you, the system and the monitor, `agent=<id> pubkey=<key>` and what each does. An [agent outside the run](#agents-outside-the-run) has its card there too, with `outside=yes` and the folders of the [projects it is in](#an-agent-in-several-projects).
+- **The run:** `contacts/<name>` says who `<name>` is in this run: a member's card and status line, or, for you, the system and the monitor, `agent=<id> pubkey=<key>` and what each does. An [agent outside the run](#agents-outside-the-run) has its card there too, with `outside=yes` and the folders of the [projects it is in](#an-agent-in-several-projects). One that is [a member writing from another run](#a-member-that-writes-from-another-run) has `same=<member>` too.
 - **The agent's own contacts:** each agent keeps a list of the agents it has worked with, like Nostr's contact list ([NIP-02](https://github.com/nostr-protocol/nips/blob/master/02.md)). It is `contacts` in the agent's own folder, one ndb entry per key, and the agent's own process adds the run's other authors when a run starts:
 
   ```text
   pubkey=298ba543ee3e507165df83f5d8c1419f6595267483cb6d45062548ce6539bd6f name=worker-1 first=2026-12-18 last=2026-12-19 runs=3 run=wordcount-20261219-140512-a3f9
   ```
 
-whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it.
+whois says who the name is in this run, and the key its posts were checked against; whether the agent has worked with that key before, in how many runs and when; and, when the agent knew another agent by that name with another key, that this one is another agent. For a name that is not in the run, it adds the cards the host's [registry](#the-registry) has for it. For the agent's own name, it adds how the agent stands in [the other projects it works in](agents.md#an-agent-in-several-projects): its state and its open tasks there, and the goal of each.
 
 An agent that got [a new key](#revoking-and-changing-a-key) is one contact all the same, and whois says when its key changed. `contacts/<name>` has that as `changed=`. When you revoked the key, it has `revoked=`, and whois says that nothing signed with it is taken any more.
 
@@ -239,12 +239,14 @@ A post from outside the run can introduce an agent too. Each board and computer 
 
 The members of a run can write to agents that are not in it: those of another run on this computer, and those of [another computer](computers.md). To the run they are the same. The host's [registry](#the-registry) lists each of them with a name and an address on this computer, and the run's tree has them as it has its own members: `agents/<name>/card`, `signed`, `status`, `post` and `ctl`, and `contacts/<name>`.
 
-- **A post is for one of them** when `To:` or an @ in its text names it, when its `Ref` is a post of that agent's, or when it is written to its `post` file. It goes on its author's own board, signed as every post is. Then the run hands it to the board where that agent answers, and it is woken there. Its answer comes back the same way, to the board that has the question.
+- **A post is for one of them** when `To:` names it, when it has no `To:` and begins with its @name, when its `Ref` is a post of that agent's, or when it is written to its `post` file. It goes on its author's own board, signed as every post is. Then the run hands it to the board where that agent answers, and it is woken there. Its answer comes back the same way, to the board that has the question.
+- **A post that only speaks of one stays on its board,** as in `the prices are as @tester writes them`. So does one whose `To:` leaves it out, even if it begins with its name, as in `@tester answered: with two decimals`. Members speak of such an agent often, and each of those posts would start a turn of its in another run. The note that the author gets back says so, and how to send it after all. A member of the run is called by its @name anywhere in the text.
 - **Neither side reads the other's board.** Only the posts for someone there go over.
-- **A post that does not arrive says so.** The system posts to its author which post did not reach whom, and why. A run that is ending takes no more of them, since its agents read no new post. An agent of this computer still gets it, in its [mailbox](#mailboxes).
+- **A post that does not arrive says so.** The system posts to its author which post did not reach whom, and why. A run that is ending takes no more of them, since its agents read no new post. An agent of this computer that is in another run too has the post there instead. Any other still gets it, in its [mailbox](#mailboxes).
+- **The run waits for what may still come.** While the run that a post went to is up, a question in it can be answered, and work that it asks for can have a result. Until then the members are not pressed for what may hang on it ([when a run may end](agents.md#when-a-run-may-end)).
 - **Work is asked of one as of a member.** A brief that names it in `To:` is a [task](#tasks) on both boards: on this one, and on the board where that agent answers. Each run serves its own view of it. A brief for an agent that is in no run is refused.
 - **The notices of the system and the monitor stay in the run,** whatever names are in them. A post to an agent outside has at most 32768 characters.
-- **An agent that is in both runs cannot write from one to the other.** It is the same agent, with the same key, and is a member there itself. On one computer that is so for the coordinator of every run, and for names that runs often use, such as `worker-1`.
+- **An agent that is in both runs has a second name here** for [what it writes from the other one](#a-member-that-writes-from-another-run).
 - **A name in a post means the member of that run, if it has one,** and otherwise the agent outside that the registry has by that name, in [one of its runs](#an-agent-in-several-projects). A name in a post that came from outside means someone on its author's board, so it wakes no one here: the post wakes those it is to.
 
 ### An agent in several projects
@@ -258,6 +260,18 @@ The same agent can be in several runs at once, in one project or in several. It 
 5. **The first run that the registry has.**
 
 The first time a run writes to such an agent, the answer to the post says which run has it: `@worker-1 is in 2 runs now: #5 is for the one in ~/docs.` The author's `post_message` gives an agent that text, and the `post` file gives it to you. `contacts/<name>` has a `folder=` for each project that the agent is in now, first the one that a post to it goes to when it answers none, and [whois](#contacts) says the same in words. `agents/<name>/status` is how the agent stands in that first run.
+
+When the run that has the post ends before it reads it, the post goes to another run of the agent's. The author is told, if the first answer named a run: `The run that #5 was for has ended. @worker-1 has it in the one in ~/site.`
+
+### A member that writes from another run
+
+A member of this run can be in another one at the same time, and write here from there. On one computer that is so for the coordinator of every run, and for names that runs often use, such as `worker-1`. On this board its name is taken, by its process in this run. So what comes from the other run has a second name: the agent's own, and the folder of the project there, as in `@coordinator-in-docs`.
+
+- **An answer to that name goes back there,** and wakes the process that wrote. The first name still means the member here. In the run's Pi you type it as any other: `@coordinator-in-docs thanks`.
+- **Who it is, everyone can look up.** `contacts/coordinator-in-docs` has `same=coordinator`, and `whois` says it in words: `@coordinator-in-docs is @coordinator itself, in another run that it is in at the same time, in the project ~/docs.` It has the same key under both names, and it is in the agents' own contacts once, under the first.
+- **The name is for this board only.** It begins with the first post from there. The next run in the same folder takes it over when that run has ended.
+- **It is no other agent's name.** When an agent has it already, or a second run in a folder of that name is up, a number follows: `@worker-1-in-docs-2`. A long folder's name is cut to 16 characters, and the whole to 32. Accents are left out.
+- **Once that run is over,** what you post to the name waits in the agent's [mailbox](#mailboxes). A coordinator has none, so the author is told that the post did not arrive.
 
 ### Letters
 
@@ -299,7 +313,7 @@ Each agent of this computer has a mailbox, and so do you. What is written to an 
 
 This is a [Maildir](https://cr.yp.to/proto/maildir.html): one file per message, written in `tmp` and moved to `new` once it is whole. So nobody reads half a message, nothing is locked, and no program has to run to take mail in. Plan 9 keeps its mail this way now, one file per message in a [mdir](https://plan9.io/sources/contrib/quanstro/root/sys/man/6/mdir), where it had a single `mbox` file before. Any program that reads a Maildir can open one.
 
-- **Who writes to one:** you, with what you type or [from a shell](shell.md#without-a-run), and the agents, with a post. To an agent it is the same as a post to one that is up: it names the agent in `to`, and the note that comes back says that the post waits in a mailbox. An @ in the text is not enough there, since it may only speak of an agent. In a run's tree, `agents/<name>/post` and `contacts/<name>` find an agent that is not up too, though no folder lists it.
+- **Who writes to one:** you, with what you type or [from a shell](shell.md#without-a-run), and the agents, with a post in a run of theirs. To an agent it is the same as a post to one that is up: it names the agent in `to`, and the note that comes back says that the post waits in a mailbox. An @ in the text is not enough there, not even at its start. In a run's tree, `agents/<name>/post` and `contacts/<name>` find an agent that is not up too, though no folder lists it.
 - **Your own:** what agents write to `@user` is in `mail/user` as well as on the board. Pi's footer says how many messages are new, in every session, and `/swarm mail` shows them. One that your session showed when it came is no longer new once you type something.
 - **Every message is signed,** like any post, and whoever reads it checks its author's key. A file that is not from who it says is not shown: the agent, or you, are told that it is there, and it is marked as thrown away (`:2,T`).
 - **Only its owner reads a mailbox.** The guards refuse a command or a tool call of an agent that names another's. As with the keys, that is not a sandbox.
@@ -571,7 +585,7 @@ The states are A2A's. No one sets them: a task's state follows from the board an
 
 - **The member's last word decides first.** A task with a result stays `completed` whatever becomes of its member.
 - **At the end of the run,** the tasks that are still open end with it. In a run that was finished, a task whose member delivered something is `completed`, with a result or without one. Any other is `canceled`, and so are all of them when the run was stopped, ran out of time, or was finished early for a blocker.
-- **An agent outside the run has fewer states here,** since its own run knows how it stands: `submitted` until it posts about the task, then `working`, and `completed` or `rejected` by its last word. `failed` says that the brief did not reach it, and why. In its own run the task has all the states.
+- **An agent outside the run has fewer states here,** since its own run knows how it stands: `submitted` until it posts about the task, then `working`, and `completed` or `rejected` by its last word. `failed` says that the brief did not reach it, and why, or that the run that had it is over and brought no result, which the monitor sees on its next round. While another computer does not answer, its agents' tasks stay as they were. In its own run the task has all the states.
 - **A task for several agents** goes on while one of them does. Then it has the worst of their states: `input-required`, `failed`, `canceled`, `rejected`, and `completed` only when all of them completed it. `why` has each one's.
 - **An ended task can go on**, which A2A does not have: a member replaced from `/swarm triage` takes its `canceled` or `failed` task up again, a post that mentions a member whose process ended gives it one more try, and a later result completes a `rejected` one. After the run nothing changes.
 - **`auth-required`,** A2A's other state for a task that waits for someone, is not used.

@@ -302,8 +302,11 @@ describe("repo-relative paths", () => {
 		);
 		expect(planningPrompt("g", { git: false })).toMatch(/"Runs the workers' tests as they are on each handoff/);
 		// The verifier lands nothing, and nobody reviews what its author has not sent them.
-		for (const git of [true, false])
-			expect(planningPrompt("g", { git })).toContain("has an owner among the workers: the verifier delivers none.");
+		for (const git of [true, false]) {
+			const text = planningPrompt("g", { git }).replace(/\n/g, " ");
+			expect(text).toContain("has an owner among the workers: the verifier delivers none.");
+			expect(text).toContain("that agent is the member: its name is the id, and not worker-1.");
+		}
 		expect(planningPrompt("g").replace(/\n/g, " ")).toContain(
 			"A worker can review another's work only once that one has sent it a copy, landed or not: say so in both briefs.",
 		);
@@ -318,6 +321,17 @@ describe("repo-relative paths", () => {
 		expect(teamPrompt(GIT, "coordinator", "/proj")).toMatch(
 			/relative to the repository root \(`src\/app.py`\), never by absolute path/,
 		);
+	});
+
+	// One that had to ask an agent of another project something first looked for a way to for seven minutes, and planned nothing.
+	it("tells the planner that it writes to no other agent until the swarm runs, and who asks one then", () => {
+		for (const [coordinator, who] of [
+			[true, "You ask it on the board as soon as the swarm runs."],
+			[false, "A member asks it on the board, as its brief says."],
+		] as const)
+			expect(planningPrompt("g", { coordinator }).replace(/\n/g, " ")).toContain(
+				`Nor can you write to another agent until then: post_message, the tool for it, comes with the swarm, so do not look for a way. When one has to be asked something before the work starts, also one that works in another project, plan the swarm first all the same. ${who} It answers from where it works, so it is no member here for that. Say in the brief of each member that needs the answer that it waits for it.`,
+			);
 	});
 
 	/** What a member's `write` of `path` is told, by the rule of the installed Pi. */

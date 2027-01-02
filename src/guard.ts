@@ -405,14 +405,20 @@ function gitWords(words: Word[]): string[] | undefined {
 	return asFar(words.slice(k));
 }
 
-/** The user's commands about keys (keys/session.ts), as a command that starts a Pi of its own could give them. */
-const KEY_COMMANDS = /\/swarm[\s\\'"]+(?:revoke|new-key)\b/;
+/**
+ * The user's commands about keys (keys/session.ts) and the one that makes an agent (clone.ts), as a command that
+ * starts a Pi of its own could give them.
+ */
+const USERS_COMMAND = /\/swarm[\s\\'"]+(revoke|new-key|clone)\b/;
 
 /** Why a command names what only the user does, whichever agent runs it, or undefined. */
-const usersCommand = (command: string): string | undefined =>
-	KEY_COMMANDS.test(command)
-		? "Refused: /swarm revoke and /swarm new-key are the user's: only they say whose key is believed, in their own session, and no agent's command names them."
-		: undefined;
+function usersCommand(command: string): string | undefined {
+	const named = USERS_COMMAND.exec(command)?.[1];
+	if (!named) return undefined;
+	return named === "clone"
+		? "Refused: /swarm clone is the user's: only they make a new agent of another, in their own session, and no agent's command names it."
+		: "Refused: /swarm revoke and /swarm new-key are the user's: only they say whose key is believed, in their own session, and no agent's command names them.";
+}
 
 /**
  * For a session that is not a member's, such as the coordinator's: why a bash command names

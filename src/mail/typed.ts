@@ -18,20 +18,6 @@ import type { Registry } from "../registry.ts";
 import { USER } from "../types.ts";
 import { deliver, isAgent } from "./maildir.ts";
 
-/** The agents that a text names first, before its other words: none when it begins with anything else, or has nothing else. */
-export function addressees(text: string, known: (id: string) => boolean): string[] {
-	const name = /\s*@([a-z0-9-]+)[,:;.!?]?(?=\s|$)/iy;
-	const to: string[] = [];
-	let end = 0;
-	for (;;) {
-		const id = name.exec(text)?.[1]?.toLowerCase();
-		if (!id || !known(id)) break;
-		if (!to.includes(id)) to.push(id);
-		end = name.lastIndex;
-	}
-	return text.slice(end).trim() ? to : [];
-}
-
 /** Where each agent is up that the user writes to, by name. One that is not up is not in it. */
 export type Places = ReadonlyMap<string, AgentUp[]>;
 

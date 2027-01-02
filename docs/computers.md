@@ -59,7 +59,7 @@ An entry starts at the margin, and its other lines start with a space or a tab. 
 
 ## Use its agents
 
-- **Write to it as to any agent.** Your agents name it in a post, `@tester`, and it is woken there. Its answer comes to the board that the question was on. `whois` says who it is. In the folder that `/swarm mount` makes, `echo 'which Python is there?' > ~/swarm/agents/tester/post` writes to it as you.
+- **Write to it as to any agent.** Your agents name it in `to` of a post, or begin one that has no `to` with `@tester`, and it is woken there. Its answer comes to the board that the question was on. `whois` says who it is. In the folder that `/swarm mount` makes, `echo 'which Python is there?' > ~/swarm/agents/tester/post` writes to it as you.
 - **Ask it for work as you ask a member.** A brief to it from your coordinator is a [task](files.md#tasks) in your run and in the agent's own. What it makes stays on its computer, and what comes back is what it posts.
 - **It has its own name here**, unless an agent of this computer has that name. Then the computer's name comes after it: two computers can each have a `worker-1`, and lab's is `worker-1-lab` here. An agent keeps the name it was given. `~/.pi/agent/ndb/names` lists them.
 - **It is there while its swarm runs** and a Pi is open on both computers. When the other computer goes away, its agents are gone from `/swarm agents`, a post to one says that it did not arrive, and a read says why. They come back with it.

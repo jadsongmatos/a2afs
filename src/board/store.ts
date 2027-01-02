@@ -16,7 +16,7 @@ import { checkIntroduction } from "../introduction.ts";
 import type { Signed } from "../message.ts";
 import type { BoardRules } from "../policy.ts";
 import { ALL, type BoardEntry, type MemberId, type PostKind, type PostSignature, USER } from "../types.ts";
-import { parseMentions } from "./mentions.ts";
+import { addressees, parseMentions } from "./mentions.ts";
 import { NO_REVIEW, reviewIn, subjectWords } from "./review.ts";
 import { agentsIn, DUE_MAX, dueBy, goesBack, ownWords, type Work, withTask, workOf } from "./work.ts";
 
@@ -77,8 +77,8 @@ export interface OutsideNames {
 	keyOf(id: string): string | undefined;
 	/** Whether it is an agent of this host that is not up. What is posted to it goes to its mailbox. */
 	away(id: string): boolean;
-	/** The name of the one with this key, or undefined when none here has it. */
-	nameOf(key: string): string | undefined;
+	/** The name of the one with this key, or undefined when none here has it. `about` is a post that handed it work. */
+	nameOf(key: string, about?: number): string | undefined;
 }
 
 /** A task that an agent has, for the brief that asks another for a part of it or hands it on (work.ts). */
@@ -182,17 +182,23 @@ export class LocalBoard implements BoardBackend {
 	}
 
 	/**
-	 * Whom a post is for: explicit recipients plus @names in the text, minus the author. The @names are
-	 * the members', the user's, and those of the agents outside the run. In two kinds of post, one outside
-	 * is not taken from the text: a brief, which is for those its author named, and the notices of the
-	 * system and the monitor. Nor is the agent that a post introduces: the post is about it, not to it.
+	 * Whom a post is for: explicit recipients plus the members and the user that an @ in the text names,
+	 * minus the author. An agent outside the run is taken from the text only when that begins with its
+	 * @name and its author named no one (`named`): agents speak of one all the time, also to begin with, as in
+	 * "@tester answered: …", and each such post would wake it in its own run. In two kinds of post it is not
+	 * taken from the text at all: a brief, which is for those its author named, and the notices of the system
+	 * and the monitor. Nor is the agent that a post introduces: the post is about it, not to it.
 	 */
-	recipients(entry: Pick<BoardEntry, "from" | "to" | "text" | "kind" | "introduces">): MemberId[] {
+	recipients(
+		entry: Pick<BoardEntry, "from" | "to" | "text" | "kind" | "introduces">,
+		named: readonly MemberId[],
+	): MemberId[] {
 		const own = [...this.roster, USER];
-		const stays = entry.kind === "brief" || this.isNotice(entry.from);
-		const names = stays ? own : [...own, ...(this.outside?.names() ?? [])];
-		const named = parseMentions(entry.text, names).filter((id) => id !== entry.introduces);
-		const ids = [...entry.to, ...named];
+		const stays = named.length > 0 || entry.kind === "brief" || this.isNotice(entry.from);
+		const names = new Set(stays ? [] : [...own, ...(this.outside?.names() ?? [])]);
+		const first = addressees(entry.text, (id) => names.has(id));
+		const inText = [...first, ...parseMentions(entry.text, own)].filter((id) => id !== entry.introduces);
+		const ids = [...entry.to, ...inText];
 		return [...new Set(ids)].filter((id) => id !== entry.from && (own.includes(id) || this.isOutside(id)));
 	}
 
@@ -473,7 +479,7 @@ export class LocalBoard implements BoardBackend {
 			...(work.copy ? { copy: work.copy } : {}),
 			...(work.share ? { share: work.share } : {}),
 		};
-		if (!draft.toOnly) entry.to = this.recipients({ ...entry, text: this.wordsOf(author, { ...draft, text }) });
+		if (!draft.toOnly) entry.to = this.recipients({ ...entry, text: this.wordsOf(author, { ...draft, text }) }, named);
 		if (entry.kind === "brief" && !entry.to.length)
 			throw new Error("Post not sent: a brief asks an agent for work. Name the agent in to, and post again.");
 		const only = draft.toOnly || draft.mentionsOnly;

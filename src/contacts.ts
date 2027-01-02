@@ -26,7 +26,7 @@ import { homeOf } from "./home.ts";
 import { CHANGED, KeyChanges, REVOKED } from "./keys/changes.ts";
 import { inWords, onDay, RevokedKeys } from "./keys/revoked.ts";
 import { alone } from "./lock.ts";
-import { attrValue, attrValues, formatNdb, parseNdb } from "./ndb.ts";
+import { attrValue, attrValues, type Entry, formatNdb, parseNdb } from "./ndb.ts";
 import { shownPath } from "./paths.ts";
 import { agentDir, type Registry } from "./registry.ts";
 
@@ -202,8 +202,11 @@ export function meetTeam(
 	return change(id, env, (had) => {
 		const next = new Map(had.map((c) => [c.pubkey, { ...c }]));
 		const today = day(now);
+		// A member has a second name too, for what it writes from another run (board/outside.ts): the first one counts.
+		const met = new Set([...people].flatMap(([name, pubkey]) => (name === id ? [pubkey] : [])));
 		for (const [name, pubkey] of people) {
-			if (name === id) continue;
+			if (met.has(pubkey)) continue;
+			met.add(pubkey);
 			const c = next.get(pubkey);
 			if (!c) next.set(pubkey, { pubkey, name, first: today, last: today, runs: 1, run: runId });
 			else if (c.run !== runId)
@@ -300,6 +303,18 @@ function itsProjects(folders: string[]): string {
 	return ` It is in ${folders.length} projects now: ${[first, ...more].join(", ")}. What you answer with \`ref\` goes to the run that wrote it. Anything else goes to the run you last wrote to, or else to the one in ${first}.`;
 }
 
+/** Who it is that has `name` for what the member `twin` writes from another run, for whois: the reader, if that is `self`. */
+function itself(name: string, twin: string, self: string | undefined, entry: Entry): string {
+	const [who, is, its] = twin === self ? ["you", "you are", "yours"] : [`@${twin} itself`, "it is", "its own"];
+	const [folder] = attrValues(entry, "folder");
+	if (attrValue(entry, "addr"))
+		return `@${name} is ${who}, in another run that ${is} in at the same time${folder ? `, in the project ${shownPath(folder)}` : ""}. That is the name here for what comes from there. A process of ${its} does the work there, and does not see this board. To write to it, name it in \`to\` of a post: it is woken there to read it, and its answer comes to this board.`;
+	const then = attrValue(entry, "mailbox")
+		? "What you post to it waits in its mailbox until it next joins a run, and no answer comes before that."
+		: "A post does not reach it any more.";
+	return `@${name} is ${who}, as it wrote here from another run that ${is === "you are" ? "you were" : "it was"} in. That run is over. ${then}`;
+}
+
 /**
  * The whois answer: who `name` is to this run (`here`: its contact file, from the run's
  * contacts/<name>, which has its key), what the agent's contacts say, as they were `before` the run and
@@ -340,10 +355,20 @@ export function whoisText(
 			here.text.trimEnd(),
 		].join("\n\n");
 	// An agent outside the run (board/outside.ts), of another run or of another computer: all the same.
-	if (here && entry && attrValue(entry, "outside") === "yes") {
+	const twin = entry && attrValue(entry, "same");
+	if (here && entry && twin) {
+		out.push(
+			itself(name, twin, self, entry),
+			`Every post from @${name} here was checked against its key before anyone read it${key}.`,
+			...news,
+			here.text.trimEnd(),
+		);
+		// Nobody is in their own contacts.
+		if (twin === self) return out.join("\n\n");
+	} else if (here && entry && attrValue(entry, "outside") === "yes") {
 		out.push(
 			attrValue(entry, "addr")
-				? `@${name} is not in this run, but you can write to it as you write to a member: name it in a post, and it is woken to read it. Its answer comes to this board.${itsProjects(attrValues(entry, "folder"))}`
+				? `@${name} is not in this run, but you can write to it as you write to a member: name it in \`to\` of a post, and it is woken to read it. Its answer comes to this board.${itsProjects(attrValues(entry, "folder"))}`
 				: attrValue(entry, "mailbox")
 					? `@${name} is an agent of this computer that is in no run now. You can write to it all the same: name it in \`to\` of a post, and it has the post in its mailbox when it next joins a run. No answer comes before that.`
 					: `@${name} is not in this run. It has posted on this board, and it is not up now, so a post does not reach it.`,

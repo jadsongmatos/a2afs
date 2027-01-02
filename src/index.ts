@@ -38,9 +38,10 @@ import {
 	TEAM_WORK,
 } from "./always.ts";
 import { ASK_FIELDS, asked, given, userDraft } from "./asking.ts";
-import { parseMentions } from "./board/mentions.ts";
+import { addressees } from "./board/mentions.ts";
 import { placesUp } from "./board/outside.ts";
 import type { BoardDraft } from "./board/store.ts";
+import { cloneText } from "./clone.ts";
 import { type ControllerOptions, SwarmController } from "./controller/controller.ts";
 import { fewPaths, hasCommit, repoRoot, uncommitted } from "./controller/git.ts";
 import type { Acceptance, ComputerAsk } from "./controller/introductions.ts";
@@ -53,7 +54,7 @@ import { hasHome, loadMemory, loadSoul, type Memory, othersFiles, type Soul } fr
 import { keyCommands } from "./keys/session.ts";
 import { waiting } from "./mail/maildir.ts";
 import { userMail } from "./mail/session.ts";
-import { addressees, type Places, placesFor, reachable, type Sent, sendTyped, whichRuns } from "./mail/typed.ts";
+import { type Places, placesFor, reachable, type Sent, sendTyped, whichRuns } from "./mail/typed.ts";
 import { formatEntry, formatPage, INTRODUCES, postedText, REMEMBER, WHOIS } from "./member.ts";
 import { namesIn } from "./message.ts";
 import { foldersOf } from "./mount.ts";
@@ -74,6 +75,7 @@ import {
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { Programs, runsCommands } from "./programs.ts";
+import { OtherProjects } from "./projects.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { otherComputers } from "./remote/session.ts";
 import { shorten, UserRequest, withBrief } from "./request.ts";
@@ -127,6 +129,7 @@ export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "hosts", description: "Show this computer's key, and the other computers whose agents it may use" },
 	{ name: "revoke", description: "Believe a key no more: /swarm revoke [<agent, computer or key>]" },
 	{ name: "new-key", description: "Give an agent a new key: /swarm new-key <agent>" },
+	{ name: "clone", description: "Make an agent as another is: /swarm clone <agent> [<new name>]" },
 	{ name: "mount", description: "Mount the swarm's files, to read and post from a shell: /swarm mount [~/swarm]" },
 	{ name: "unmount", description: "Take the mounted folder away" },
 	{ name: "triage", description: "Open stall triage (alt+t)" },
@@ -215,14 +218,23 @@ export interface LiveSwarm extends SwarmSource {
 	readonly revoked?: { look(): void };
 	/** Which run of an agent outside this one the user writes to, by its address. */
 	writeTo?(id: MemberId, addr: string): void;
+	/** The names here for what members write from other runs of theirs, as in ana-in-docs, and whether each is up. */
+	secondNames?(): ReadonlyMap<MemberId, boolean>;
 	/** Whether the user posts in this run without the coordinator; takeUserPosts lets them from now on. */
 	readonly takesUserPosts?: boolean;
 	takeUserPosts?(): void;
 	snapshot(): SwarmSnapshot;
 	start(): Promise<void>;
 	stop(): Promise<Ended>;
-	/** Ends the run, or refuses (a timed run before its time warning, with no blocker given). */
-	finish(summary: string, blocker?: string): Promise<Ended | { refused: string; endTurn?: boolean }>;
+	/**
+	 * Ends the run, or refuses (a timed run before its time warning, with no blocker given). `userAsked`: the user has
+	 * asked for something in this turn.
+	 */
+	finish(
+		summary: string,
+		blocker?: string,
+		userAsked?: boolean,
+	): Promise<Ended | { refused: string; endTurn?: boolean }>;
 	/** Milliseconds left in a timed run; undefined without a time limit. */
 	timeLeftMs?(): number | undefined;
 	stopMember(id: MemberId): Promise<string>;
@@ -283,6 +295,7 @@ export type SwarmFactory = (
 		| "onAlert"
 		| "onUserPost"
 		| "onNotice"
+		| "userThere"
 		| "onSuggestion"
 		| "onIntroduction"
 		| "onEnd"
@@ -454,6 +467,16 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		let coordinatorSelf: { soul?: Soul; memory?: Memory } | undefined;
 		/** The agent of this session at any time: the folder's default agent, or the one that Pi was opened as. */
 		const self = sessionAgent(pi);
+		/** The other projects that it works in at the same time, as a member or as another session's coordinator. */
+		const projects = new OtherProjects();
+		/** What those go by: its names here, in the run that it coordinates too, and where it is. */
+		const asHere = (ctx: ExtensionContext): Parameters<OtherProjects["section"]> => {
+			const swarm = running();
+			return [
+				[...new Set([self.id, ...(swarm ? [sessionOf(swarm.snapshot().plan)] : [])])],
+				{ ...(swarm ? { run: swarm.runId } : {}), folder: ctx.cwd },
+			];
+		};
 		const startedCards = new Set<string>();
 		let trayHidden = false;
 		let trayTui: TUI | undefined;
@@ -1044,9 +1067,14 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		const mail = userMail(pi);
 		/** The agents that the user can write to from this session, by name, and whether each is up. */
 		const agentNames = (): Map<string, boolean> => {
-			const members = running()?.snapshot().members ?? [];
+			const swarm = running();
+			const members = swarm?.snapshot().members ?? [];
 			const here = members.filter((m) => !RESERVED.has(m.id)).map((m): [string, boolean] => [m.id, true]);
-			const names = new Map([...reachable(Registry.forAgentDir(agentDir())), ...here]);
+			const names = new Map([
+				...reachable(Registry.forAgentDir(agentDir())),
+				...(swarm?.secondNames?.() ?? []),
+				...here,
+			]);
 			// What is for this session's own agent is typed here as it is.
 			names.delete(self.id);
 			return names;
@@ -1193,6 +1221,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				onAlert,
 				onUserPost: (e) => onUserPost(e, ctx.cwd),
 				onNotice: (m) => uiCtx?.hasUI && uiCtx.ui.notify(m, "warning"),
+				userThere: ctx.hasUI,
 				...(ctx.hasUI ? { onSuggestion, onIntroduction } : {}),
 				onEnd,
 				...(coordinated
@@ -1275,7 +1304,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					Type.Object({
 						id: Type.String({
 							description:
-								"e.g. worker-1, verifier. An id is an agent: one that exists keeps its SOUL.md and memory.md from run to run, and a new id makes a new agent, which the user confirms by starting the plan",
+								"e.g. worker-1, verifier, or the name of an agent that the user or AGENTS.md wants for the work. An id is an agent: one that exists keeps its SOUL.md and memory.md from run to run, and a new id makes a new agent, which the user confirms by starting the plan",
 						}),
 						role: Type.Union([Type.Literal("worker"), Type.Literal("verifier")]),
 						brief: Type.String({
@@ -1386,7 +1415,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			name: "post_message",
 			label: "Post to board",
 			description:
-				"Post to the swarm board as yourself: as @coordinator, in a run that you coordinate. @mention the members who should act on it, or @user to answer a post the user made on the board. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
+				"Post to the swarm board as yourself: as @coordinator, in a run that you coordinate. @mention the members who should act on it, or @user to answer a post the user made on the board. To write to any other agent of this computer, name it in `to`: a post that only speaks of it stays on this board. One that is in no run now has the post in its mailbox when it next joins one.",
 			promptGuidelines: ["Use post_message to relay the user's swarm instructions to members, @mentioning them."],
 			defaultActive: false,
 			parameters: Type.Object({
@@ -1449,6 +1478,9 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				const git = (await repoRoot(ctx.cwd)) !== undefined;
 				options.sections.swarm = alwaysPrompt({ git, coordinator: policy.coordinator, ...self.forPlan(), here });
 			}
+			// Last, since it is what changes: a model then has the rest of the prompt in its cache.
+			const elsewhere = await projects.section(...asHere(ctx));
+			if (elsewhere) options.sections.projects = elsewhere;
 			const content = self.mail(running() !== undefined);
 			if (content) return { message: { customType: "swarm-mail", content, display: true } };
 		});
@@ -1479,13 +1511,18 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				name: Type.Optional(Type.String({ description: WHOIS.name })),
 				skill: Type.Optional(Type.String({ description: WHOIS.skill })),
 			}),
-			async execute(_id, params) {
+			async execute(_id, params, _signal, _update, ctx) {
 				const swarm = needLive();
 				const [name, skill] = [given(params.name), given(params.skill)];
 				if (skill && swarm.whoCan) return { content: text(swarm.whoCan(skill)), details: {} };
 				if (!name) throw new Error(WHOIS.neither);
 				if (!swarm.whois) throw new Error("This run cannot say who a name is.");
-				return { content: text(swarm.whois(name)), details: {} };
+				const me = sessionOf(swarm.snapshot().plan);
+				const elsewhere =
+					name.trim().replace(/^@/, "") === me
+						? await projects.standing(me, { run: swarm.runId, folder: ctx.cwd })
+						: undefined;
+				return { content: text([swarm.whois(name), ...(elsewhere ? [elsewhere] : [])].join("\n\n")), details: {} };
 			},
 		});
 
@@ -1524,7 +1561,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			defaultActive: false,
 			parameters: Type.Object({ after: Type.Optional(Type.Number()), limit: Type.Optional(Type.Number()) }),
 			executionMode: "sequential",
-			async execute(_id, params) {
+			async execute(_id, params, _signal, _update, ctx) {
 				const page = needLive().read(params.after, params.limit);
 				// Every page is returned whole. It is a wait when it is empty, or when this turn already read
 				// the same position and nothing newer has been posted since: polling. Paging through
@@ -1533,7 +1570,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				const last = page.entries.at(-1)?.seq ?? 0;
 				const polled = pagesThisTurn.has(at) && pagesThisTurn.get(at)! >= last;
 				pagesThisTurn.set(at, last);
-				const shown = formatPage(page, live?.ns);
+				const news = await projects.news(...asHere(ctx));
+				const shown = [formatPage(page, live?.ns), ...(news ? [news] : [])].join("\n\n");
 				if (page.entries.length && !polled) return { content: text(shown), details: {} };
 				const w = waited(
 					page.entries.length
@@ -1555,13 +1593,13 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				blocker: Type.Optional(
 					Type.String({
 						description:
-							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work. Left out otherwise",
+							"Only to finish before the work is done (or before a timed run's warning): the blocker that stops all useful work. An answer that the user has not given yet is none: tell them what you need and end your turn. Left out otherwise",
 					}),
 				),
 			}),
 			executionMode: "sequential",
 			async execute(_id, params) {
-				const r = await needLive().finish(params.summary, params.blocker);
+				const r = await needLive().finish(params.summary, params.blocker, userAsked);
 				if ("refused" in r) {
 					refresh();
 					if (r.endTurn) turnEnd ??= r.refused.split("\n")[0];
@@ -1640,7 +1678,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				);
 				if (!msg?.trim()) return;
 				if (swarm) {
-					const why = await writeOutside(swarm, parseMentions(msg, [...agentNames().keys()]), ctx);
+					const names = agentNames();
+					const why = await writeOutside(
+						swarm,
+						addressees(msg, (id) => names.has(id)),
+						ctx,
+					);
 					if (why) return ctx.ui.notify(why, "warning");
 					const { seq } = swarm.postAsUser(msg);
 					ctx.ui.notify([`Posted #${seq}`, swarm.noteOn?.(seq)].filter(Boolean).join(". "), "info");
@@ -1881,6 +1924,20 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			return s;
 		};
 
+		/**
+		 * /swarm clone: a new agent, with what another has (clone.ts). Without a screen it makes none: `pi -p` is a
+		 * command that any program can run, an agent's too, and only the user makes an agent.
+		 */
+		const clone = (words: string[], ctx: ExtensionContext) => {
+			if (!ctx.hasUI) {
+				process.stderr.write("/swarm clone needs Pi's screen, so that it is you who makes the agent: none was made.\n");
+				process.exitCode = 1;
+				return;
+			}
+			const { text, type } = cloneText(words, ctx.cwd);
+			ctx.ui.notify(text, type);
+		};
+
 		/** /swarm add-agent: the user's own request, with the same question and start as an agent's suggestion. */
 		const addAgent = async (rest: string, ctx: ExtensionContext) => {
 			const suggestions = joinable(ctx);
@@ -2045,7 +2102,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.registerCommand("swarm", {
 			description:
-				"Plan and start a swarm: /swarm <goal> · board · status · runs · agents · mail · hosts · revoke [<agent>] · new-key <agent> · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
+				"Plan and start a swarm: /swarm <goal> · board · status · runs · agents · mail · hosts · revoke [<agent>] · new-key <agent> · clone <agent> [<new name>] · mount [folder] · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions · demo <scene>",
 			getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
 				const [sub, rest] = prefix.split(/\s+/, 2);
 				if (sub === "demo" && rest !== undefined) {
@@ -2070,7 +2127,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					case "":
 						if (active()) return showStatus(ctx);
 						ctx.ui.notify(
-							"Usage: /swarm <goal> · board · status · runs · agents · mail · hosts · revoke [<agent>] · new-key <agent> · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
+							"Usage: /swarm <goal> · board · status · runs · agents · mail · hosts · revoke [<agent>] · new-key <agent> · clone <agent> [<new name>] · mount [folder] · unmount · triage · stop [@member] · add-agent <id> <role> <brief> · suggestions [on|off] · demo <scene>",
 							"info",
 						);
 						return;
@@ -2088,6 +2145,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 						return restParts.length > 1 ? plan(args.trim(), ctx) : keys.revoke(rest, ctx);
 					case "new-key":
 						return restParts.length > 1 ? plan(args.trim(), ctx) : keys.newKey(rest, ctx);
+					case "clone":
+						return restParts.length > 2 ? plan(args.trim(), ctx) : clone(restParts, ctx);
 					case "runs":
 						return rest ? plan(args.trim(), ctx) : runs.show(ctx);
 					case "mount": {

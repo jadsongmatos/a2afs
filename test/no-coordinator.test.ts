@@ -16,6 +16,7 @@ import { buildPlan } from "../src/plan.ts";
 import { DEFAULT_POLICY, type SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
 import { type BoardEntry, type HostedModel, ZERO_USAGE } from "../src/types.ts";
+import { startRun } from "./helpers/run.ts";
 import { type Call, type Script, type Step, StubModel, stubAgentEnv } from "./helpers/stub-model.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
@@ -83,7 +84,13 @@ function folder(git = true): string {
 	return cwd;
 }
 
-type Options = { git?: boolean; policy?: Partial<SwarmPolicy>; monotonic?: () => number; session?: string };
+type Options = {
+	git?: boolean;
+	policy?: Partial<SwarmPolicy>;
+	monotonic?: () => number;
+	session?: string;
+	userThere?: boolean;
+};
 /** What the session's agent was given of the board's, and the turn that this starts. */
 type Given = { posts: BoardEntry[]; triggerTurn: boolean; resumed?: string };
 
@@ -91,7 +98,7 @@ type Given = { posts: BoardEntry[]; triggerTurn: boolean; resumed?: string };
  * A run with no coordinator, whose monitor looks often. It keeps what the user's session is told. The
  * test is that session: it says when a turn of its starts and ends (setSessionBusy).
  */
-function run(team: string[], { git = true, policy, monotonic, session }: Options = {}) {
+function run(team: string[], { git = true, policy, monotonic, session, userThere = false }: Options = {}) {
 	const cwd = folder(git);
 	const role = (id: string) => (id === "verifier" ? ("verifier" as const) : ("worker" as const));
 	const plan = buildPlan(
@@ -117,6 +124,7 @@ function run(team: string[], { git = true, policy, monotonic, session }: Options
 		finishGraceMs: 300,
 		...(monotonic ? { monotonic } : {}),
 		onNotice: (text) => notices.push(text),
+		userThere,
 		onEnd: (r) => ends.push(r),
 		onSessionPosts: (posts, turn) => given.push({ posts, ...turn }),
 	});
@@ -547,6 +555,30 @@ describe("a run without a coordinator, with real Pi members", () => {
 		expect(r.notices).toEqual([]);
 	}, 90_000);
 
+	it("waits for the user who is there when nothing comes of asking, and goes on with what they say", async () => {
+		const r = run(["worker-1"], { userThere: true });
+		todo = {
+			"worker-1": [
+				{ call: says("Started") },
+				{ when: () => r.by("user", "message").length > 0, ...r.land() },
+				{ call: result("reader.py reads the rows.") },
+			],
+		};
+		await r.c.start();
+		await until(() => r.notices.length > 0);
+		expect(r.notices[0]).toMatch(
+			/^Nobody is at work: the run waits\.\n- #1 has no result: [\s\S]*\n\nWrite to an agent by its name, as in @worker-1 …, or end the run with \/swarm stop\.$/,
+		);
+		expect(r.asked()).toHaveLength(1);
+		// The monitor looks again, more than once.
+		await new Promise((r) => setTimeout(r, 700));
+		expect(r.notices).toHaveLength(1);
+		expect(r.ends).toEqual([]);
+		r.c.board.postSync("user", { to: ["worker-1"], text: "read it from rows.csv" });
+		await until(() => r.ends.length > 0);
+		expect(r.ends[0]).toMatchObject({ outcome: "done" });
+	}, 90_000);
+
 	it("waits for the user while a brief is refused or a question to them is open, and says so once", async () => {
 		const r = run(["worker-1", "worker-2"]);
 		todo = {
@@ -593,6 +625,57 @@ describe("a run without a coordinator, with real Pi members", () => {
 		expect(r.ends[0]).toMatchObject({ outcome: "done" });
 		expect(r.asked().map((e) => e.to)).toEqual([["worker-2"]]);
 		expect(r.notices).toHaveLength(2);
+	}, 90_000);
+
+	it("waits for the answer of an agent outside the run while it may come, and says so once", async () => {
+		const dir = env.PI_CODING_AGENT_DIR!;
+		const registry = Registry.forAgentDir(dir);
+		const other = { dir, env: { ...process.env, PI_CODING_AGENT_DIR: dir }, registry, remove() {} };
+		const docs = await startRun(other, ["tester"], { project: "/home/me/docs" });
+		const notice = (r: ReturnType<typeof run>) =>
+			[
+				"Nobody is at work: the run waits.",
+				`- worker-1 waits for tester's answer to #${r.by("worker-1", "message")[0]!.seq}, from outside this run.`,
+				"",
+				"Write to an agent by its name, as in @worker-1 …, or end the run with /swarm stop.",
+			].join("\n");
+		const asks = (r: ReturnType<typeof run>, when: () => boolean) => {
+			todo = {
+				"worker-1": [
+					{ call: says("@tester which delimiter do I write?") },
+					{ when, ...r.land() },
+					{ call: result("reader.py reads the rows.") },
+				],
+			};
+			return r.c.start();
+		};
+		try {
+			const r = run(["worker-1"]);
+			await asks(r, () => r.by("tester", "message").length > 0);
+			await until(() => r.notices.length > 0);
+			expect(r.notices).toEqual([notice(r)]);
+			// Rounds go by, and nobody is pressed for what waits for the answer.
+			const requests = stub.requests.length;
+			await new Promise((done) => setTimeout(done, 1200));
+			expect([r.notices.length, r.asked(), stub.requests.length]).toEqual([1, [], requests]);
+			await docs.member("tester").post({ to: ["worker-1"], text: "a comma" });
+			await until(() => r.ends.length > 0);
+			expect(r.ends[0]).toMatchObject({ outcome: "done" });
+			expect([r.notices.length, r.asked()]).toEqual([1, []]);
+
+			// Once that one's run is over, no answer comes: the run asks worker-1 for its part.
+			const late = run(["worker-1"]);
+			await asks(late, () => late.asked().length > 0);
+			await until(() => late.notices.length > 0);
+			expect(late.notices).toEqual([notice(late)]);
+			expect(late.asked()).toEqual([]);
+			await docs.end();
+			await until(() => late.ends.length > 0);
+			expect(late.ends[0]).toMatchObject({ outcome: "done" });
+			expect(late.asked().map((e) => e.to)).toEqual([["worker-1"]]);
+		} finally {
+			await docs.end();
+		}
 	}, 90_000);
 
 	it("gives the task of a member that is gone to another, whose result with its Ref closes it", async () => {

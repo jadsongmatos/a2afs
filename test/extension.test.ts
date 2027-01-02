@@ -10,7 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
 	type AutocompleteProvider,
 	CombinedAutocompleteProvider,
@@ -30,7 +30,7 @@ import { makeKey, postTemplate, publicKeyOf, signerOf } from "../src/identity.ts
 import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
 import { MAILBOX_MAX, waiting } from "../src/mail/maildir.ts";
 import { Client } from "../src/ninep/client.ts";
-import { planMember } from "../src/plan.ts";
+import { planMember, slug } from "../src/plan.ts";
 import type { SwarmPolicy } from "../src/policy.ts";
 import { Registry } from "../src/registry.ts";
 import { Remote } from "../src/remote/service.ts";
@@ -104,7 +104,10 @@ function fakeFactory(
 		drafts?: Parameters<LiveSwarm["post"]>[0][];
 		/** The work that the coordinator's teammates have not opened to it. */
 		closed?: ReturnType<NonNullable<LiveSwarm["closed"]>>;
+		/** Whether the user had asked for something, at each swarm_finish. */
+		userAsked?: (boolean | undefined)[];
 		teamBranch?: string;
+		secondNames?: [string, boolean][];
 	} = {},
 ): SwarmFactory {
 	return (opts) => {
@@ -152,7 +155,8 @@ function fakeFactory(
 				return { totals: { ...ZERO_USAGE }, outcome: "stopped" };
 			},
 			// A timed run (seen.leftMs) refuses to finish without a blocker, as the controller does.
-			finish: async (summary, blocker) => {
+			finish: async (summary, blocker, userAsked) => {
+				seen.userAsked = [...(seen.userAsked ?? []), userAsked];
 				if (seen.refusal && !blocker) return seen.refusal;
 				if (seen.leftMs !== undefined && !blocker) return { refused: "swarm_finish refused: keep going" };
 				log.push(`finish ${summary}${blocker ? ` (blocker: ${blocker})` : ""}`);
@@ -170,6 +174,7 @@ function fakeFactory(
 			}),
 			stopMember: async (id) => `Stopped @${id}`,
 			whoCan: (skill) => `who can ${skill}`,
+			whois: (name) => `who is ${name}`,
 			post: (d) => {
 				seen.drafts = [...(seen.drafts ?? []), d];
 				const e = {
@@ -197,6 +202,7 @@ function fakeFactory(
 			writeTo: (id, addr) => {
 				log.push(`@${id} has the user's posts at ${addr}`);
 			},
+			secondNames: () => new Map(seen.secondNames),
 			postAsUser: (t, to) => {
 				log.push(`the user posts${to ? ` to ${to.join(", ")}` : ""}`);
 				const team = opts.plan.members.filter((m) => m.role !== "monitor").map((m) => m.id);
@@ -695,6 +701,21 @@ describe("extension wiring", () => {
 		const done = await f.tool("swarm_finish", { summary: "stopped", blocker: "provider down" });
 		expect(done.content[0]?.text).toContain("finished (done)");
 		expect(f.log).toContain("finish stopped (blocker: provider down)");
+	});
+
+	it("leaves a blocker to the user who is there, and tells the swarm what they asked for in the turn", async () => {
+		const f = fakePi();
+		await f.swarmPlan();
+		expect(f.seen.opts!.userThere).toBe(true);
+		f.seen.refusal = { refused: "swarm_finish refused: the work is not done" };
+		const finish = () => f.tool("swarm_finish", { summary: "stopped" });
+		await finish();
+		await f.handlers.get("input")!({ text: "then stop here", source: "interactive" }, f.ctx);
+		await finish();
+		// The next turn is not theirs.
+		f.handlers.get("agent_settled")!({}, f.ctx);
+		await finish();
+		expect(f.seen.userAsked).toEqual([false, true, false]);
 	});
 
 	it("an untimed swarm keeps the sign-off rule and plain wakes", async () => {
@@ -2578,6 +2599,59 @@ describe("/swarm revoke and /swarm new-key", () => {
 	});
 });
 
+describe("/swarm clone", () => {
+	const agents = join(agentFolder, "agents");
+	afterEach(() => rmSync(agents, { recursive: true, force: true }));
+	const swarm = (f: ReturnType<typeof fakePi>, args: string, ctx = f.ctx) =>
+		f.commands.get("swarm")!.handler(args, ctx);
+
+	it("makes an agent as another one is, when the user says so in Pi", async () => {
+		const f = fakePi();
+		makeHome("ada");
+		writeFileSync(join(agents, "ada", "SOUL.md"), "You are Ada.\n");
+		const folder = basename(f.ctx.cwd).toLowerCase();
+		await swarm(f, "clone @ada");
+		expect(f.notes.at(-1)).toMatch(
+			/^Made @ada-[a-z0-9-]+, a clone of @ada, with a copy of its SOUL\.md\. .*name it in no other project\.$/s,
+		);
+		const made = readdirSync(agents).find((id) => id.startsWith("ada-"))!;
+		expect(made).toBe(slug(`ada-${folder}`));
+		expect(readFileSync(join(agents, made, "SOUL.md"), "utf8")).toBe("You are Ada.\n");
+		expect(readFileSync(join(agents, made, "memory.md"), "utf8")).toContain("You were made here as a clone of @ada");
+		await swarm(f, "clone ada ada-2");
+		expect(f.notes.at(-1)).toMatch(/^Made @ada-2, a clone of @ada, /);
+		await swarm(f, "clone ada ada-2");
+		expect(f.notes.at(-1)).toBe("No clone was made: there is an agent @ada-2 on this computer already.");
+		await swarm(f, "clone");
+		expect(f.notes.at(-1)).toMatch(/^Usage: \/swarm clone <agent> \[<new name>\]/);
+		// More words than that are a goal.
+		await swarm(f, "clone the repository to the server");
+		expect(f.userMessages.at(-1)).toContain("clone the repository to the server");
+		expect(f.userMessages).toHaveLength(1);
+	});
+
+	it("makes none in a Pi without its screen, nor by a command of an agent's", async () => {
+		const f = fakePi();
+		makeHome("ada");
+		const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		onTestFinished(() => {
+			said.mockRestore();
+			process.exitCode = undefined;
+		});
+		await swarm(f, "clone ada", { ...f.ctx, hasUI: false, mode: "print" } as typeof f.ctx);
+		expect(said.mock.calls).toEqual([
+			["/swarm clone needs Pi's screen, so that it is you who makes the agent: none was made.\n"],
+		]);
+		expect(process.exitCode).toBe(1);
+		expect(readdirSync(agents)).toEqual(["ada"]);
+		const call = f.handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "pi -p '/swarm clone ada'" } },
+			f.ctx,
+		) as unknown as { reason?: string } | undefined;
+		expect(call?.reason).toMatch(/^Refused: \/swarm clone is the user's: only they make a new agent of another/);
+	});
+});
+
 describe("what the user types, and the user's mail", () => {
 	const host = { PI_CODING_AGENT_DIR: agentFolder };
 	const box = (id: string, sub = "new") => join(agentFolder, "mail", id, sub);
@@ -2728,6 +2802,44 @@ describe("what the user types, and the user's mail", () => {
 	};
 	const WHICH = "@ana is in 2 runs now. Which one is this for?";
 
+	it("finds its agent told of the other projects that it works in", async () => {
+		await inTwo("ana");
+		const told = async (f: ReturnType<typeof fakePi>) => {
+			const systemPromptOptions = { sections: {} as Record<string, string> };
+			await f.handlers.get("before_agent_start")!({ systemPromptOptions }, f.ctx);
+			return systemPromptOptions.sections.projects;
+		};
+		// The folder's default agent is in no other project. This session's Pi is open as ana.
+		expect(await told(fakePi())).toBeUndefined();
+		const f = fakePi(undefined, { agent: "ana" });
+		await f.handlers.get("session_start")!({ reason: "startup" }, f.ctx);
+		expect(await told(f)).toMatch(
+			/^You are at work in other projects at the same time as here:\n\n- \/home\/me\/site: .*\n- \/home\/me\/docs: .*The user can, with \/swarm runs\.$/s,
+		);
+		// While it coordinates a swarm it is @coordinator as well, who works in a third project, and has whois.
+		await inTwo("coordinator");
+		await f.swarmPlan();
+		const both = await told(f);
+		expect(both).toContain("- /home/me/docs, as @ana: ");
+		expect(both).toContain("- /home/me/site, as @coordinator: ");
+		expect(both).toContain("whois with your own name");
+		const whois = async (name: string) => (await f.tool("whois", { name })).content[0]!.text;
+		expect(await whois("@coordinator")).toMatch(
+			/^who is @coordinator\n\nYou are at work in other projects too, in other processes of yours:\n\n- \/home\/me\/site: now waiting/,
+		);
+		expect(await whois("worker-1")).toBe("who is worker-1");
+		// A run with it that starts while its turn goes on is told with the board, once.
+		const board = async () => (await f.tool("read_board", {})).content[0]!.text;
+		expect(await board()).not.toContain("Your other projects have changed");
+		const h = { dir: agentFolder, env: { ...process.env, ...host }, registry: Registry.forAgentDir(agentFolder) };
+		const later = await startRun({ ...h, remove() {} }, ["ana"], { project: "/home/me/later" });
+		onTestFinished(() => later.end());
+		expect(await board()).toMatch(
+			/Your other projects have changed since this turn began\. .*- \/home\/me\/later, as @ana/s,
+		);
+		expect(await board()).not.toContain("Your other projects have changed");
+	});
+
 	it("is for the project that the user says, when the agent is in the runs of several", async () => {
 		const { texts } = await inTwo("ana");
 		const f = fakePi();
@@ -2795,15 +2907,18 @@ describe("what the user types, and the user's mail", () => {
 		]);
 
 		f.ctx.ui.custom = async () => ({ type: "post" });
-		f.ctx.ui.input = async () => "tabs, please, @ana";
+		f.ctx.ui.input = async () => "@ana tabs, please";
 		f.log.length = 0;
 		await f.commands.get("swarm")!.handler("board", f.ctx);
 		expect(f.titles.slice(asked)).toEqual([WHICH, WHICH]);
-		expect(f.log).toEqual([
-			`@ana has the user's posts at ${runs[0].addr}`,
-			"the user posts",
-			"post tabs, please, @ana",
-		]);
+		expect(f.log).toEqual([`@ana has the user's posts at ${runs[0].addr}`, "the user posts", "post @ana tabs, please"]);
+		// One that it only speaks of does not get it, so nothing is asked.
+		f.ctx.ui.input = async () => "tabs, as @ana has them";
+		f.log.length = 0;
+		await f.commands.get("swarm")!.handler("board", f.ctx);
+		expect(f.titles.slice(asked)).toEqual([WHICH, WHICH]);
+		expect(f.log).toEqual(["the user posts", "post tabs, as @ana has them"]);
+		f.ctx.ui.input = async () => "@ana tabs, please";
 		f.log.length = 0;
 		f.answer(() => undefined);
 		await f.commands.get("swarm")!.handler("board", f.ctx);
@@ -2871,6 +2986,17 @@ describe("what the user types, and the user's mail", () => {
 		await f.swarmPlan();
 		expect((await suggest("@worker-1"))!.items[0]).toMatchObject({ value: "@worker-1", description: "agent" });
 		expect(await suggest("@al")).toEqual({ prefix: "@al", items: [{ ...all, description: "everyone in this run" }] });
+		// What members write from other runs of theirs has a name on this board, and so has the answer to it.
+		f.seen.secondNames = [
+			["worker-1-in-docs", true],
+			["worker-2-in-docs", false],
+		];
+		const name = (id: string, description: string) => ({ value: `@${id}`, label: `@${id}`, description });
+		expect((await suggest("@worker-1-in"))!.items).toEqual([name("worker-1-in-docs", "agent")]);
+		expect((await suggest("@worker-2-in"))!.items).toEqual([name("worker-2-in-docs", ana.description)]);
+		f.log.length = 0;
+		expect(await type(f, "@worker-1-in-docs thanks")).toBe("handled");
+		expect(f.log).toEqual(["the user posts to worker-1-in-docs", "post @worker-1-in-docs thanks"]);
 	});
 
 	it("keeps its @ when Pi's own editor completes it, where a file that is completed loses it", async () => {

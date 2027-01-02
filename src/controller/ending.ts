@@ -89,6 +89,15 @@ export interface Check {
 	authors: MemberId[];
 }
 
+/** A question to the user, or to an agent outside the run, that has no answer yet. */
+export interface Question {
+	/** The post that asks it, and who asks. */
+	seq: number;
+	from: MemberId;
+	/** Who may still answer it: the user, and those outside that have it. */
+	of: string[];
+}
+
 /** A run as it stands. */
 export interface RunNow {
 	/** Who gives out the run's work and gets its sign-off: the coordinator or, in a run without one, the user. */
@@ -102,8 +111,8 @@ export interface RunNow {
 	joining: MemberId[];
 	/** Requests of the lead's that a member refused, in the post `seq`, and that have no answer. */
 	refused: { seq: number; by: MemberId; asked: number }[];
-	/** Questions to the user that members ended their turns on, and that have no answer. */
-	questions: { seq: number; from: MemberId }[];
+	/** Questions that agents of the run ended their turns on, and that have no answer yet. */
+	questions: Question[];
 	/** The tasks that have no result. */
 	tasks: Unfinished[];
 	work: TeamWork;
@@ -135,6 +144,16 @@ export const names = (ids: readonly MemberId[]): string => {
 	return at.length > 1 ? `${at.slice(0, -1).join(", ")} and ${at.at(-1)}` : (at[0] ?? "");
 };
 export const short = (sha: string | undefined): string => sha?.slice(0, 7) ?? "no commit";
+
+/** Who waits for whose answer: "@worker-1 waits for the user's answer to #5". `self` is who reads it, if that is an agent here. */
+export function whoWaits({ seq, from, of }: Question, self?: MemberId): string {
+	const whose = of.map((id) => (id === USER ? "the user's" : `@${id}'s`)).join(" or ");
+	const far = of.some((id) => id !== USER) ? ", from outside this run" : "";
+	return `${from === self ? "you wait" : `@${from} waits`} for ${whose} answer to #${seq}${far}`;
+}
+
+/** An agent outside the run, which may have no name here: another one outside gave it the work (board/tasks.ts). */
+export const outsider = (id: string): string => `${id ? `@${id}, ` : ""}an agent outside this run`;
 
 const ofRole = ({ members }: RunNow, role: "worker" | "verifier") => members.filter((m) => m.role === role);
 const runs = ({ members }: RunNow, id: MemberId) => members.some((m) => m.id === id && m.runs);
@@ -180,13 +199,10 @@ const refusals = ({ refused, lead }: RunNow): Unmet[] =>
 		who: [lead],
 	}));
 
-/** What a run without a coordinator waits for first: the user's answers, and a result for each task that was given out. */
+/** What a run without a coordinator waits for first: answers from outside it, and a result for each task that was given out. */
 function undone(run: RunNow): Unmet[] {
 	const { questions, tasks } = run;
-	const gaps: Unmet[] = questions.map((q) => ({
-		text: `@${q.from} waits for the user's answer to #${q.seq}.`,
-		who: [],
-	}));
+	const gaps: Unmet[] = questions.map((q) => ({ text: `${whoWaits(q)}.`, who: [] }));
 	const verifies = (id: string) => ofRole(run, "verifier").some((m) => m.id === id);
 	// What a verifier was asked for is its sign-off, which comes last. A review whose agent is gone needs
 	// nobody to take it on either: the sign-off that it was for may come from another.
@@ -199,10 +215,12 @@ function undone(run: RunNow): Unmet[] {
 				text: `@${id} refused #${n} in #${refusal}, and ${from === USER ? "the user" : `@${from}`} has not answered it, with a corrected brief to @${id} with ref ${refusal}, or by saying there that it is dropped.`,
 				who: asker,
 			});
+		else if (outside && state !== "failed")
+			gaps.push({ text: `#${n} is with ${outsider(id)}, and has no result.`, who: [] });
 		else if (outside)
 			gaps.push({
-				text: `#${n} is with @${id}, an agent outside this run, and has no result.`,
-				who: state === "failed" ? asker : [],
+				text: `#${n} has no result, and none comes from ${outsider(id)}${from === USER ? "" : `: @${from} does that work, or gives it to another, and posts what came of it with kind result and ref ${n}`}.`,
+				who: asker,
 			});
 		else if (state !== "failed")
 			gaps.push({

@@ -78,6 +78,8 @@ export interface OutsideAgents {
 	keyOf(id: string): string | undefined;
 	/** Why the post `seq` did not reach `id`, if it did not. */
 	missedBy(seq: number, id: string): string | undefined;
+	/** Whether the run of this host in which `id` has the post `seq` is over. */
+	isOver(seq: number, id: string): boolean;
 }
 
 /** What the tasks need besides the board. */
@@ -383,13 +385,15 @@ export function taskFiles(
 			const outside = !src.standing(id);
 			const key = outside ? src.outside?.keyOf(id) : own.get(id);
 			if (outside && !key) return [];
-			return { part: { id, outside, told: false, now: { state: "submitted" as const } }, asked: named.has(key ?? "") };
+			// A member has one key under its second name too (outside.ts): the post says which of the two is only told.
+			const isAsked = named.has(key ?? "") && !e.told?.includes(id);
+			return { part: { id, outside, told: false, now: { state: "submitted" as const } }, asked: isAsked };
 		});
 		const asked = agents.filter((a) => a.asked);
 		if (named.size && !asked.length)
 			return [...(e.whole && parent ? named : [])].map((key) => ({
 				get id() {
-					return board.outside?.nameOf(key) ?? "";
+					return board.outside?.nameOf(key, e.seq) ?? "";
 				},
 				outside: true,
 				told: false,
@@ -672,6 +676,8 @@ export function taskFiles(
 		if (p.outside) {
 			const missed = src.outside?.missedBy(t.n, p.id);
 			if (missed) return { state: "failed", why: `the brief did not reach @${p.id}: ${missed}` };
+			if (src.outside?.isOver(t.n, p.id))
+				return { state: "failed", why: `the run that @${p.id} had it in is over, and no result came` };
 			return { state: p.told ? "working" : "submitted" };
 		}
 		if (s?.over === "stopped") return { state: "canceled", why: `the user stopped @${p.id}` };

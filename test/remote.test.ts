@@ -430,6 +430,9 @@ describe("a computer that goes away", () => {
 			ref: entry.seq,
 			text: `#${entry.seq} did not reach @tester: it is not up now`,
 		});
+		// The run there that has the first one need not be over: only the connection is.
+		here.outside.look();
+		expect([here.outside.isOver(1, "tester"), here.outside.mayAnswer(1)]).toEqual([false, []]);
 		// Whoever has its old address open hears why at once, a read that was waiting too.
 		const why = /^lab does not answer: (it closed the connection|connection refused|the connection was lost)/;
 		await expect(events).rejects.toThrow(why);

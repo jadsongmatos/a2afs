@@ -33,6 +33,7 @@ import { closedCommits, closedWork, openedWords, readNs, shortWhat, spacesIn } f
 import { inProject, inside, landsAt, ownCopy } from "./paths.ts";
 import { commandsPrinted } from "./printed.ts";
 import { Programs, runsCommands } from "./programs.ts";
+import { OtherProjects } from "./projects.ts";
 import { commandsRan } from "./ran.ts";
 import { agentDir, Registry } from "./registry.ts";
 import { repeats } from "./repeats.ts";
@@ -187,12 +188,13 @@ export const INTRODUCES =
 /** The whois tool's texts, for members and the coordinator. */
 export const WHOIS = {
 	description:
-		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it.",
+		"Look up who a name on the board is: what it does in this run, its key, and, from your contacts, whether you have worked with it before or who introduced it to you. The board checks every post against its author's key before you read it, so a name on the board is who it says, and you never check a signature yourself. With `skill` in place of a name, it lists the agents that can do something, in this run and outside it. With your own name, it says in which other projects you are at work now, and how you stand there.",
 	snippet: "Look up who a name on the board is",
 	guidelines: [
 		"Use whois when you are not sure who a name on the board is, or whether it is the agent you worked with before.",
+		"Use whois with your own name before you say in which projects you work now: your notes do not know.",
 	],
-	name: "The name, such as worker-1 or @user",
+	name: "The name, such as worker-1 or @user, or your own",
 	neither: "Give a name to look up, or a skill.",
 	skill: "In place of a name: a skill, such as worker, for the agents that have it, in this run and outside it",
 } as const;
@@ -308,9 +310,15 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			// It reads the board without them, as it works without its contacts.
 		}
 	};
-	pi.on("before_agent_start", (event) => {
+	// It may be in the runs of other projects at the same time, each with a process of its own for it (projects.ts).
+	const projects = new OtherProjects();
+	/** Posts as it reads them in the middle of a turn: with what has changed in its other projects meanwhile. */
+	const withNews = async (posts: string, note?: string) =>
+		withNote(withNote(posts, note), await projects.news([member], { run: runId }));
+	pi.on("before_agent_start", async (event) => {
 		void meet();
 		void sign().catch(() => {});
+		const elsewhere = await projects.section([member], { run: runId });
 		const options = event.systemPromptOptions;
 		// All that is added to Pi's own prompt: a member has no APPEND_SYSTEM.md of the user's.
 		options.appendSystemPrompt = teamwork;
@@ -319,6 +327,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			...options.sections,
 			...(soul ? { soul: soulSection(soul) } : {}),
 			...(memory ? { memory: memorySection(memory) } : {}),
+			...(elsewhere ? { projects: elsewhere } : {}),
 		};
 		try {
 			mail = mailFor(member);
@@ -384,7 +393,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		name: "post_message",
 		label: "Post to board",
 		description:
-			"Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session. Any other agent of this computer is written to in the same way. One that is in no run now must be named in `to`, and has the post in its mailbox when it next joins one.",
+			"Post a message to the swarm board. Every member can read it; the members you @mention (in the text or in `to`) are woken to act on it. @user is the user: a post to them shows in their own session. To write to any other agent of this computer, name it in `to`: a post that only speaks of it stays on this board. One that is in no run now has the post in its mailbox when it next joins one.",
 		promptSnippet: "Post a claim, result, handoff or question to the swarm board",
 		promptGuidelines: [
 			"Use post_message to claim work before starting it, and to hand off: say what you did, the commit SHA, and @mention who acts next.",
@@ -398,7 +407,9 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		parameters: Type.Object({
 			text: Type.String({ description: "The message. @mention members who should act on it." }),
 			to: Type.Optional(
-				Type.Array(Type.String(), { description: "Member ids to address, e.g. verifier; user for the user" }),
+				Type.Array(Type.String(), {
+					description: "Whom to address, by id: members, e.g. verifier; user for the user; an agent outside this run",
+				}),
 			),
 			kind: Type.Optional(
 				Type.Union([Type.Literal("message"), Type.Literal("result"), Type.Literal("reject"), Type.Literal("brief")], {
@@ -466,7 +477,8 @@ export default function memberExtension(pi: ExtensionAPI): void {
 			const cards = here ? [] : hostCards(name);
 			const known = here ? { text: here } : undefined;
 			const answer = whoisText(name, known, contacts, cards, loadContacts(member), member);
-			return { content: text(answer), details: {} };
+			const elsewhere = name === member ? await projects.standing(member, { run: runId }) : undefined;
+			return { content: text(withNote(answer, elsewhere)), details: {} };
 		},
 	});
 
@@ -511,7 +523,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 		async execute(_id, params) {
 			const { page, note } = await board.read(params.after, params.limit);
 			await learn(page.entries);
-			return { content: text(withNote(formatPage(page, ns), note)), details: { last: page.last } };
+			return { content: text(await withNews(formatPage(page, ns), note)), details: { last: page.last } };
 		},
 	});
 
@@ -537,7 +549,7 @@ export default function memberExtension(pi: ExtensionAPI): void {
 				// A mention landed while we were finishing: hand it over instead of parking.
 				return {
 					content: text(
-						withNote(
+						await withNews(
 							`New posts for you, so you are not parked:\n\n${reply.unread.map((e) => formatEntry(e, ns)).join("\n\n")}`,
 							reply.note,
 						),

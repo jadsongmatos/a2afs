@@ -229,7 +229,7 @@ describe("other agents' files", () => {
 		expect(ana(letter("ana"))).toBeUndefined();
 		for (const path of [letter("bruno"), mailboxOf("bruno", env), dirname(mailboxOf("bruno", env)), letter("user")])
 			expect(ana(path)).toBe(
-				`${path} is not your mailbox, which is ${mailboxOf("ana", env)}: only its owner reads it. To write to an agent, post to it.`,
+				`${path} is not your mailbox, which is ${mailboxOf("ana", env)}: only its owner reads it. To write to an agent, post to it on the board of a run.`,
 			);
 		// A link from elsewhere is no way in.
 		const link = join(dirname(env.PI_CODING_AGENT_DIR), "link");
