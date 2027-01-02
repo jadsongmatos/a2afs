@@ -31,7 +31,7 @@ import {
 import type { Acceptance, ComputerAsk } from "../src/controller/introductions.ts";
 import { copyNow } from "../src/copy.ts";
 import { copyTemplate } from "../src/default-agent.ts";
-import { defaultHome, mailboxOf, makeHome } from "../src/home.ts";
+import { defaultHome, hasHome, mailboxOf, makeHome } from "../src/home.ts";
 import {
 	cleanText,
 	eventOf,
@@ -317,6 +317,8 @@ function controller(
  */
 async function otherComputer(others = ["other"]) {
 	const env = { ...process.env, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") };
+	// An agent of this computer's own keeps its name, and lab's would have another one here.
+	if (hasHome("tester", env)) throw new Error("an earlier test made an agent called tester on the tests' computer");
 	const lab = newHost();
 	const run = await startRun(lab, ["tester", ...others]);
 	const [here, there] = [new Remote({ env }), new Remote({ env: lab.env })];
@@ -3975,11 +3977,14 @@ describe("SwarmController with real Pi children", () => {
 		}
 	}, 90_000);
 
-	/** A run of another project on this computer, with one agent of its own. */
+	/**
+	 * A run of another project on this computer, with one agent of its own. The agent stays on this computer
+	 * after the run, so it has a name that none of otherComputer's has.
+	 */
 	const beside = (project: string) => {
 		const dir = join(home, ".pi", "agent");
 		const env = { ...process.env, PI_CODING_AGENT_DIR: dir };
-		return startRun({ dir, env, registry: Registry.forAgentDir(dir), remove() {} }, ["tester"], { project });
+		return startRun({ dir, env, registry: Registry.forAgentDir(dir), remove() {} }, ["scribe"], { project });
 	};
 
 	it.each([
@@ -4003,7 +4008,7 @@ describe("SwarmController with real Pi children", () => {
 			);
 			hook = (r) =>
 				r.member === "worker-1" && r.turn === 0 && r.step === 0
-					? { tool: "post_message", args: { text: "@tester do you want JSON or CSV?" } }
+					? { tool: "post_message", args: { text: "@scribe do you want JSON or CSV?" } }
 					: { tool: "swarm_wait" };
 			const rounds = async () => {
 				for (let i = 0; i < 3; i++) {
@@ -4024,12 +4029,12 @@ describe("SwarmController with real Pi children", () => {
 				const got = await docs.postBy("worker-1");
 				await rounds();
 				expect(woken).toEqual([
-					`@coordinator every member has stopped, and only what comes from outside this run will wake anyone. What they posted since you last read the board is above. worker-1 waits for tester's answer to ${asked}, from outside this run. If the work needs that, say in a line what you wait for and end your turn: do not ask again. If it does not, @mention who can go on without it, or call swarm_finish, which says what is missing if anything is.`,
+					`@coordinator every member has stopped, and only what comes from outside this run will wake anyone. What they posted since you last read the board is above. worker-1 waits for scribe's answer to ${asked}, from outside this run. If the work needs that, say in a line what you wait for and end your turn: do not ask again. If it does not, @mention who can go on without it, or call swarm_finish, which says what is missing if anything is.`,
 				]);
-				const blocked = (await c.finish("Blocked", "tester has not answered")) as FinishRefusal;
+				const blocked = (await c.finish("Blocked", "scribe has not answered")) as FinishRefusal;
 				expect(blocked.endTurn).toBe(true);
 				expect(blocked.refused).toContain(
-					`swarm_finish refused this once: @worker-1 waits for @tester's answer to ${asked}, from outside this run, and to finish ends the run. Your turn ends here: what comes wakes whoever waits for it, and the work goes on with it.`,
+					`swarm_finish refused this once: @worker-1 waits for @scribe's answer to ${asked}, from outside this run, and to finish ends the run. Your turn ends here: what comes wakes whoever waits for it, and the work goes on with it.`,
 				);
 				// As with a question to the user, a finish that is refused over and over neither ends the run nor presses anyone.
 				for (let i = 0; i < 4; i++) {
@@ -4040,8 +4045,8 @@ describe("SwarmController with real Pi children", () => {
 				}
 				expect([c.snapshot().phase, woken.length, pressed()]).toEqual(["running", 1, []]);
 				if (answers) {
-					await docs.member("tester").post({ ref: got.seq, text: "CSV" });
-					await until(() => c.board.entries.some((e) => e.from === "tester"), 10_000, "the answer");
+					await docs.member("scribe").post({ ref: got.seq, text: "CSV" });
+					await until(() => c.board.entries.some((e) => e.from === "scribe"), 10_000, "the answer");
 					await until(() => parked(c, "worker-1") && c.idle(), 30_000, "worker-1 to have read it");
 				} else await docs.end();
 				await rounds();
@@ -4084,14 +4089,14 @@ describe("SwarmController with real Pi children", () => {
 			// What it asks the user, it asks in the session: the run does not wait for an answer on the board.
 			c.post({ text: "@user shall I ask someone else?" });
 			expect(await told()).toEqual(tell(nothing, finish));
-			const brief = c.post({ to: ["tester"], kind: "brief", text: "Read the PDF" });
-			const asked = c.post({ text: "@tester how long is it?" });
-			const handed = `#${brief.seq} is with tester, an agent outside this run, and has no result.`;
-			const waits = `You wait for tester's answer to #${asked.seq}, from outside this run.`;
+			const brief = c.post({ to: ["scribe"], kind: "brief", text: "Read the PDF" });
+			const asked = c.post({ text: "@scribe how long is it?" });
+			const handed = `#${brief.seq} is with scribe, an agent outside this run, and has no result.`;
+			const waits = `You wait for scribe's answer to #${asked.seq}, from outside this run.`;
 			expect(await told()).toEqual(tell(only, waits, handed, then));
 			expect(await told()).toEqual([]);
-			await docs.postBy("coordinator", "@tester how long is it?");
-			await docs.member("tester").post({ to: ["coordinator"], text: "Ten pages" });
+			await docs.postBy("coordinator", "@scribe how long is it?");
+			await docs.member("scribe").post({ to: ["coordinator"], text: "Ten pages" });
 			await until(() => woken.includes("Ten pages"), 10_000, "the answer");
 			expect(await told()).toEqual(tell(only, handed, then));
 			// Its run is over: no result of its comes any more. The task's files say so on that round too.
@@ -4101,21 +4106,21 @@ describe("SwarmController with real Pi children", () => {
 			c.runMonitor();
 			expect(await Promise.race([ended, sleep(10_000)])).toBe("failed\n");
 			c.setSessionBusy(false);
-			const lost = `#${brief.seq} has no result, and none comes from tester, an agent outside this run.`;
+			const lost = `#${brief.seq} has no result, and none comes from scribe, an agent outside this run.`;
 			expect(await told()).toEqual(tell(nothing, lost, finish));
 			expect(await told()).toEqual([]);
 			// It is told in the same way after a finish that was refused: what comes may bring what that lacked.
 			blog = await beside("/home/me/blog");
 			c.setSessionBusy(true);
 			expect(((await c.finish("Done")) as FinishRefusal).refused).toContain("No member has landed a commit");
-			const more = c.post({ to: ["tester"], kind: "brief", text: "Read this one" });
+			const more = c.post({ to: ["scribe"], kind: "brief", text: "Read this one" });
 			c.setSessionBusy(false);
-			const other = `#${more.seq} is with tester, an agent outside this run, and has no result.`;
+			const other = `#${more.seq} is with scribe, an agent outside this run, and has no result.`;
 			expect(await told()).toEqual(tell(only, other, lost, then));
 			// Once that run is over as well, a finish waits for nothing more: it sees so by itself.
 			c.setSessionBusy(true);
 			await blog.end();
-			expect(await c.finish("Blocked", "tester is gone")).not.toHaveProperty("refused");
+			expect(await c.finish("Blocked", "scribe is gone")).not.toHaveProperty("refused");
 		} finally {
 			hook = undefined;
 			await c.stop();
